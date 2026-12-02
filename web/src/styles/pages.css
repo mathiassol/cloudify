@@ -1,0 +1,347 @@
+/* ---------- Auth flows ---------- */
+.auth__foot {
+  margin-top: 28px;
+  font-size: 13px;
+}
+
+.mfa-alts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.mfa-alts .divider {
+  margin-bottom: 6px;
+}
+.mfa-alt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 520;
+  text-align: left;
+}
+.mfa-alt .icon {
+  color: var(--muted);
+}
+.mfa-alt:hover:not(:disabled) {
+  background: var(--inset);
+}
+
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 18px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  text-align: left;
+  transition:
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease);
+}
+.choice:hover {
+  background: var(--inset);
+}
+.choice:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.choice__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--inset);
+  color: var(--text);
+}
+.choice:hover .choice__icon {
+  background: var(--inset-strong);
+}
+.choice__body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.choice__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  font-size: 15px;
+}
+.choice__desc {
+  color: var(--muted);
+  font-size: 13.5px;
+}
+.choice__chev {
+  color: var(--subtle);
+}
+
+.success-mark {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 20px;
+  border-radius: 16px;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* TOTP setup: QR tile + numbered steps */
+.totp {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+.totp__qr {
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--qr-tile);
+  border: 1px solid var(--hairline);
+  line-height: 0;
+}
+.totp__qr img {
+  display: block;
+  border-radius: 6px;
+  image-rendering: pixelated;
+}
+@media (max-width: 620px) {
+  .totp {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 20px;
+  }
+}
+
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.steps > li {
+  position: relative;
+  padding-left: 36px;
+  counter-increment: step;
+}
+.steps > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -1px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.steps__title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.recovery-grid {
+  list-style: none;
+  margin: 0;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  letter-spacing: 0.04em;
+}
+.recovery-grid li {
+  padding: 4px 8px;
+}
+@media (min-width: 560px) {
+  .recovery-grid {
+    padding: 20px 24px;
+  }
+}
+
+.device-card {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.device-card .kv {
+  flex: 1;
+  grid-template-columns: 100px 1fr;
+}
+
+/* ---------- App pages ---------- */
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: start;
+}
+@media (max-width: 1020px) {
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.list-link {
+  text-decoration: none;
+  color: inherit;
+}
+.list-link:hover .list__title {
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+}
+.panel-link {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.panel-link:hover {
+  color: var(--text);
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 20px;
+  align-items: start;
+}
+@media (max-width: 1020px) {
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.kv--stacked {
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+.kv--stacked dd {
+  margin-bottom: 12px;
+}
+.kv--stacked dd:last-child {
+  margin-bottom: 0;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.form-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 720px) {
+  .form-grid,
+  .form-grid--3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.role-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--inset);
+}
+@media (max-width: 620px) {
+  .role-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.panel .role-picker {
+  background: var(--inset);
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.toolbar__search {
+  flex: 1 1 260px;
+}
+.toolbar__search .input {
+  padding-left: 40px;
+  padding-right: 12px;
+}
+.input-wrap__icon {
+  position: absolute;
+  left: 12px;
+  color: var(--subtle);
+  pointer-events: none;
+  display: grid;
+}
+
+.code-block {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tab-panel {
+  padding-top: 24px;
+}
+
+.profile-head {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+}
+@media (max-width: 520px) {
+  .profile-head {
+    flex-direction: column;
+  }
+}
+
+.settings-hours {
+  max-width: 200px;
+  margin-top: 8px;
+}
+
+.grant-list > li {
+  flex-wrap: wrap;
+}

@@ -1,0 +1,124 @@
+/*
+ * Cloudify design tokens.
+ * Rule: the canvas is the lightest colour on screen (light) / the darkest (dark).
+ * Surfaces step *away* from the canvas: canvas -> surface -> inset.
+ */
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+  --canvas: #f7f7f8;
+  --surface: #efeff1;
+  --inset: #e8e8eb;
+  --inset-strong: #e1e1e5;
+  --hairline: #dedee2;
+  --hairline-strong: #d2d2d8;
+  --text: #1b1b20;
+  --muted: #6b6b75;
+  --subtle: #92929c;
+  --hover: rgb(27 27 32 / 0.045);
+  --press: rgb(27 27 32 / 0.08);
+
+  --accent: #5457d6;
+  --accent-hover: #4a4dc8;
+  --on-accent: #f7f7f8;
+  --danger: #d1453b;
+  --success: #2f9e6b;
+  --warning: #c98a1a;
+
+  --overlay-bg: #f7f7f8;
+  --scrim: rgb(27 27 32 / 0.26);
+  --shadow-overlay: 0 1px 2px rgb(20 20 26 / 0.05), 0 14px 36px -10px rgb(20 20 26 / 0.2);
+  --qr-tile: #f7f7f8;
+  --qr-ink: #1b1b20;
+  --raised: #f7f7f8;
+  --knob: #f7f7f8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --canvas: #202024;
+    --surface: #27272c;
+    --inset: #2e2e34;
+    --inset-strong: #34343b;
+    --hairline: #36363d;
+    --hairline-strong: #414149;
+    --text: #e7e7eb;
+    --muted: #9a9aa4;
+    --subtle: #74747e;
+    --hover: rgb(231 231 235 / 0.045);
+    --press: rgb(231 231 235 / 0.08);
+
+    --accent: #8487f0;
+    --accent-hover: #9396f3;
+    --on-accent: #1b1b20;
+    --danger: #e0645a;
+    --success: #4cb787;
+    --warning: #d9a03c;
+
+    --overlay-bg: #2a2a30;
+    --raised: #3a3a41;
+    --knob: #d6d6dc;
+    --scrim: rgb(10 10 12 / 0.45);
+    --shadow-overlay: 0 1px 2px rgb(0 0 0 / 0.2), 0 18px 40px -12px rgb(0 0 0 / 0.5);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #202024;
+  --surface: #27272c;
+  --inset: #2e2e34;
+  --inset-strong: #34343b;
+  --hairline: #36363d;
+  --hairline-strong: #414149;
+  --text: #e7e7eb;
+  --muted: #9a9aa4;
+  --subtle: #74747e;
+  --hover: rgb(231 231 235 / 0.045);
+  --press: rgb(231 231 235 / 0.08);
+
+  --accent: #8487f0;
+  --accent-hover: #9396f3;
+  --on-accent: #1b1b20;
+  --danger: #e0645a;
+  --success: #4cb787;
+  --warning: #d9a03c;
+
+  --overlay-bg: #2a2a30;
+  --raised: #3a3a41;
+  --knob: #d6d6dc;
+  --scrim: rgb(10 10 12 / 0.45);
+  --shadow-overlay: 0 1px 2px rgb(0 0 0 / 0.2), 0 18px 40px -12px rgb(0 0 0 / 0.5);
+}
+
+:root {
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 32%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 11%, transparent);
+  --success-soft: color-mix(in srgb, var(--success) 12%, transparent);
+  --warning-soft: color-mix(in srgb, var(--warning) 14%, transparent);
+
+  --font-ui: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', Menlo, monospace;
+
+  --radius-xs: 8px;
+  --radius-sm: 10px;
+  --radius: 12px;
+  --radius-lg: 16px;
+
+  --control-h: 40px;
+  --control-h-sm: 32px;
+
+  --sidebar-w: 248px;
+  --content-max: 1080px;
+  --gutter: 40px;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (max-width: 720px) {
+  :root {
+    --gutter: 16px;
+  }
+}

@@ -6,9 +6,10 @@ GO ?= go
 
 build: web daemon cli
 
+# Vite writes straight into internal/console/dist (embedded via go:embed) and
+# recreates the tracked .keep file.
 web:
 	cd web && npm ci && npm run build
-	rm -rf internal/console/dist && mkdir -p internal/console/dist && cp -r web/dist/* internal/console/dist/ && touch internal/console/dist/.keep
 
 daemon:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" -o dist/cloudifyd-linux-amd64 ./cmd/cloudifyd
