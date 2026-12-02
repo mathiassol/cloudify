@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -327,7 +328,7 @@ func (m *Module) find(id string) (Secret, store.Collection[Secret], error) {
 }
 
 func (m *Module) handleReveal(w http.ResponseWriter, r *http.Request) error {
-	s, _, err := m.find(chi.URLParam(r, "id"))
+	s, _, err := m.find(secretID(r))
 	if err != nil {
 		return err
 	}
@@ -343,7 +344,7 @@ func (m *Module) handleReveal(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
-	s, col, err := m.find(chi.URLParam(r, "id"))
+	s, col, err := m.find(secretID(r))
 	if err != nil {
 		return err
 	}
@@ -355,4 +356,23 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 	}
 	api.OK(w, map[string]any{"ok": true})
 	return nil
+}
+
+// secretID decodes the {id} path parameter (ids contain ':').
+func secretID(r *http.Request) string {
+	id := chi.URLParam(r, "id")
+	if u, err := url.PathUnescape(id); err == nil {
+		return u
+	}
+	return id
+}
+
+// DeletePodSecrets removes local pod-scoped secrets (pod deleted).
+func (m *Module) DeletePodSecrets(pod string) {
+	l, _ := m.local.FindBy("target", pod)
+	for _, s := range l {
+		if s.Scope == ScopePod {
+			_ = m.local.Delete(s.ID)
+		}
+	}
 }

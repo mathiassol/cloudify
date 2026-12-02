@@ -120,6 +120,8 @@ func (c *Core) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP, middleware.Recoverer, securityHeaders)
 	r.Route("/api/v1", func(api chi.Router) {
+		api.NotFound(jsonNotFound)
+		api.MethodNotAllowed(jsonMethodNotAllowed)
 		if c.auth != nil {
 			api.Use(c.auth.Authenticate)
 		}
@@ -207,4 +209,16 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		next.ServeHTTP(w, r)
 	})
+}
+
+func jsonNotFound(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"no such API endpoint"}}`))
+}
+
+func jsonMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusMethodNotAllowed)
+	_, _ = w.Write([]byte(`{"error":{"code":"method_not_allowed","message":"method not allowed"}}`))
 }

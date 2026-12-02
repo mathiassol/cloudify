@@ -409,7 +409,7 @@ func (m *Module) Routes(r chi.Router) {
 		r.With(authz.Require(ActManage, authz.Any)).Delete("/{id}", api.Handler(m.handleDelete))
 	})
 	r.With(authz.Authenticated, authz.Require(pods.ActCreate, authz.Any)).Post("/deploy", api.Handler(m.handleDeploy))
-	r.With(authz.Authenticated, authz.Require(pods.ActCreate, authz.Any)).Post("/deploy/preview", api.Handler(m.handlePreview))
+	r.With(authz.Authenticated).Post("/deploy/preview", api.Handler(m.handlePreview))
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
@@ -499,6 +499,9 @@ func (m *Module) handlePreview(w http.ResponseWriter, r *http.Request) error {
 	}
 	if req.Name == "" {
 		req.Name = req.Template
+	}
+	if p := authz.From(r.Context()); !p.Can(pods.ActCreate, "*") && !p.Can(pods.ActManage, "pod:"+req.Name) {
+		return api.ErrForbidden
 	}
 	t, rd, err := m.render(req)
 	if err != nil {

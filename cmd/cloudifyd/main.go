@@ -11,6 +11,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "pod-init" {
+		podInit(os.Args[2:])
+		return
+	}
 	root := &cobra.Command{
 		Use:           "cloudifyd",
 		Short:         "Cloudify node daemon",

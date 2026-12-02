@@ -18,6 +18,7 @@ import (
 
 	runtimeoptions "github.com/containerd/containerd/api/types/runtimeoptions/v1"
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
@@ -98,7 +99,13 @@ func (r *Runtime) Available(ctx context.Context) error {
 	return nil
 }
 
-func (r *Runtime) LogPath(name string) string { return filepath.Join(r.stateDir, name, "console.log") }
+// LogPath returns the console log (sandbox pods write it from inside via a bind-mounted dir).
+func (r *Runtime) LogPath(name string) string {
+	if r.isolation == rt.IsolationSandbox {
+		return filepath.Join(r.stateDir, name, "log", "console.log")
+	}
+	return filepath.Join(r.stateDir, name, "console.log")
+}
 
 // pull fetches and unpacks an image once at a time per ref.
 func (r *Runtime) pull(ctx context.Context, c *containerd.Client, ref string) (containerd.Image, error) {
@@ -228,8 +235,10 @@ func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
 }
 
 // newIO returns the stdio creator. runc's shim writes the log file itself
-// (survives daemon restarts); gVisor's shim only supports FIFOs, so the
-// daemon pumps output into the log file.
+// (survives daemon restarts). gVisor's shim cannot deliver the init process's
+// stdio with containerd 2.x, so sandbox pods run through the in-pod init
+// wrapper (see sandboxInit) that writes straight to the log file, and get no
+// attached stdio here.
 func (r *Runtime) newIO(name string) (cio.Creator, error) {
 	logPath := r.LogPath(name)
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
@@ -239,50 +248,30 @@ func (r *Runtime) newIO(name string) (cio.Creator, error) {
 	if r.isolation != rt.IsolationSandbox {
 		return cio.LogFile(logPath), nil
 	}
-	f, err := r.openLog(name)
-	if err != nil {
-		return nil, err
-	}
-	return cio.NewCreator(cio.WithStreams(nil, f, f)), nil
+	return cio.NullIO, nil
 }
 
-func (r *Runtime) openLog(name string) (*os.File, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if f, ok := r.logs[name]; ok {
-		return f, nil
-	}
-	f, err := os.OpenFile(r.LogPath(name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	r.logs[name] = f
-	return f, nil
-}
+func (r *Runtime) closeLog(string)                                        {}
+func (r *Runtime) reattach(context.Context, containerd.Container, string) {}
 
-func (r *Runtime) closeLog(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if f, ok := r.logs[name]; ok {
-		f.Close()
-		delete(r.logs, name)
-	}
-}
+// InitBinary is the static binary bind-mounted into sandbox pods as
+// /.cloudify/init (cloudifyd itself, which implements `pod-init`).
+var InitBinary = func() string { p, _ := os.Executable(); return p }
 
-// reattach reconnects log pumping for a running sandbox after a daemon restart.
-func (r *Runtime) reattach(ctx context.Context, cont containerd.Container, name string) {
-	r.mu.Lock()
-	_, ok := r.logs[name]
-	r.mu.Unlock()
-	if ok {
-		return
-	}
-	f, err := r.openLog(name)
-	if err != nil {
-		return
-	}
-	if _, err := cont.Task(ctx, cio.NewAttach(cio.WithStreams(nil, f, f))); err != nil {
-		r.closeLog(name)
+// sandboxInit wraps the process: /.cloudify/init pod-init --log <file> -- <args>.
+func sandboxInit(logDir string) []oci.SpecOpts {
+	return []oci.SpecOpts{
+		oci.WithMounts([]specs.Mount{
+			{Destination: "/.cloudify/init", Type: "bind", Source: InitBinary(), Options: []string{"rbind", "ro"}},
+			{Destination: "/.cloudify/log", Type: "bind", Source: logDir, Options: []string{"rbind", "rw"}},
+		}),
+		func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+			if s.Process == nil || len(s.Process.Args) == 0 {
+				return fmt.Errorf("image has no entrypoint or command")
+			}
+			s.Process.Args = append([]string{"/.cloudify/init", "pod-init", "--log", "/.cloudify/log/console.log", "--"}, s.Process.Args...)
+			return nil
+		},
 	}
 }
 
@@ -352,6 +341,14 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	if s.CPU > 0 {
 		period := uint64(100000)
 		opts = append(opts, oci.WithCPUCFS(int64(s.CPU*float64(period)), period))
+	}
+	if r.isolation == rt.IsolationSandbox {
+		logDir := filepath.Dir(r.LogPath(s.Name))
+		if err := os.MkdirAll(logDir, 0o777); err != nil {
+			return nil, err
+		}
+		_ = os.Chmod(logDir, 0o777) // workloads may run as non-root users
+		opts = append(opts, sandboxInit(logDir)...)
 	}
 	snap := s.Name + "-root-" + ids.Random(3)
 	return c.NewContainer(ctx, s.Name,

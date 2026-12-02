@@ -366,8 +366,6 @@ func (m *Module) Routes(r chi.Router) {
 		r.Delete("/{id}", api.Handler(m.handleDelete))
 	})
 	r.With(authz.Authenticated).Get("/zones", api.Handler(m.handleZones))
-	r.With(authz.Authenticated).Get("/cluster", api.Handler(m.handleCluster))
-	r.With(authz.Authenticated, authz.Require("settings.manage", authz.Any)).Put("/cluster/cloudflare", api.Handler(m.handleSetCloudflare))
 }
 
 func (m *Module) handleCluster(w http.ResponseWriter, r *http.Request) error {
@@ -454,4 +452,14 @@ func (m *Module) hookTemplates() {
 	tm.OnDeployed = func(ctx context.Context, r *http.Request, pod *pods.Pod, req templates.DeployRequest) ([]any, error) {
 		return m.CreateFromDeploy(ctx, r, pod, req.Endpoints)
 	}
+}
+
+// HandleCluster serves GET /cluster (mounted by the cluster module).
+func (m *Module) HandleCluster(w http.ResponseWriter, r *http.Request) error {
+	return m.handleCluster(w, r)
+}
+
+// HandleSetCloudflare serves PUT /cluster/cloudflare (mounted by the cluster module).
+func (m *Module) HandleSetCloudflare(w http.ResponseWriter, r *http.Request) error {
+	return m.handleSetCloudflare(w, r)
 }

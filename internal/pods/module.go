@@ -370,6 +370,11 @@ func (m *Module) cleanup(ctx context.Context, ls localState) {
 		_ = m.net.Detach(ls.Name)
 		_ = m.net.DeleteTap(ls.Name)
 	}
+	if _, ok, _ := m.pods.Get(ls.Name); !ok {
+		if ds, ok := m.Secrets.(interface{ DeletePodSecrets(string) }); ok {
+			ds.DeletePodSecrets(ls.Name)
+		}
+	}
 	// Wipe data when the pod is gone or now lives on another node (restored there).
 	if p, ok, _ := m.pods.Get(ls.Name); !ok || p.Node != m.c.NodeID {
 		_ = os.RemoveAll(filepath.Join(m.podDir, ls.Name))

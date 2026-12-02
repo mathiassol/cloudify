@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -260,7 +261,11 @@ func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) error {
 	}
 	f := map[string]any{}
 	if in.Name != nil {
-		f["name"] = *in.Name
+		name := strings.TrimSpace(*in.Name)
+		if name == "" || len(name) > 63 {
+			return api.BadRequest("node name must be 1-63 characters")
+		}
+		f["name"] = name
 	}
 	if in.Cordoned != nil {
 		f["cordoned"] = *in.Cordoned

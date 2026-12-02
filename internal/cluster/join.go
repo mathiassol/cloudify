@@ -96,6 +96,10 @@ func (m *Module) Routes(r chi.Router) {
 			r.Use(authz.Authenticated)
 			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Post("/join-tokens", api.Handler(m.handleCreateToken))
 			r.With(authz.Require(nodes.ActNodesView, authz.Any)).Get("/peers", api.Handler(m.handlePeers))
+			if m.edge != nil {
+				r.Get("/", api.Handler(m.edge.HandleCluster))
+				r.With(authz.Require("settings.manage", authz.Any)).Put("/cloudflare", api.Handler(m.edge.HandleSetCloudflare))
+			}
 			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Delete("/nodes/{id}", api.Handler(m.handleRemoveNode))
 		})
 	})
