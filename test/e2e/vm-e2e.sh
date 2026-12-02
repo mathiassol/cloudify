@@ -130,6 +130,9 @@ log "PULL THE PLUG on server 1"
 kill -9 "$(cat $WORK/vm1/qemu.pid)"
 sleep 5
 $CLI login "http://$NET.12:7080" --token "$TOKEN" --name n2 >/dev/null || fail "login to survivor with replicated token"
+for i in $(seq 1 30); do [ "$($CLI nodes ls --json | jq '[.nodes[]|select(.online)]|length')" = 1 ] && break; sleep 2; done
+[ "$($CLI nodes ls --json | jq '[.nodes[]|select(.online)]|length')" = 1 ] || fail "dead server still reported online"
+echo "dead server detected as offline: OK"
 $CLI nodes ls
 $CLI pods ls
 $CLI exec web2 -- wget -qO- http://127.0.0.1/ | grep -q "served by server 2" || fail "pod on survivor"
