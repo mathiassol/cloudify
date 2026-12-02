@@ -1,0 +1,27 @@
+id: static-site
+name: Static website
+description: Serve HTML, CSS and JS with nginx. Upload files in the file manager.
+category: web
+icon: global
+params:
+  - key: spa
+    label: Single-page app (fallback to index.html)
+    type: bool
+    default: false
+endpoints:
+  - port: 80
+    protocol: http
+    label: Website
+pod: |
+  image: docker.io/library/nginx:alpine
+  memoryMB: 128
+  volumes:
+    - name: site
+      path: /usr/share/nginx/html
+  {{- if .spa }}
+  command: ["/bin/sh", "-c", "printf 'server { listen 80; root /usr/share/nginx/html; location / { try_files $uri $uri/ /index.html; } }' > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]
+  {{- end }}
+  ports:
+    - name: http
+      port: 80
+notes: Upload your site into /usr/share/nginx/html.

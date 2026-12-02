@@ -1,0 +1,40 @@
+id: python-app
+name: Python app
+description: Clone a git repository, install requirements.txt and run a command.
+category: web
+icon: code
+params:
+  - key: repo
+    label: Git repository URL
+    type: string
+    required: true
+  - key: branch
+    label: Branch
+    type: string
+    default: main
+  - key: port
+    label: App port
+    type: int
+    default: 8000
+  - key: startCommand
+    label: Start command
+    type: string
+    default: python app.py
+endpoints:
+  - port: "{{ .port }}"
+    protocol: http
+    label: App
+pod: |
+  image: docker.io/library/python:3.13
+  memoryMB: 1024
+  workingDir: /app
+  env:
+    PORT: {{ y .port }}
+    PYTHONUNBUFFERED: "1"
+  command: ["/bin/sh", "-c", "if [ -d /app/.git ]; then git -C /app fetch --depth 1 origin {{ .branch }} && git -C /app reset --hard FETCH_HEAD; else git clone --depth 1 -b {{ .branch }} {{ .repo }} /app; fi && cd /app && ([ ! -f requirements.txt ] || pip install -r requirements.txt) && exec {{ .startCommand }}"]
+  volumes:
+    - name: app
+      path: /app
+  ports:
+    - name: http
+      port: {{ .port }}

@@ -1,0 +1,29 @@
+id: ubuntu-vm
+name: Ubuntu VM (KVM)
+description: A full virtual machine with its own kernel — strongest isolation.
+category: dev
+icon: cpu
+params:
+  - key: image
+    label: OS image
+    type: enum
+    options: [ubuntu-24.04, ubuntu-22.04, debian-12, debian-13]
+    default: ubuntu-24.04
+  - key: cpu
+    label: vCPUs
+    type: int
+    default: 2
+  - key: memoryMB
+    label: Memory (MB)
+    type: int
+    default: 2048
+  - key: diskGB
+    label: Disk (GB)
+    type: int
+    default: 20
+pod: |
+  isolation: vm
+  image: {{ .image }}
+  cpu: {{ .cpu }}
+  memoryMB: {{ .memoryMB }}
+  diskGB: {{ .diskGB }}

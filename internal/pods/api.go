@@ -326,3 +326,33 @@ func errString(err error) string {
 	}
 	return err.Error()
 }
+
+// Get returns a pod by name.
+func (m *Module) Get(name string) (Pod, bool) {
+	p, ok, _ := m.pods.Get(name)
+	return p, ok
+}
+
+// List returns all pods.
+func (m *Module) List() []Pod {
+	l, _ := m.pods.List()
+	return l
+}
+
+// Delete removes a pod (exported for other modules).
+func (m *Module) Delete(name string) error {
+	if err := m.pods.Delete(name); err != nil {
+		return err
+	}
+	m.Kick()
+	return nil
+}
+
+// SetDesired changes the desired state.
+func (m *Module) SetDesired(name, desired string) error {
+	if err := m.pods.Patch(name, map[string]any{"desired": desired, "updatedAt": time.Now().UTC()}); err != nil {
+		return err
+	}
+	m.Kick()
+	return nil
+}

@@ -1,0 +1,24 @@
+id: redis
+name: Redis
+description: In-memory key-value store with append-only persistence.
+category: data
+icon: data
+params:
+  - key: maxMemory
+    label: Max memory (MB)
+    type: int
+    default: 256
+secrets:
+  - name: REDIS_PASSWORD
+    generate: 32
+    env: REDIS_PASSWORD
+pod: |
+  image: docker.io/library/redis:7-alpine
+  memoryMB: {{ add .maxMemory 128 }}
+  command: ["/bin/sh", "-c", "exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\" --maxmemory {{ .maxMemory }}mb"]
+  volumes:
+    - name: data
+      path: /data
+  ports:
+    - name: redis
+      port: 6379

@@ -1,0 +1,26 @@
+id: ubuntu-box
+name: Ubuntu dev box
+description: A long-running Ubuntu container to build anything in — ideal for AI agents working over SSH/exec.
+category: dev
+icon: monitor
+params:
+  - key: packages
+    label: Extra apt packages
+    type: list
+    default: [git, curl, ca-certificates, build-essential, python3, nano]
+  - key: isolation
+    label: Isolation
+    type: enum
+    options: [container, sandbox]
+    default: container
+pod: |
+  isolation: {{ .isolation }}
+  image: docker.io/library/ubuntu:24.04
+  memoryMB: 2048
+  workingDir: /root
+  command: ["/bin/sh", "-c", "if [ ! -f /var/lib/cloudify-ready ]; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y {{ join .packages " " }} && touch /var/lib/cloudify-ready; fi; exec sleep infinity"]
+  volumes:
+    - name: home
+      path: /root
+    - name: srv
+      path: /srv

@@ -1,0 +1,131 @@
+id: minecraft-java
+name: Minecraft Java server
+description: Vanilla, Paper, Fabric, Forge, NeoForge, Quilt or Purpur with automatic mod/plugin downloads from Modrinth or URLs.
+category: games
+icon: game
+params:
+  - key: type
+    label: Server type
+    type: enum
+    options: [VANILLA, PAPER, FABRIC, FORGE, NEOFORGE, QUILT, PURPUR]
+    default: PAPER
+  - key: version
+    label: Minecraft version
+    type: string
+    default: LATEST
+    help: e.g. 1.21.1 or LATEST
+  - key: loaderVersion
+    label: Loader version
+    type: string
+    help: Optional NeoForge/Forge/Fabric loader version (defaults to the latest for the Minecraft version)
+  - key: memory
+    label: Java heap
+    type: string
+    default: 4G
+    help: e.g. 2G, 4G, 8G. The pod gets ~1 GB extra for the JVM.
+  - key: modrinth
+    label: Modrinth projects
+    type: list
+    help: Mod/plugin slugs or ids from modrinth.com (e.g. fabric-api, lithium). Dependencies are resolved automatically.
+  - key: modUrls
+    label: Mod download URLs
+    type: list
+    help: Direct .jar URLs downloaded into the mods/plugins folder
+  - key: motd
+    label: Message of the day
+    type: string
+    default: A Cloudify Minecraft server
+  - key: difficulty
+    label: Difficulty
+    type: enum
+    options: [peaceful, easy, normal, hard]
+    default: normal
+  - key: maxPlayers
+    label: Max players
+    type: int
+    default: 20
+  - key: onlineMode
+    label: Online mode (Mojang auth)
+    type: bool
+    default: true
+  - key: whitelist
+    label: Whitelist
+    type: list
+    help: Player names allowed to join (empty = everyone)
+  - key: ops
+    label: Operators
+    type: list
+  - key: seed
+    label: World seed
+    type: string
+  - key: viewDistance
+    label: View distance
+    type: int
+    default: 10
+  - key: voiceChat
+    label: Open Simple Voice Chat port (UDP 24454)
+    type: bool
+    default: false
+secrets:
+  - name: RCON_PASSWORD
+    generate: 24
+    env: RCON_PASSWORD
+endpoints:
+  - port: 25565
+    protocol: tcp
+    srv: minecraft
+    label: Game
+  - port: 24454
+    protocol: udp
+    label: Voice chat
+    when: voiceChat
+pod: |
+  isolation: container
+  image: docker.io/itzg/minecraft-server:latest
+  memoryMB: {{ add (memMB .memory) 1024 }}
+  restart: always
+  env:
+    EULA: "TRUE"
+    TYPE: {{ y .type }}
+    VERSION: {{ y .version }}
+    MEMORY: {{ y .memory }}
+    {{- if .loaderVersion }}
+    {{- if eq .type "NEOFORGE" }}
+    NEOFORGE_VERSION: {{ y .loaderVersion }}
+    {{- else if eq .type "FORGE" }}
+    FORGE_VERSION: {{ y .loaderVersion }}
+    {{- else if eq .type "FABRIC" }}
+    FABRIC_LOADER_VERSION: {{ y .loaderVersion }}
+    {{- else if eq .type "QUILT" }}
+    QUILT_LOADER_VERSION: {{ y .loaderVersion }}
+    {{- end }}
+    {{- end }}
+    MODRINTH_PROJECTS: {{ y (join .modrinth ",") }}
+    MODRINTH_DOWNLOAD_DEPENDENCIES: required
+    MODS: {{ y (join .modUrls ",") }}
+    MOTD: {{ y .motd }}
+    DIFFICULTY: {{ y .difficulty }}
+    MAX_PLAYERS: {{ y .maxPlayers }}
+    ONLINE_MODE: {{ y .onlineMode }}
+    WHITELIST: {{ y (join .whitelist ",") }}
+    OPS: {{ y (join .ops ",") }}
+    SEED: {{ y .seed }}
+    VIEW_DISTANCE: {{ y .viewDistance }}
+    ENABLE_RCON: "true"
+    TZ: Europe/Oslo
+  volumes:
+    - name: data
+      path: /data
+  ports:
+    - name: game
+      port: 25565
+      protocol: tcp
+    {{- if .voiceChat }}
+    - name: voice
+      port: 24454
+      protocol: udp
+    {{- end }}
+notes: |
+  World, mods and configs live in /data (persistent volume). Use the terminal and run
+  `rcon-cli` for the server console, e.g. `rcon-cli op <player>`. Changing type, version
+  or mods restarts the server and downloads the new files.

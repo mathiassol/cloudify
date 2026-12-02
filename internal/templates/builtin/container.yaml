@@ -1,0 +1,34 @@
+id: container
+name: Any container image
+description: Run any OCI image with your own command, env, ports and volumes.
+category: dev
+icon: box
+params:
+  - key: image
+    label: Image
+    type: string
+    required: true
+    help: e.g. ghcr.io/owner/app:latest
+  - key: port
+    label: Port (optional)
+    type: int
+  - key: dataPath
+    label: Persistent path (optional)
+    type: string
+    help: e.g. /data
+endpoints:
+  - port: "{{ .port }}"
+    protocol: http
+    label: App
+    when: port
+pod: |
+  image: {{ y .image }}
+  {{- if .dataPath }}
+  volumes:
+    - name: data
+      path: {{ y .dataPath }}
+  {{- end }}
+  {{- if .port }}
+  ports:
+    - port: {{ .port }}
+  {{- end }}

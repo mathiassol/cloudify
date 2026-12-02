@@ -12,7 +12,9 @@ import (
 	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/secrets"
 	"github.com/mathiassol/cloudify/internal/store"
+	"github.com/mathiassol/cloudify/internal/templates"
 )
 
 // Node is an assembled daemon.
@@ -48,5 +50,5 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 
 // extraModules is extended as modules are added (pods, network, ...).
 func extraModules(c *core.Core) []core.Module {
-	return []core.Module{nodes.New(), pods.New()}
+	return []core.Module{nodes.New(), pods.New(), secrets.New(), templates.New()}
 }

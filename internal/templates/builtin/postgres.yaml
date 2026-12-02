@@ -1,0 +1,42 @@
+id: postgres
+name: PostgreSQL
+description: PostgreSQL database with a generated password stored as a pod secret.
+category: data
+icon: data
+params:
+  - key: version
+    label: Version
+    type: enum
+    options: ["17", "16", "15"]
+    default: "17"
+  - key: database
+    label: Database name
+    type: string
+    default: app
+  - key: user
+    label: User
+    type: string
+    default: app
+secrets:
+  - name: POSTGRES_PASSWORD
+    generate: 32
+    env: POSTGRES_PASSWORD
+endpoints:
+  - port: 5432
+    protocol: tcp
+    label: Database
+    optional: true
+pod: |
+  image: docker.io/library/postgres:{{ .version }}
+  memoryMB: 1024
+  env:
+    POSTGRES_DB: {{ y .database }}
+    POSTGRES_USER: {{ y .user }}
+    PGDATA: /var/lib/postgresql/data/pgdata
+  volumes:
+    - name: data
+      path: /var/lib/postgresql/data
+  ports:
+    - name: postgres
+      port: 5432
+notes: The password is in the pod secret POSTGRES_PASSWORD (Secrets page, or `cloudify secrets reveal`).
