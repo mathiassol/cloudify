@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
@@ -59,6 +60,8 @@ type Core struct {
 	Bus    *Bus
 	Log    *slog.Logger
 	NodeID string
+	// Keys holds the cluster master key (sealing secrets, signing tokens).
+	Keys *keyring.Keyring
 
 	modules []Module
 	byName  map[string]Module
