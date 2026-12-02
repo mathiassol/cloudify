@@ -17,7 +17,7 @@ import (
 )
 
 func joinCmd() *cobra.Command {
-	var url, token, caFP, peers, cfgPath, dataDir, name string
+	var url, token, caFP, peers, cfgPath, dataDir, name, listen string
 	cmd := &cobra.Command{
 		Use:   "join",
 		Short: "Join an existing Cloudify cluster (used by the join command from the console)",
@@ -31,7 +31,7 @@ func joinCmd() *cobra.Command {
 			if name == "" {
 				name, _ = os.Hostname()
 			}
-			cfg := core.Config{NodeID: ids.New(), NodeName: name, DataDir: dataDir, PeerListen: ":7443"}
+			cfg := core.Config{NodeID: ids.New(), NodeName: name, DataDir: dataDir, PeerListen: ":7443", Listen: listen}
 			cfg.Defaults()
 			cfg.AdvertiseAddrs = cluster.AdvertiseAddrs(cluster.DefaultPeerPort)
 			var peerList []string
@@ -77,5 +77,6 @@ func joinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&cfgPath, "config", core.DefaultConfigPath, "config file to write")
 	cmd.Flags().StringVar(&dataDir, "data", "/var/lib/cloudify", "data directory")
 	cmd.Flags().StringVar(&name, "name", "", "node name (default: hostname)")
+	cmd.Flags().StringVar(&listen, "listen", "", "HTTP listen address (LAN-mode clusters)")
 	return cmd
 }

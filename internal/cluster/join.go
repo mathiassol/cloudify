@@ -172,7 +172,13 @@ func (m *Module) handleJoinScript(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "#!/bin/sh\n# Cloudify join script — adds this server to the cluster as an equal peer.\n")
 	fmt.Fprintf(&b, "CLOUDIFY_URL=%s\nCLOUDIFY_JOIN_TOKEN=%s\nCLOUDIFY_CA_FP=%s\nCLOUDIFY_PEERS=%s\n",
 		shellQuote(m.baseURL(r)), shellQuote(tok), shellQuote(m.pki.CAFingerprint()), shellQuote(strings.Join(peers, ",")))
-	fmt.Fprintf(&b, "export CLOUDIFY_URL CLOUDIFY_JOIN_TOKEN CLOUDIFY_CA_FP CLOUDIFY_PEERS\n")
+	// LAN-mode clusters (no Cloudflare) listen on all interfaces; joiners inherit it.
+	listen := ""
+	if h, _, err := net.SplitHostPort(m.c.Cfg.Listen); err == nil && h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		listen = m.c.Cfg.Listen
+	}
+	fmt.Fprintf(&b, "CLOUDIFY_LISTEN=%s\n", shellQuote(listen))
+	fmt.Fprintf(&b, "export CLOUDIFY_URL CLOUDIFY_JOIN_TOKEN CLOUDIFY_CA_FP CLOUDIFY_PEERS CLOUDIFY_LISTEN\n")
 	b.Write(InstallScript)
 	_, _ = w.Write(b.Bytes())
 }

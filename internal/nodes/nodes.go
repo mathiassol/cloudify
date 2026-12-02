@@ -165,6 +165,7 @@ func (m *Module) FreeSubnet() int { return m.freeSubnet("") }
 func (m *Module) loop(ctx context.Context) {
 	hb := time.NewTicker(HeartbeatEvery)
 	hw := time.NewTicker(10 * time.Minute)
+	early := time.After(30 * time.Second) // re-detect once the network is fully up
 	defer hb.Stop()
 	defer hw.Stop()
 	for {
@@ -173,6 +174,8 @@ func (m *Module) loop(ctx context.Context) {
 			return
 		case <-hb.C:
 			_ = m.col.Patch(m.c.NodeID, map[string]any{"lastSeen": time.Now().UTC()})
+		case <-early:
+			_ = m.register(ctx)
 		case <-hw.C:
 			_ = m.register(ctx)
 		}

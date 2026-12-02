@@ -107,7 +107,7 @@ systemctl daemon-reload
 
 if [ -n "${CLOUDIFY_JOIN_TOKEN:-}" ]; then
   step "Joining the cluster"
-  "$BIN/cloudifyd" join --url "${CLOUDIFY_URL:-}" --token "$CLOUDIFY_JOIN_TOKEN" --ca-fp "${CLOUDIFY_CA_FP:-}" --peers "${CLOUDIFY_PEERS:-}" || fail "join failed"
+  "$BIN/cloudifyd" join --url "${CLOUDIFY_URL:-}" --token "$CLOUDIFY_JOIN_TOKEN" --ca-fp "${CLOUDIFY_CA_FP:-}" --peers "${CLOUDIFY_PEERS:-}" --listen "${CLOUDIFY_LISTEN:-}" || fail "join failed"
   systemctl enable --now cloudifyd >/dev/null 2>&1
   printf '\n%sThis server is now part of your Cloudify cluster.%s\n' "$B" "$R"
   info "It is an equal peer: if any server goes offline, the rest keep running."
