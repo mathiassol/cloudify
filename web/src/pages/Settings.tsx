@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
+import { Navigate, useNavigate } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Button, Field, Input, PageHeader, Panel, Segmented, SkeletonText, Switch, useToast } from '../components'
+import { Button, Field, Input, PageHeader, Panel, Segmented, SkeletonText, Switch, Tabs, useToast } from '../components'
 import { api } from '../lib/api'
 import { qk } from '../lib/queries'
-import { useSession } from '../lib/session'
+import { useAuthz, useSession } from '../lib/session'
+import { canUpdate } from '../lib/updates'
 import type { AuthSettings } from '../lib/types'
 import { CloudflarePanel } from '../features/CloudflarePanel'
+import { UpdatesTab } from '../features/updates/UpdatesTab'
 
 const PRESETS = [
   { key: '24', label: '1 day' },
@@ -14,7 +17,35 @@ const PRESETS = [
   { key: 'custom', label: 'Custom' },
 ] as const
 
-export function Settings() {
+export type SettingsTab = 'general' | 'updates'
+
+/** Settings page with sub-tabs; each tab has its own route (/settings, /settings/updates). */
+export function Settings({ tab = 'general' }: { tab?: SettingsTab }) {
+  const authz = useAuthz()
+  const navigate = useNavigate()
+  const general = authz.canAny('settings.manage')
+  const updates = general || canUpdate(authz)
+  if (tab === 'general' && !general && updates) return <Navigate to="/settings/updates" replace />
+  return (
+    <>
+      <PageHeader title="Settings" description="Cluster-wide settings. Changes apply to every server." />
+      <Tabs<SettingsTab>
+        label="Settings sections"
+        value={tab}
+        onChange={(k) => navigate(k === 'general' ? '/settings' : `/settings/${k}`, { replace: true })}
+        items={[
+          { key: 'general', label: 'General', hidden: !general },
+          { key: 'updates', label: 'Updates', hidden: !updates },
+        ]}
+      />
+      <div className="tab-panel" role="tabpanel">
+        {tab === 'general' ? <GeneralSettings /> : <UpdatesTab />}
+      </div>
+    </>
+  )
+}
+
+function GeneralSettings() {
   const qc = useQueryClient()
   const toast = useToast()
   const { refresh } = useSession()
@@ -45,7 +76,6 @@ export function Settings() {
 
   return (
     <>
-      <PageHeader title="Settings" description="Cluster-wide settings. Changes apply to every node." />
       {q.isPending ? (
         <Panel padded>
           <SkeletonText lines={4} />

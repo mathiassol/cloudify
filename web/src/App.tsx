@@ -81,7 +81,8 @@ function useDocumentTitle() {
   const { pathname } = useLocation()
   useEffect(() => {
     const seg = pathname.split('/')[1] ?? ''
-    const r = APP_ROUTES.find((x) => x.path.split('/')[0] === seg)
+    const exact = APP_ROUTES.find((x) => x.path !== '' && x.path === pathname.replace(/^\/|\/$/g, ''))
+    const r = exact ?? APP_ROUTES.find((x) => x.path.split('/')[0] === seg)
     const special: Record<string, string> = { login: 'Sign in', secure: 'Secure your account', invite: 'Join', device: 'Approve sign-in' }
     const title = special[seg] ?? r?.title
     document.title = title ? `${title} | Cloudify` : 'Cloudify'

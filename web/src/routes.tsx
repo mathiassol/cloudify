@@ -31,6 +31,7 @@ import { Invites } from './pages/Invites'
 import { Audit } from './pages/Audit'
 import { Settings } from './pages/Settings'
 import { Account } from './pages/Account'
+import { canUpdate } from './lib/updates'
 
 export type NavGroupKey = 'workloads' | 'access' | 'system'
 
@@ -62,6 +63,13 @@ export const APP_ROUTES: AppRoute[] = [
   { path: 'roles', title: 'Roles', element: <Roles />, nav: { group: 'access', icon: IconRoles }, requires: (a) => a.canAny('roles.manage') || a.canAny('users.view') },
   { path: 'invites', title: 'Invites', element: <Invites />, nav: { group: 'access', icon: IconInvites }, requires: (a) => a.canAny('invites.manage') },
   { path: 'audit', title: 'Audit log', element: <Audit />, nav: { group: 'access', icon: IconAudit }, requires: (a) => a.canAny('audit.view') },
-  { path: 'settings', title: 'Settings', element: <Settings />, nav: { group: 'system', icon: IconSettings }, requires: (a) => a.canAny('settings.manage') },
+  {
+    path: 'settings',
+    title: 'Settings',
+    element: <Settings />,
+    nav: { group: 'system', icon: IconSettings },
+    requires: (a) => a.canAny('settings.manage') || canUpdate(a),
+  },
+  { path: 'settings/updates', title: 'Updates', element: <Settings tab="updates" />, requires: (a) => a.canAny('settings.manage') || canUpdate(a) },
   { path: 'account', title: 'Account', element: <Account /> },
 ]

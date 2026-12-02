@@ -7,6 +7,8 @@ import { api } from '../lib/api'
 import { displayName, useSession } from '../lib/session'
 import { useTheme, type ThemePref } from '../lib/theme'
 import { APP_ROUTES, NAV_GROUPS } from '../routes'
+import { UpdateBanner, UpdatingIndicator } from '../features/updates/UpdateBanner'
+import { useVersion, vlabel } from '../lib/updates'
 
 export function AppShell() {
   const [drawer, setDrawer] = useState(false)
@@ -29,10 +31,12 @@ export function AppShell() {
           <IconMenu size={22} />
         </button>
         <Logo size={20} />
+        <UpdatingIndicator className="topbar__updating" />
       </header>
       <div className={cx('scrim', drawer && 'is-open')} onClick={() => setDrawer(false)} aria-hidden />
       <Sidebar open={drawer} onClose={() => setDrawer(false)} />
       <main className="main" id="main">
+        <UpdateBanner />
         <div className="main__inner">
           <Outlet />
         </div>
@@ -73,6 +77,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
           )
         })}
       </nav>
+      <UpdatingIndicator className="sidebar__updating" />
       <AccountButton />
     </aside>
   )
@@ -90,6 +95,7 @@ function AccountButton() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
+  const version = useVersion()
   if (!me) return null
   const name = displayName(me.user)
 
@@ -127,6 +133,8 @@ function AccountButton() {
           ...THEMES.map((t) => ({ label: t.label, icon: t.icon, checked: pref === t.key, onSelect: () => setPref(t.key) })),
           { separator: true },
           { label: 'Sign out', icon: IconLogout, onSelect: signOut },
+          { separator: true, hidden: !version.data },
+          { heading: <span className="menu-version">Cloudify {vlabel(version.data?.version)}</span>, hidden: !version.data },
         ]}
       />
     </div>

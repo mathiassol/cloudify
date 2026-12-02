@@ -75,6 +75,10 @@ import {
   Flash,
   Routing2,
   FolderOpen,
+  ArrowCircleUp,
+  RotateLeft,
+  Timer1,
+  Health,
   type Icon as IconsaxIcon,
 } from 'iconsax-reactjs'
 import type { ComponentType, SVGAttributes } from 'react'
@@ -174,3 +178,7 @@ export const IconChevronUp = bulk(ArrowUp2, 'ChevronUp')
 export const IconFlash = bulk(Flash, 'Flash')
 export const IconRoute = bulk(Routing2, 'Route')
 export const IconLogs = bulk(DocumentText, 'Logs')
+export const IconUpdate = bulk(ArrowCircleUp, 'Update')
+export const IconRollback = bulk(RotateLeft, 'Rollback')
+export const IconTimer = bulk(Timer1, 'Timer')
+export const IconHealth = bulk(Health, 'Health')
