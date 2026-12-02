@@ -68,7 +68,7 @@ func (m *Module) Routes(r chi.Router) {
 
 func (m *Module) nodeViews() []NodeView {
 	infos := m.nodeInfos()
-	var out []NodeView
+	out := []NodeView{}
 	for _, n := range m.nodes.List() {
 		i := infos[n.ID]
 		v := NodeView{ID: n.ID, Name: n.Name, Online: m.nodes.IsOnline(n.ID), Version: i.Version, Previous: i.Previous,
@@ -119,7 +119,10 @@ func (m *Module) handleOverview(w http.ResponseWriter, r *http.Request) error {
 	rels := m.Releases(r.Context())
 	oldest := ""
 	for _, n := range nodes {
-		if n.Online && n.Version != "" && (oldest == "" || update.Compare(n.Version, oldest) < 0) {
+		if _, err := update.ParseVersion(n.Version); err != nil || !n.Online || !n.Managed {
+			continue
+		}
+		if oldest == "" || update.Compare(n.Version, oldest) < 0 {
 			oldest = n.Version
 		}
 	}
@@ -202,7 +205,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if in.Version == "" {
-		if rels := m.Releases(r.Context()); len(rels) > 0 {
+		if rels := m.releasesNow(r.Context()); len(rels) > 0 {
 			in.Version = rels[0].Manifest.Version
 		} else {
 			return api.BadRequest("no releases available")
@@ -220,7 +223,9 @@ func (m *Module) handleRollback(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Nodes []string `json:"nodes"`
 	}
-	_ = api.Decode(r, &in)
+	if err := api.Decode(r, &in); err != nil && r.ContentLength > 0 {
+		return err
+	}
 	p, err := m.CreatePlan(r.Context(), "", true, in.Nodes, authz.From(r.Context()).UserID)
 	if err != nil {
 		return api.BadRequest("%v", err)

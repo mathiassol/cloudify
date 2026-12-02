@@ -52,6 +52,9 @@ func (m *Module) CreatePlan(ctx context.Context, target string, rollback bool, n
 			continue
 		}
 		ni := infos[n.ID]
+		if !ni.Managed {
+			continue // dev or manual installs cannot switch versions in place
+		}
 		if !rollback && ni.Version == target {
 			continue // already there
 		}

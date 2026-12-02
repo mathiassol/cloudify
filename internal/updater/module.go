@@ -275,19 +275,31 @@ func (m *Module) Check(ctx context.Context) ([]update.Release, error) {
 	return filtered, nil
 }
 
-// Releases returns the cached release list (checking if never checked).
+// Releases returns the cached release list. Before the first check it starts
+// one in the background instead of blocking the request.
 func (m *Module) Releases(ctx context.Context) []update.Release {
 	m.mu.Lock()
 	rs, at := m.releases, m.checkedAt
 	m.mu.Unlock()
 	if at.IsZero() {
+		go func() { _, _ = m.Check(context.Background()) }()
+	}
+	return rs
+}
+
+// releasesNow returns releases, checking synchronously if never checked.
+func (m *Module) releasesNow(ctx context.Context) []update.Release {
+	m.mu.Lock()
+	rs, at := m.releases, m.checkedAt
+	m.mu.Unlock()
+	if at.IsZero() || len(rs) == 0 {
 		rs, _ = m.Check(ctx)
 	}
 	return rs
 }
 
 func (m *Module) release(ctx context.Context, v string) (update.Release, bool) {
-	for _, r := range m.Releases(ctx) {
+	for _, r := range m.releasesNow(ctx) {
 		if r.Manifest.Version == update.Normalize(v) {
 			return r, true
 		}
