@@ -57,6 +57,24 @@ import {
   Unlock,
   UserAdd,
   Warning2,
+  Play,
+  Stop,
+  RotateRight,
+  Folder2,
+  FolderAdd,
+  DocumentUpload,
+  DocumentCode,
+  Document,
+  Cpu,
+  Ram,
+  Gameboy,
+  Data,
+  ExportSquare,
+  Save2,
+  ArrowUp2,
+  Flash,
+  Routing2,
+  FolderOpen,
   type Icon as IconsaxIcon,
 } from 'iconsax-reactjs'
 import type { ComponentType, SVGAttributes } from 'react'
@@ -137,3 +155,22 @@ export const IconLogin = bulk(Login, 'Login')
 export const IconRecovery = bulk(Strongbox2, 'Recovery')
 export const IconPerson = bulk(Personalcard, 'Person')
 export const IconActivity = bulk(Activity, 'Activity')
+export const IconPlay = bulk(Play, 'Play')
+export const IconStop = bulk(Stop, 'Stop')
+export const IconRestart = bulk(RotateRight, 'Restart')
+export const IconFolder = bulk(Folder2, 'Folder')
+export const IconFolderOpen = bulk(FolderOpen, 'FolderOpen')
+export const IconFolderAdd = bulk(FolderAdd, 'FolderAdd')
+export const IconUpload = bulk(DocumentUpload, 'Upload')
+export const IconFileCode = bulk(DocumentCode, 'FileCode')
+export const IconFile = bulk(Document, 'File')
+export const IconCpu = bulk(Cpu, 'Cpu')
+export const IconRam = bulk(Ram, 'Ram')
+export const IconGame = bulk(Gameboy, 'Game')
+export const IconData = bulk(Data, 'Data')
+export const IconExternal = bulk(ExportSquare, 'External')
+export const IconSave = bulk(Save2, 'Save')
+export const IconChevronUp = bulk(ArrowUp2, 'ChevronUp')
+export const IconFlash = bulk(Flash, 'Flash')
+export const IconRoute = bulk(Routing2, 'Route')
+export const IconLogs = bulk(DocumentText, 'Logs')

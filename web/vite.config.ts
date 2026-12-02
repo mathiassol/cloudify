@@ -45,7 +45,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // Keep the Host header (no changeOrigin) so WebAuthn origin checks match the dev URL.
-      '/api': { target: 'http://127.0.0.1:7080', ws: true },
+      '/api': { target: process.env.CLOUDIFY_API ?? 'http://127.0.0.1:7080', ws: true },
     },
   },
 })

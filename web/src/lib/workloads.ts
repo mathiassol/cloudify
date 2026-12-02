@@ -1,0 +1,262 @@
+// Shapes mirror internal/pods, internal/templates, internal/secrets,
+// internal/nodes and internal/hardware (Go). Keep in sync with the json tags.
+
+export type Isolation = 'container' | 'sandbox' | 'vm'
+export type RestartPolicy = 'always' | 'on-failure' | 'never'
+export type Phase = 'pending' | 'starting' | 'running' | 'stopped' | 'exited' | 'failed' | 'unknown'
+
+export interface Volume {
+  name: string
+  path: string
+}
+
+export interface Port {
+  name?: string
+  port: number
+  protocol: 'tcp' | 'udp'
+}
+
+export interface SecretRef {
+  name: string
+  env?: string
+  file?: string
+}
+
+export interface PodStatus {
+  phase: Phase
+  message?: string
+  ip?: string
+  startedAt?: string
+  exitCode?: number
+  restarts?: number
+  observedGeneration?: number
+  updatedAt: string
+}
+
+export interface Pod {
+  id: string
+  name: string
+  description?: string
+  node: string
+  isolation: Isolation
+  image: string
+  command?: string[]
+  workingDir?: string
+  env?: Record<string, string>
+  cpu?: number
+  memoryMB?: number
+  diskGB?: number
+  volumes?: Volume[]
+  ports?: Port[]
+  secrets?: SecretRef[]
+  restart: RestartPolicy
+  template?: string
+  templateParams?: Record<string, unknown>
+  labels?: Record<string, string>
+  desired: 'running' | 'stopped'
+  generation: number
+  status: PodStatus
+  createdAt: string
+  createdBy?: string
+  updatedAt: string
+  /** View-only fields (GET /pods). */
+  nodeName?: string
+  nodeOnline?: boolean
+}
+
+/** Input for POST /pods and PATCH /pods/{id} (decoded strictly server-side). */
+export interface PodSpec {
+  name: string
+  description?: string
+  node?: string
+  isolation?: Isolation
+  image: string
+  command?: string[]
+  workingDir?: string
+  env?: Record<string, string>
+  cpu?: number
+  memoryMB?: number
+  diskGB?: number
+  volumes?: Volume[]
+  ports?: Port[]
+  secrets?: SecretRef[]
+  restart?: RestartPolicy
+  labels?: Record<string, string>
+  template?: string
+  templateParams?: Record<string, unknown>
+  start?: boolean
+}
+
+export interface PodStats {
+  cpuSeconds: number
+  memoryBytes: number
+  memoryLimit?: number
+  pids?: number
+  time: string
+}
+
+export interface RuntimeInfo {
+  available: boolean
+  reason?: string
+}
+
+export interface RuntimesResponse {
+  node: string
+  runtimes: Partial<Record<Isolation, RuntimeInfo>>
+  networkError?: string
+}
+
+export interface ExecResult {
+  exitCode: number
+  stdout: string
+  stderr: string
+  truncated?: boolean
+  timedOut?: boolean
+  duration: string
+}
+
+export interface FileEntry {
+  name: string
+  path: string
+  dir: boolean
+  size: number
+  mode: string
+  modTime: string
+  link?: boolean
+  virtual?: boolean
+}
+
+export interface FileListing {
+  path: string
+  entries: FileEntry[]
+  volumesOnly: boolean
+}
+
+// ---------- Templates ----------
+
+export type ParamType = 'string' | 'int' | 'bool' | 'enum' | 'list'
+
+export interface TemplateParam {
+  key: string
+  label: string
+  type: ParamType
+  options?: string[]
+  default?: unknown
+  required?: boolean
+  help?: string
+}
+
+export interface EndpointHint {
+  port: number
+  protocol: 'http' | 'tcp' | 'udp'
+  srv?: string
+  label?: string
+  optional?: boolean
+}
+
+export interface Template {
+  id: string
+  name: string
+  description: string
+  category: string
+  icon: string
+  params: TemplateParam[]
+  secrets?: { name: string; generate: number; env?: string; file?: string }[]
+  endpoints?: EndpointHint[]
+  notes?: string
+  builtin: boolean
+}
+
+export interface DeployPreview {
+  spec: PodSpec
+  endpoints: EndpointHint[] | null
+  notes?: string
+}
+
+export interface DeployResult {
+  pod: Pod
+  endpoints?: unknown[]
+  endpointError?: string
+  suggestedEndpoints: EndpointHint[] | null
+  notes?: string
+}
+
+// ---------- Endpoints ----------
+
+export type EndpointKind = 'http' | 'tcp' | 'udp'
+export type EndpointState = 'active' | 'pending' | 'error' | 'needs_forward'
+
+export interface Zone {
+  id: string
+  name: string
+}
+
+export interface Endpoint {
+  id: string
+  host: string
+  zone?: string
+  kind: EndpointKind
+  pod: string
+  port: number
+  publicPort?: number
+  srv?: string
+  status?: { state: EndpointState; message?: string; forwardHint?: string }
+  createdAt: string
+}
+
+// ---------- Secrets ----------
+
+export type SecretScope = 'global' | 'machine' | 'pod'
+
+export interface SecretView {
+  id: string
+  name: string
+  scope: SecretScope
+  target?: string
+  description?: string
+  createdAt: string
+  updatedAt: string
+  updatedBy?: string
+  version: number
+}
+
+// ---------- Nodes ----------
+
+export interface Hardware {
+  hostname: string
+  os: string
+  kernel: string
+  arch: string
+  cpu: { model: string; cores: number; threads: number; kvm: boolean }
+  memoryMB: number
+  memFreeMB: number
+  disks: { mount: string; device: string; fs: string; totalGB: number; freeGB: number }[] | null
+  gpus: { vendor: string; name: string; pci: string }[] | null
+  nics: { name: string; mac?: string; addrs: string[] | null }[] | null
+  publicIp?: string
+  runtimes: { container: boolean; sandbox: boolean; vm: boolean }
+  cgroupV2: boolean
+  detectedAt: string
+}
+
+export interface NodeView {
+  id: string
+  name: string
+  hardware: Hardware
+  subnetIndex: number
+  lanIp?: string
+  publicIp?: string
+  version: string
+  joinedAt: string
+  lastSeen: string
+  labels?: Record<string, string>
+  cordoned?: boolean
+  online: boolean
+  self: boolean
+}
+
+export interface JoinToken {
+  command: string
+  token: string
+  expiresAt: string
+}

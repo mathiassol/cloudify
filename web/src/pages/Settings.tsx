@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { qk } from '../lib/queries'
 import { useSession } from '../lib/session'
 import type { AuthSettings } from '../lib/types'
+import { CloudflarePanel } from '../features/CloudflarePanel'
 
 const PRESETS = [
   { key: '24', label: '1 day' },
@@ -91,6 +92,9 @@ export function Settings() {
           </Panel>
         </form>
       )}
+      <div style={{ marginTop: 20 }}>
+        <CloudflarePanel />
+      </div>
     </>
   )
 }

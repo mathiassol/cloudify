@@ -66,7 +66,11 @@ export function Menu({ trigger, items, align = 'end', placement = 'bottom', minW
       const t = e.target as Node
       if (!menuEl.current?.contains(t) && !triggerEl.current?.contains(t)) close(false)
     }
+    // Scroll events are delivered a frame late: ignore the ones caused by
+    // scrolling the trigger into view just before it was clicked.
+    const openedAt = performance.now()
     const onScroll = (e: Event) => {
+      if (performance.now() - openedAt < 150) return
       if (!menuEl.current?.contains(e.target as Node)) close(false)
     }
     document.addEventListener('mousedown', onDown)
