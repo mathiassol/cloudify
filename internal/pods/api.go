@@ -34,6 +34,7 @@ func (m *Module) Routes(r chi.Router) {
 			r.With(authz.Require(ActLogs, podRes)).Get("/logs", api.Handler(m.handleLogs))
 			r.With(authz.Require(ActTerminal, podRes)).Post("/exec", api.Handler(m.handleExec))
 			r.With(authz.Require(ActTerminal, podRes)).Get("/terminal", api.Handler(m.handleTerminal))
+			r.With(authz.Require(ActTerminal, podRes)).Get("/ssh", api.Handler(m.handleSSH))
 			r.With(authz.Require(ActFilesRead, podRes)).Get("/files", api.Handler(m.handleFilesList))
 			r.With(authz.Require(ActFilesRead, podRes)).Get("/files/content", api.Handler(m.handleFileDownload))
 			r.With(authz.Require(ActFilesWrite, podRes)).Put("/files/content", api.Handler(m.handleFileUpload))

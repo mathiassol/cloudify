@@ -2,11 +2,9 @@
 package main
 
 import (
-	"fmt"
 	"os"
+
+	"github.com/mathiassol/cloudify/internal/cli"
 )
 
-func main() {
-	fmt.Fprintln(os.Stderr, "cloudify CLI: coming soon")
-	os.Exit(1)
-}
+func main() { os.Exit(cli.Execute()) }
