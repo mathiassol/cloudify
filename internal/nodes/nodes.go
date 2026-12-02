@@ -1,0 +1,259 @@
+// Package nodes keeps the replicated node registry: identity, hardware
+// inventory, pod subnet and liveness heartbeats.
+package nodes
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mathiassol/cloudify/internal/api"
+	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/hardware"
+	"github.com/mathiassol/cloudify/internal/store"
+	"github.com/mathiassol/cloudify/internal/version"
+)
+
+// Grant actions.
+const (
+	ActNodesView   = "nodes.view"
+	ActNodesManage = "nodes.manage"
+)
+
+// HeartbeatEvery is how often a node refreshes LastSeen.
+const HeartbeatEvery = 15 * time.Second
+
+// OfflineAfter marks a node offline when its heartbeat is older.
+const OfflineAfter = 50 * time.Second
+
+// Node is a cluster member.
+type Node struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Hardware    hardware.Info     `json:"hardware"`
+	SubnetIndex int               `json:"subnetIndex"`
+	Addresses   []string          `json:"addresses,omitempty"` // peer addrs host:port
+	LanIP       string            `json:"lanIp,omitempty"`
+	PublicIP    string            `json:"publicIp,omitempty"`
+	Version     string            `json:"version"`
+	JoinedAt    time.Time         `json:"joinedAt"`
+	LastSeen    time.Time         `json:"lastSeen"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Cordoned    bool              `json:"cordoned,omitempty"`
+	Removed     bool              `json:"removed,omitempty"`
+}
+
+// Online reports heartbeat freshness.
+func (n *Node) Online(now time.Time) bool { return now.Sub(n.LastSeen) < OfflineAfter }
+
+// Subnet returns the node's pod /24.
+func (n *Node) Subnet() string { return fmt.Sprintf("10.89.%d.0/24", n.SubnetIndex) }
+
+// View adds derived fields for the API.
+type View struct {
+	Node
+	Online bool `json:"online"`
+	Self   bool `json:"self"`
+}
+
+// Module implements core.Module.
+type Module struct {
+	c      *core.Core
+	col    store.Collection[Node]
+	cancel context.CancelFunc
+	mu     sync.Mutex
+	hw     hardware.Info
+}
+
+// New returns the module.
+func New() *Module { return &Module{} }
+
+func (m *Module) Name() string { return "nodes" }
+
+func (m *Module) Init(c *core.Core) error {
+	m.c = c
+	m.col = store.NewCollection[Node](c.Store, "nodes")
+	return nil
+}
+
+func (m *Module) Grants() []authz.Def {
+	return []authz.Def{
+		{Action: ActNodesView, Group: "Nodes", Label: "View nodes", Description: "See servers and their hardware"},
+		{Action: ActNodesManage, Group: "Nodes", Label: "Manage nodes", Description: "Add, cordon and remove servers"},
+	}
+}
+
+func (m *Module) Start(ctx context.Context) error {
+	ctx, m.cancel = context.WithCancel(ctx)
+	if err := m.register(ctx); err != nil {
+		return err
+	}
+	go m.loop(ctx)
+	return nil
+}
+
+func (m *Module) Stop(context.Context) error {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	return nil
+}
+
+// register upserts the local node, allocating a subnet if needed.
+func (m *Module) register(ctx context.Context) error {
+	hw := hardware.Detect(ctx)
+	m.mu.Lock()
+	m.hw = hw
+	m.mu.Unlock()
+	n, ok, err := m.col.Get(m.c.NodeID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		n = Node{ID: m.c.NodeID, JoinedAt: time.Now().UTC()}
+	}
+	if n.Name == "" {
+		n.Name = m.c.Cfg.NodeName
+	}
+	n.Hardware = hw
+	n.Version = version.Version
+	n.LanIP = hardware.PrimaryIPv4()
+	n.PublicIP = hw.PublicIP
+	n.Addresses = m.c.Cfg.AdvertiseAddrs
+	n.LastSeen = time.Now().UTC()
+	n.Removed = false
+	if n.SubnetIndex == 0 {
+		n.SubnetIndex = m.freeSubnet()
+	}
+	return m.col.Put(n.ID, n)
+}
+
+// AssignSubnet reserves a subnet for a joining node (called by the join flow).
+func (m *Module) freeSubnet() int {
+	used := map[int]bool{}
+	l, _ := m.col.List()
+	for _, n := range l {
+		if n.ID != m.c.NodeID {
+			used[n.SubnetIndex] = true
+		}
+	}
+	for i := 1; i < 255; i++ {
+		if !used[i] {
+			return i
+		}
+	}
+	return 254
+}
+
+// FreeSubnet exposes subnet allocation for the join flow.
+func (m *Module) FreeSubnet() int { return m.freeSubnet() }
+
+func (m *Module) loop(ctx context.Context) {
+	hb := time.NewTicker(HeartbeatEvery)
+	hw := time.NewTicker(10 * time.Minute)
+	defer hb.Stop()
+	defer hw.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hb.C:
+			_ = m.col.Patch(m.c.NodeID, map[string]any{"lastSeen": time.Now().UTC()})
+		case <-hw.C:
+			_ = m.register(ctx)
+		}
+	}
+}
+
+// Self returns the local node record.
+func (m *Module) Self() (Node, error) { return m.col.MustGet(m.c.NodeID) }
+
+// Get returns a node by id.
+func (m *Module) Get(id string) (Node, bool) {
+	n, ok, _ := m.col.Get(id)
+	return n, ok
+}
+
+// List returns all non-removed nodes.
+func (m *Module) List() []Node {
+	l, _ := m.col.List()
+	out := l[:0]
+	for _, n := range l {
+		if !n.Removed {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].JoinedAt.Before(out[j].JoinedAt) })
+	return out
+}
+
+// Collection exposes the store collection (cluster module).
+func (m *Module) Collection() store.Collection[Node] { return m.col }
+
+func (m *Module) Routes(r chi.Router) {
+	r.Route("/nodes", func(r chi.Router) {
+		r.Use(authz.Authenticated)
+		r.With(authz.Require(ActNodesView, authz.Any)).Get("/", api.Handler(m.handleList))
+		r.With(authz.Require(ActNodesView, authz.Any)).Get("/{id}", api.Handler(m.handleGet))
+		r.With(authz.Require(ActNodesManage, authz.Any)).Patch("/{id}", api.Handler(m.handlePatch))
+	})
+}
+
+func (m *Module) view(n Node) View {
+	return View{Node: n, Online: n.ID == m.c.NodeID || n.Online(time.Now()), Self: n.ID == m.c.NodeID}
+}
+
+func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
+	out := []View{}
+	for _, n := range m.List() {
+		out = append(out, m.view(n))
+	}
+	api.OK(w, map[string]any{"nodes": out})
+	return nil
+}
+
+func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) error {
+	n, ok := m.Get(chi.URLParam(r, "id"))
+	if !ok {
+		return api.ErrNotFound
+	}
+	api.OK(w, map[string]any{"node": m.view(n)})
+	return nil
+}
+
+func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Name     *string            `json:"name"`
+		Cordoned *bool              `json:"cordoned"`
+		Labels   *map[string]string `json:"labels"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return err
+	}
+	n, ok := m.Get(chi.URLParam(r, "id"))
+	if !ok {
+		return api.ErrNotFound
+	}
+	f := map[string]any{}
+	if in.Name != nil {
+		f["name"] = *in.Name
+	}
+	if in.Cordoned != nil {
+		f["cordoned"] = *in.Cordoned
+	}
+	if in.Labels != nil {
+		f["labels"] = *in.Labels
+	}
+	if err := m.col.Patch(n.ID, f); err != nil {
+		return err
+	}
+	n, _ = m.Get(n.ID)
+	api.OK(w, map[string]any{"node": m.view(n)})
+	return nil
+}

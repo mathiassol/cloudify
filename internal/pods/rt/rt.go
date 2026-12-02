@@ -1,0 +1,149 @@
+// Package rt defines the pod runtime contract shared by the container
+// (containerd: runc / gVisor) and VM (QEMU/KVM) implementations.
+package rt
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"time"
+)
+
+// Isolation levels.
+const (
+	IsolationContainer = "container" // runc
+	IsolationSandbox   = "sandbox"   // gVisor runsc
+	IsolationVM        = "vm"        // QEMU + KVM
+)
+
+// Volume is a persistent directory mounted into the pod.
+type Volume struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// Port is a port the workload listens on.
+type Port struct {
+	Name     string `json:"name,omitempty"`
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol,omitempty"` // tcp (default) | udp
+}
+
+// Spec is the runtime-facing subset of a pod.
+type Spec struct {
+	Name       string            `json:"name"`
+	Isolation  string            `json:"isolation"`
+	Image      string            `json:"image"`
+	Command    []string          `json:"command,omitempty"`
+	WorkingDir string            `json:"workingDir,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	CPU        float64           `json:"cpu,omitempty"`      // cores, 0 = unlimited
+	MemoryMB   int               `json:"memoryMB,omitempty"` // 0 = unlimited (containers) / 1024 (vm)
+	DiskGB     int               `json:"diskGB,omitempty"`   // vm root disk
+	Volumes    []Volume          `json:"volumes,omitempty"`
+	Ports      []Port            `json:"ports,omitempty"`
+}
+
+// Instance is everything a runtime needs to materialise a pod.
+type Instance struct {
+	Spec Spec
+	// Generation changes whenever the spec changes; runtimes label instances
+	// with it so the reconciler can detect drift.
+	Generation int64
+	IP         net.IP
+	Gateway    net.IP
+	PrefixLen  int
+	// Dir is the pod's state dir (volumes/, logs, VM disks).
+	Dir string
+	// SecretEnv / SecretFiles are resolved secrets injected at start.
+	SecretEnv   map[string]string
+	SecretFiles map[string][]byte
+	// Tap is the VM tap device on the pod bridge.
+	Tap string
+	// AuthorizedKey is the gateway public key (VM guests).
+	AuthorizedKey string
+}
+
+// Phase of a runtime instance.
+type Phase string
+
+const (
+	PhaseMissing Phase = "missing"
+	PhaseCreated Phase = "created"
+	PhaseRunning Phase = "running"
+	PhaseExited  Phase = "exited"
+)
+
+// State is the observed runtime state.
+type State struct {
+	Phase      Phase
+	Generation int64
+	Pid        int
+	ExitCode   int
+	StartedAt  time.Time
+	ExitedAt   time.Time
+}
+
+// ExecRequest runs a process inside a pod.
+type ExecRequest struct {
+	Cmd     []string
+	Env     []string
+	WorkDir string
+	User    string
+	TTY     bool
+	Cols    uint16
+	Rows    uint16
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer // ignored when TTY
+}
+
+// Process is a running exec.
+type Process interface {
+	Resize(ctx context.Context, cols, rows uint16) error
+	// Wait blocks until exit and returns the exit code.
+	Wait(ctx context.Context) (int, error)
+	Kill(ctx context.Context) error
+}
+
+// Stats is a point-in-time resource sample.
+type Stats struct {
+	CPUSeconds  float64   `json:"cpuSeconds"`  // cumulative
+	MemoryBytes uint64    `json:"memoryBytes"` // current
+	MemoryLimit uint64    `json:"memoryLimit,omitempty"`
+	Pids        uint64    `json:"pids,omitempty"`
+	Time        time.Time `json:"time"`
+}
+
+// Runtime materialises pods.
+type Runtime interface {
+	// Name is the isolation level handled.
+	Name() string
+	// Available reports whether this host can run this isolation level.
+	Available(ctx context.Context) error
+	// Ensure creates (if needed) and starts the instance. Idempotent.
+	Ensure(ctx context.Context, in *Instance) error
+	// Stop stops the workload, keeping its filesystem.
+	Stop(ctx context.Context, name string, timeout time.Duration) error
+	// Remove deletes the instance (not the pod dir / volumes).
+	Remove(ctx context.Context, name string) error
+	// State returns the observed state.
+	State(ctx context.Context, name string) (State, error)
+	// Exec starts a process inside a running instance.
+	Exec(ctx context.Context, name string, req ExecRequest) (Process, error)
+	// Stats samples resource usage.
+	Stats(ctx context.Context, name string) (Stats, error)
+	// RootFS returns a host path to the running instance's root filesystem,
+	// or ErrNoRootFS when files must be accessed another way.
+	RootFS(ctx context.Context, name string) (string, error)
+	// LogPath returns the console log file.
+	LogPath(name string) string
+}
+
+// Errors.
+var (
+	ErrNotRunning  = errors.New("pod is not running")
+	ErrNoRootFS    = errors.New("root filesystem not directly accessible")
+	ErrUnavailable = errors.New("runtime unavailable on this host")
+)

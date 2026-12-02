@@ -1,0 +1,440 @@
+package pods
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/nodes"
+	"github.com/mathiassol/cloudify/internal/podnet"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
+	"github.com/mathiassol/cloudify/internal/store"
+	"golang.org/x/crypto/ssh"
+)
+
+// Grant actions.
+const (
+	ActView       = "pods.view"
+	ActCreate     = "pods.create"
+	ActManage     = "pods.manage"
+	ActDelete     = "pods.delete"
+	ActLogs       = "pods.logs"
+	ActTerminal   = "pods.terminal"
+	ActFilesRead  = "pods.files.read"
+	ActFilesWrite = "pods.files.write"
+)
+
+const colPods = "pods"
+
+// localState records what this node materialised, for cleanup after deletes.
+type localState struct {
+	Name      string `json:"name"`
+	Isolation string `json:"isolation"`
+	IP        string `json:"ip"`
+}
+
+// SecretResolver resolves a pod's secret references (secrets module).
+type SecretResolver interface {
+	Resolve(ctx context.Context, pod string, refs []SecretRef) (env map[string]string, files map[string][]byte, err error)
+}
+
+// Forwarder proxies an API request to the node that owns a pod (cluster module).
+type Forwarder interface {
+	Forward(w http.ResponseWriter, r *http.Request, nodeID string)
+}
+
+// Module implements core.Module.
+type Module struct {
+	c     *core.Core
+	log   *slog.Logger
+	pods  store.Collection[Pod]
+	local store.Collection[localState]
+	ipam  store.Collection[ipLease]
+	nodes *nodes.Module
+
+	runtimes map[string]rt.Runtime
+	net      *podnet.Network
+	netErr   error
+
+	Secrets   SecretResolver
+	Forwarder Forwarder
+	// AuthorizedKey is injected into VM guests for exec/files.
+	AuthorizedKey string
+
+	podDir string
+	locks  sync.Map // pod name -> *podLock
+	cancel context.CancelFunc
+	kick   chan struct{}
+	wg     sync.WaitGroup
+}
+
+type podLock struct {
+	sync.Mutex
+	busy     bool
+	backoff  time.Time
+	failures int
+}
+
+// New returns the module.
+func New() *Module { return &Module{kick: make(chan struct{}, 1)} }
+
+func (m *Module) Name() string { return "pods" }
+
+func (m *Module) Init(c *core.Core) error {
+	m.c, m.log = c, c.Log.With("module", "pods")
+	m.pods = store.NewCollection[Pod](c.Store, colPods)
+	m.local = store.NewCollection[localState](c.Store, "local.pods")
+	m.ipam = store.NewCollection[ipLease](c.Store, "local.ipam")
+	nm, ok := c.Module("nodes").(*nodes.Module)
+	if !ok {
+		return errors.New("pods: nodes module required")
+	}
+	m.nodes = nm
+	m.podDir = c.Cfg.DataPath("pods")
+	m.runtimes = defaultRuntimes(c.Cfg)
+	signer, err := loadOrCreateKey(c.Cfg.DataPath("keys", "pod-access.key"))
+	if err != nil {
+		return fmt.Errorf("pod access key: %w", err)
+	}
+	m.AuthorizedKey = string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
+	if vm, ok := m.runtimes[rt.IsolationVM].(interface{ SetSigner(ssh.Signer) }); ok {
+		vm.SetSigner(signer)
+	}
+	return nil
+}
+
+func (m *Module) Grants() []authz.Def {
+	return []authz.Def{
+		{Action: ActView, Group: "Pods", Label: "View pods", Description: "See pods, status and stats", Kind: "pod"},
+		{Action: ActCreate, Group: "Pods", Label: "Create pods", Description: "Create and deploy new pods"},
+		{Action: ActManage, Group: "Pods", Label: "Manage pods", Description: "Edit, start, stop and restart pods", Kind: "pod"},
+		{Action: ActDelete, Group: "Pods", Label: "Delete pods", Description: "Delete pods and their data", Kind: "pod"},
+		{Action: ActLogs, Group: "Pods", Label: "Read logs", Description: "Read pod console output", Kind: "pod"},
+		{Action: ActTerminal, Group: "Pods", Label: "Terminal & exec", Description: "Open a shell / run commands inside pods (includes SSH)", Kind: "pod"},
+		{Action: ActFilesRead, Group: "Pods", Label: "Read files", Description: "Browse and download pod files", Kind: "pod"},
+		{Action: ActFilesWrite, Group: "Pods", Label: "Write files", Description: "Upload, edit and delete pod files", Kind: "pod"},
+	}
+}
+
+func (m *Module) Start(ctx context.Context) error {
+	ctx, m.cancel = context.WithCancel(ctx)
+	if err := os.MkdirAll(m.podDir, 0o711); err != nil {
+		return err
+	}
+	self, err := m.nodes.Self()
+	if err != nil {
+		return err
+	}
+	m.net, err = podnet.New("cfy0", self.Subnet(), "10.89.0.0/16")
+	if err != nil {
+		return err
+	}
+	if err := m.net.Ensure(); err != nil {
+		m.netErr = err
+		m.log.Warn("pod network unavailable; pods will not start on this node", "err", err)
+	}
+	m.wg.Add(1)
+	go m.loop(ctx)
+	return nil
+}
+
+func (m *Module) Stop(context.Context) error {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.wg.Wait()
+	return nil
+}
+
+// Kick schedules an immediate reconcile pass.
+func (m *Module) Kick() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Module) loop(ctx context.Context) {
+	defer m.wg.Done()
+	ch, cancel := m.c.Store.Subscribe()
+	defer cancel()
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	m.reconcileAll(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c := <-ch:
+			if c.Col == colPods {
+				m.reconcileAll(ctx)
+			}
+		case <-m.kick:
+			m.reconcileAll(ctx)
+		case <-t.C:
+			m.reconcileAll(ctx)
+		}
+	}
+}
+
+func (m *Module) lock(name string) *podLock {
+	v, _ := m.locks.LoadOrStore(name, &podLock{})
+	return v.(*podLock)
+}
+
+func (m *Module) reconcileAll(ctx context.Context) {
+	all, err := m.pods.List()
+	if err != nil {
+		m.log.Warn("list pods", "err", err)
+		return
+	}
+	live := map[string]bool{}
+	for i := range all {
+		p := all[i]
+		if p.Node != m.c.NodeID {
+			continue
+		}
+		live[p.Name] = true
+		pl := m.lock(p.Name)
+		pl.Lock()
+		if pl.busy || time.Now().Before(pl.backoff) {
+			pl.Unlock()
+			continue
+		}
+		pl.busy = true
+		pl.Unlock()
+		go func() {
+			defer func() { pl.Lock(); pl.busy = false; pl.Unlock() }()
+			m.reconcile(ctx, &p, pl)
+		}()
+	}
+	// Clean up pods deleted (or moved) since we materialised them.
+	locals, _ := m.local.List()
+	for _, ls := range locals {
+		if !live[ls.Name] {
+			pl := m.lock(ls.Name)
+			pl.Lock()
+			if pl.busy {
+				pl.Unlock()
+				continue
+			}
+			pl.busy = true
+			pl.Unlock()
+			go func(ls localState) {
+				defer func() { pl.Lock(); pl.busy = false; pl.Unlock() }()
+				m.cleanup(ctx, ls)
+			}(ls)
+		}
+	}
+}
+
+func (m *Module) runtime(iso string) (rt.Runtime, error) {
+	r, ok := m.runtimes[iso]
+	if !ok {
+		return nil, fmt.Errorf("isolation %q not supported on this node", iso)
+	}
+	return r, nil
+}
+
+// reconcile drives one local pod toward its desired state.
+func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
+	r, err := m.runtime(p.Isolation)
+	if err != nil {
+		m.setStatus(p, Status{Phase: PhaseFailed, Message: err.Error()})
+		return
+	}
+	st, err := r.State(ctx, p.Name)
+	if err != nil {
+		m.setStatus(p, Status{Phase: PhaseUnknown, Message: err.Error(), IP: p.Status.IP})
+		return
+	}
+	upToDate := st.Generation == p.Generation
+	switch p.Desired {
+	case DesiredStopped:
+		if st.Phase == rt.PhaseRunning {
+			if err := r.Stop(ctx, p.Name, 30*time.Second); err != nil {
+				m.setStatus(p, Status{Phase: PhaseFailed, Message: "stop: " + err.Error()})
+				return
+			}
+		}
+		if !upToDate && st.Phase != rt.PhaseMissing {
+			_ = r.Remove(ctx, p.Name)
+		}
+		m.setStatus(p, Status{Phase: PhaseStopped, IP: p.Status.IP, ObservedGeneration: p.Generation, Restarts: p.Status.Restarts})
+		return
+	default:
+		if st.Phase == rt.PhaseRunning && upToDate {
+			if !st.StartedAt.IsZero() && time.Since(st.StartedAt) > time.Minute || p.Status.StartedAt != nil && time.Since(*p.Status.StartedAt) > time.Minute {
+				pl.Lock()
+				pl.failures = 0
+				pl.Unlock()
+			}
+			started := p.Status.StartedAt
+			if p.Status.Phase != PhaseRunning || started == nil {
+				now := time.Now().UTC()
+				started = &now
+			}
+			m.setStatus(p, Status{Phase: PhaseRunning, IP: p.Status.IP, StartedAt: started, ObservedGeneration: p.Generation, Restarts: p.Status.Restarts})
+			return
+		}
+		restarts := p.Status.Restarts
+		if st.Phase == rt.PhaseExited && upToDate {
+			if p.Restart == RestartNever || (p.Restart == RestartOnFailure && st.ExitCode == 0) {
+				m.setStatus(p, Status{Phase: PhaseExited, ExitCode: st.ExitCode, IP: p.Status.IP, ObservedGeneration: p.Generation, Restarts: restarts,
+					Message: fmt.Sprintf("exited with code %d", st.ExitCode)})
+				return
+			}
+			// Crash loop protection: exponential backoff between restarts.
+			// The next restart is delayed by reconcileAll honouring pl.backoff.
+			pl.Lock()
+			pl.failures++
+			pl.backoff = time.Now().Add(time.Duration(1<<min(pl.failures, 6)) * time.Second)
+			pl.Unlock()
+			restarts++
+		}
+		if m.netErr != nil {
+			m.setStatus(p, Status{Phase: PhaseFailed, Message: "pod network unavailable: " + m.netErr.Error()})
+			return
+		}
+		m.setStatus(p, Status{Phase: PhaseStarting, Message: "preparing " + p.Image, IP: p.Status.IP, Restarts: restarts, ObservedGeneration: p.Status.ObservedGeneration})
+		ip, err := m.start(ctx, p, r)
+		if err != nil {
+			pl.Lock()
+			pl.failures++
+			delay := time.Duration(1<<min(pl.failures, 6)) * time.Second
+			pl.backoff = time.Now().Add(delay)
+			pl.Unlock()
+			m.log.Warn("pod start failed", "pod", p.Name, "err", err, "retry_in", delay)
+			m.setStatus(p, Status{Phase: PhaseFailed, Message: err.Error(), IP: ip, Restarts: restarts, ObservedGeneration: p.Status.ObservedGeneration})
+			return
+		}
+		now := time.Now().UTC()
+		m.setStatus(p, Status{Phase: PhaseRunning, IP: ip, StartedAt: &now, ObservedGeneration: p.Generation, Restarts: restarts})
+		m.c.Bus.Publish(core.Event{Type: "pod.started", Resource: p.Resource(), Data: map[string]any{"pod": p.Name}})
+	}
+}
+
+func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error) {
+	ip, err := m.allocateIP(p.Name)
+	if err != nil {
+		return "", err
+	}
+	if err := m.local.Put(p.Name, localState{Name: p.Name, Isolation: p.Isolation, IP: ip.String()}); err != nil {
+		return ip.String(), err
+	}
+	in := &rt.Instance{Spec: p.RuntimeSpec(), Generation: p.Generation, IP: ip, Gateway: m.net.Gateway, PrefixLen: m.net.PrefixLen(),
+		Dir: filepath.Join(m.podDir, p.Name), AuthorizedKey: m.AuthorizedKey}
+	if p.Isolation == rt.IsolationVM {
+		tap, err := m.net.CreateTap(p.Name)
+		if err != nil {
+			return ip.String(), fmt.Errorf("network: %w", err)
+		}
+		in.Tap = tap
+	} else if _, err := m.net.Attach(p.Name, ip); err != nil {
+		return ip.String(), fmt.Errorf("network: %w", err)
+	}
+	if len(p.Secrets) > 0 {
+		if m.Secrets == nil {
+			return ip.String(), errors.New("secrets module unavailable")
+		}
+		env, files, err := m.Secrets.Resolve(ctx, p.Name, p.Secrets)
+		if err != nil {
+			return ip.String(), fmt.Errorf("secrets: %w", err)
+		}
+		in.SecretEnv, in.SecretFiles = env, files
+	}
+	sctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	return ip.String(), r.Ensure(sctx, in)
+}
+
+// cleanup removes runtime state of a pod no longer assigned to this node.
+func (m *Module) cleanup(ctx context.Context, ls localState) {
+	if r, err := m.runtime(ls.Isolation); err == nil {
+		if err := r.Remove(ctx, ls.Name); err != nil {
+			m.log.Warn("cleanup remove", "pod", ls.Name, "err", err)
+			return
+		}
+	}
+	if m.net != nil {
+		_ = m.net.Detach(ls.Name)
+		_ = m.net.DeleteTap(ls.Name)
+	}
+	// Only wipe data if the pod is truly gone (not just moved here-and-back).
+	if _, ok, _ := m.pods.Get(ls.Name); !ok {
+		_ = os.RemoveAll(filepath.Join(m.podDir, ls.Name))
+	}
+	_ = m.ipam.Delete(ls.Name)
+	_ = m.local.Delete(ls.Name)
+	m.log.Info("pod cleaned up", "pod", ls.Name)
+}
+
+// setStatus writes status only when it changed meaningfully.
+func (m *Module) setStatus(p *Pod, s Status) {
+	old := p.Status
+	if old.Phase == s.Phase && old.Message == s.Message && old.IP == s.IP && old.ObservedGeneration == s.ObservedGeneration &&
+		old.Restarts == s.Restarts && old.ExitCode == s.ExitCode && timeEq(old.StartedAt, s.StartedAt) {
+		return
+	}
+	s.UpdatedAt = time.Now().UTC()
+	p.Status = s
+	b, _ := json.Marshal(s)
+	var raw map[string]any
+	_ = json.Unmarshal(b, &raw)
+	if err := m.pods.Patch(p.Name, map[string]any{"status": raw}); err != nil {
+		m.log.Warn("write status", "pod", p.Name, "err", err)
+	}
+	m.c.Bus.Publish(core.Event{Type: "pod.status", Resource: p.Resource(), Data: map[string]any{"pod": p.Name, "status": s}})
+}
+
+func timeEq(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
+}
+
+// ---- IPAM ----
+
+type ipLease struct {
+	Pod string `json:"pod"`
+	IP  string `json:"ip"`
+}
+
+var ipamMu sync.Mutex
+
+func (m *Module) allocateIP(pod string) (net.IP, error) {
+	ipamMu.Lock()
+	defer ipamMu.Unlock()
+	if l, ok, _ := m.ipam.Get(pod); ok {
+		if ip := net.ParseIP(l.IP).To4(); ip != nil && m.net.Subnet.Contains(ip) {
+			return ip, nil
+		}
+	}
+	leases, _ := m.ipam.List()
+	used := map[string]bool{}
+	for _, l := range leases {
+		used[l.IP] = true
+	}
+	base := m.net.Subnet.IP.To4()
+	for i := 2; i < 255; i++ {
+		ip := net.IPv4(base[0], base[1], base[2], byte(i)).To4()
+		if !used[ip.String()] {
+			if err := m.ipam.Put(pod, ipLease{Pod: pod, IP: ip.String()}); err != nil {
+				return nil, err
+			}
+			return ip, nil
+		}
+	}
+	return nil, errors.New("pod subnet exhausted (253 pods per node)")
+}

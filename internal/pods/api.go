@@ -1,0 +1,328 @@
+package pods
+
+import (
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mathiassol/cloudify/internal/api"
+	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/nodes"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
+)
+
+func podRes(r *http.Request) string { return "pod:" + chi.URLParam(r, "id") }
+
+// Routes mounts the pod API.
+func (m *Module) Routes(r chi.Router) {
+	r.Route("/pods", func(r chi.Router) {
+		r.Use(authz.Authenticated)
+		r.Get("/", api.Handler(m.handleList))
+		r.With(authz.Require(ActCreate, authz.Any)).Post("/", api.Handler(m.handleCreate))
+		r.Route("/{id}", func(r chi.Router) {
+			r.With(authz.Require(ActView, podRes)).Get("/", api.Handler(m.handleGet))
+			r.With(authz.Require(ActManage, podRes)).Patch("/", api.Handler(m.handleUpdate))
+			r.With(authz.Require(ActDelete, podRes)).Delete("/", api.Handler(m.handleDelete))
+			r.With(authz.Require(ActManage, podRes)).Post("/start", api.Handler(m.handleAction("start")))
+			r.With(authz.Require(ActManage, podRes)).Post("/stop", api.Handler(m.handleAction("stop")))
+			r.With(authz.Require(ActManage, podRes)).Post("/restart", api.Handler(m.handleAction("restart")))
+			r.With(authz.Require(ActView, podRes)).Get("/stats", api.Handler(m.handleStats))
+			r.With(authz.Require(ActLogs, podRes)).Get("/logs", api.Handler(m.handleLogs))
+			r.With(authz.Require(ActTerminal, podRes)).Post("/exec", api.Handler(m.handleExec))
+			r.With(authz.Require(ActTerminal, podRes)).Get("/terminal", api.Handler(m.handleTerminal))
+			r.With(authz.Require(ActFilesRead, podRes)).Get("/files", api.Handler(m.handleFilesList))
+			r.With(authz.Require(ActFilesRead, podRes)).Get("/files/content", api.Handler(m.handleFileDownload))
+			r.With(authz.Require(ActFilesWrite, podRes)).Put("/files/content", api.Handler(m.handleFileUpload))
+			r.With(authz.Require(ActFilesWrite, podRes)).Post("/files/mkdir", api.Handler(m.handleMkdir))
+			r.With(authz.Require(ActFilesWrite, podRes)).Post("/files/rename", api.Handler(m.handleRename))
+			r.With(authz.Require(ActFilesWrite, podRes)).Delete("/files", api.Handler(m.handleFileDelete))
+		})
+	})
+	r.With(authz.Authenticated).Get("/runtimes", api.Handler(m.handleRuntimes))
+}
+
+// View is the API representation of a pod.
+type View struct {
+	Pod
+	NodeName   string `json:"nodeName"`
+	NodeOnline bool   `json:"nodeOnline"`
+}
+
+func (m *Module) view(p Pod) View {
+	v := View{Pod: p}
+	if n, ok := m.nodes.Get(p.Node); ok {
+		v.NodeName = n.Name
+		v.NodeOnline = n.ID == m.c.NodeID || n.Online(time.Now())
+	}
+	if !v.NodeOnline && v.Status.Phase != PhasePending {
+		v.Status.Phase = PhaseUnknown
+		v.Status.Message = "node offline"
+	}
+	if v.Status.Phase == "" {
+		v.Status.Phase = PhasePending
+	}
+	return v
+}
+
+func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
+	p := authz.From(r.Context())
+	all, err := m.pods.List()
+	if err != nil {
+		return err
+	}
+	out := []View{}
+	for _, pod := range all {
+		if p.Can(ActView, pod.Resource()) {
+			out = append(out, m.view(pod))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	api.OK(w, map[string]any{"pods": out})
+	return nil
+}
+
+func (m *Module) getPod(r *http.Request) (*Pod, error) {
+	p, ok, err := m.pods.Get(chi.URLParam(r, "id"))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, api.ErrNotFound
+	}
+	return &p, nil
+}
+
+func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) error {
+	p, err := m.getPod(r)
+	if err != nil {
+		return err
+	}
+	api.OK(w, map[string]any{"pod": m.view(*p)})
+	return nil
+}
+
+// Create validates, schedules and stores a new pod. Exported for templates.
+func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
+	if err := spec.Normalize(); err != nil {
+		return nil, err
+	}
+	if _, ok, _ := m.pods.Get(spec.Name); ok {
+		return nil, api.Conflict("a pod named %q already exists", spec.Name)
+	}
+	node, err := m.schedule(spec)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	p := Pod{CreatedAt: now, UpdatedAt: now, CreatedBy: createdBy, Node: node, Desired: DesiredRunning,
+		Generation: int64(m.c.Store.Clock().Now()), Status: Status{Phase: PhasePending, UpdatedAt: now}}
+	spec.apply(&p)
+	if spec.Start != nil && !*spec.Start {
+		p.Desired = DesiredStopped
+	}
+	if err := m.pods.Put(p.Name, p); err != nil {
+		return nil, err
+	}
+	m.Kick()
+	return &p, nil
+}
+
+func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
+	var spec Spec
+	if err := api.Decode(r, &spec); err != nil {
+		return err
+	}
+	p, err := m.Create(spec, authz.From(r.Context()).UserID)
+	if err != nil {
+		return err
+	}
+	api.JSON(w, http.StatusCreated, map[string]any{"pod": m.view(*p)})
+	return nil
+}
+
+// schedule picks the node for a new pod.
+func (m *Module) schedule(spec Spec) (string, error) {
+	all := m.nodes.List()
+	podsByNode := map[string]int{}
+	if l, err := m.pods.List(); err == nil {
+		for _, p := range l {
+			podsByNode[p.Node] += p.MemoryMB
+		}
+	}
+	return Pick(spec, all, podsByNode, time.Now())
+}
+
+// Pick chooses the best node: explicit choice, else the online, uncordoned
+// node supporting the isolation level with the most unreserved memory.
+func Pick(spec Spec, all []nodes.Node, reservedMB map[string]int, now time.Time) (string, error) {
+	supports := func(n nodes.Node) bool {
+		switch spec.Isolation {
+		case rt.IsolationVM:
+			return n.Hardware.Runtimes.VM
+		case rt.IsolationSandbox:
+			return n.Hardware.Runtimes.Sandbox
+		default:
+			return n.Hardware.Runtimes.Container
+		}
+	}
+	if spec.Node != "" {
+		for _, n := range all {
+			if n.ID == spec.Node || strings.EqualFold(n.Name, spec.Node) {
+				if !supports(n) {
+					return "", api.BadRequest("node %s cannot run %s pods", n.Name, spec.Isolation)
+				}
+				return n.ID, nil
+			}
+		}
+		return "", api.BadRequest("unknown node %q", spec.Node)
+	}
+	best, bestFree := "", -1<<31
+	for _, n := range all {
+		if n.Cordoned || !n.Online(now) || !supports(n) {
+			continue
+		}
+		free := n.Hardware.MemoryMB - reservedMB[n.ID]
+		if free > bestFree {
+			best, bestFree = n.ID, free
+		}
+	}
+	if best == "" {
+		return "", api.E(http.StatusUnprocessableEntity, "no_node", "no online node can run %s pods", spec.Isolation)
+	}
+	return best, nil
+}
+
+func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
+	p, err := m.getPod(r)
+	if err != nil {
+		return err
+	}
+	var spec Spec
+	if err := api.Decode(r, &spec); err != nil {
+		return err
+	}
+	spec.Name = p.Name
+	if spec.Node != "" && spec.Node != p.Node {
+		return api.BadRequest("moving pods between nodes is done with snapshots/restore")
+	}
+	if spec.Isolation == "" {
+		spec.Isolation = p.Isolation
+	}
+	if spec.Isolation != p.Isolation {
+		return api.BadRequest("isolation cannot be changed after creation")
+	}
+	if err := spec.Normalize(); err != nil {
+		return err
+	}
+	np := *p
+	spec.apply(&np)
+	np.Generation = int64(m.c.Store.Clock().Now())
+	np.UpdatedAt = time.Now().UTC()
+	if err := m.pods.Put(np.Name, np); err != nil {
+		return err
+	}
+	m.Kick()
+	api.OK(w, map[string]any{"pod": m.view(np)})
+	return nil
+}
+
+func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
+	p, err := m.getPod(r)
+	if err != nil {
+		return err
+	}
+	if err := m.pods.Delete(p.Name); err != nil {
+		return err
+	}
+	m.Kick()
+	m.c.Bus.Publish(coreEvent("pod.deleted", p))
+	api.OK(w, map[string]any{"ok": true})
+	return nil
+}
+
+func (m *Module) handleAction(action string) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		p, err := m.getPod(r)
+		if err != nil {
+			return err
+		}
+		f := map[string]any{"updatedAt": time.Now().UTC()}
+		switch action {
+		case "start":
+			f["desired"] = DesiredRunning
+		case "stop":
+			f["desired"] = DesiredStopped
+		case "restart":
+			// A new generation forces the runtime to recreate the workload.
+			f["desired"] = DesiredRunning
+			f["generation"] = int64(m.c.Store.Clock().Now())
+		}
+		if err := m.pods.Patch(p.Name, f); err != nil {
+			return err
+		}
+		m.Kick()
+		np, _ := m.getPod(r)
+		api.OK(w, map[string]any{"pod": m.view(*np)})
+		return nil
+	}
+}
+
+// runtimeFor returns the runtime for a pod hosted here, or forwards the request
+// to the owning node (returning handled=true).
+func (m *Module) runtimeFor(w http.ResponseWriter, r *http.Request, p *Pod) (rt.Runtime, bool, error) {
+	if p.Node != m.c.NodeID {
+		if m.Forwarder == nil {
+			return nil, false, api.E(http.StatusServiceUnavailable, "node_unreachable", "pod runs on another node that is not reachable")
+		}
+		m.Forwarder.Forward(w, r, p.Node)
+		return nil, true, nil
+	}
+	rtm, err := m.runtime(p.Isolation)
+	return rtm, false, err
+}
+
+func (m *Module) handleStats(w http.ResponseWriter, r *http.Request) error {
+	p, err := m.getPod(r)
+	if err != nil {
+		return err
+	}
+	rtm, handled, err := m.runtimeFor(w, r, p)
+	if handled || err != nil {
+		return err
+	}
+	st, err := rtm.Stats(r.Context(), p.Name)
+	if errors.Is(err, rt.ErrNotRunning) {
+		api.OK(w, map[string]any{"running": false})
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	api.OK(w, map[string]any{"running": true, "stats": st})
+	return nil
+}
+
+func (m *Module) handleRuntimes(w http.ResponseWriter, r *http.Request) error {
+	out := map[string]any{}
+	for name, rtm := range m.runtimes {
+		err := rtm.Available(r.Context())
+		v := map[string]any{"available": err == nil}
+		if err != nil {
+			v["reason"] = err.Error()
+		}
+		out[name] = v
+	}
+	api.OK(w, map[string]any{"node": m.c.NodeID, "runtimes": out, "networkError": errString(m.netErr)})
+	return nil
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

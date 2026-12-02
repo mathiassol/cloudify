@@ -1,0 +1,528 @@
+//go:build linux
+
+// Package ctrd runs container and gVisor-sandboxed pods through containerd.
+package ctrd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/pkg/cio"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/errdefs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+
+	"github.com/mathiassol/cloudify/internal/ids"
+	"github.com/mathiassol/cloudify/internal/podnet"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
+)
+
+// Namespace is the containerd namespace Cloudify uses.
+const Namespace = "cloudify"
+
+const (
+	labelGen  = "cloudify.generation"
+	labelPod  = "cloudify.pod"
+	cgroupDir = "/sys/fs/cgroup/cloudify"
+)
+
+// Runtime implements rt.Runtime for one isolation level.
+type Runtime struct {
+	isolation string // rt.IsolationContainer | rt.IsolationSandbox
+	runtime   string // containerd runtime name
+	socket    string
+	stateDir  string // per-pod dirs root: <stateDir>/<pod>
+
+	mu     sync.Mutex
+	client *containerd.Client
+	pulls  map[string]*sync.Mutex
+}
+
+// New returns a runtime. isolation selects runc or runsc.
+func New(isolation, socket, stateDir string) *Runtime {
+	r := &Runtime{isolation: isolation, socket: socket, stateDir: stateDir, pulls: map[string]*sync.Mutex{}}
+	if isolation == rt.IsolationSandbox {
+		r.runtime = "io.containerd.runsc.v1"
+	} else {
+		r.runtime = "io.containerd.runc.v2"
+	}
+	return r
+}
+
+func (r *Runtime) Name() string { return r.isolation }
+
+func (r *Runtime) cli() (*containerd.Client, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.client != nil {
+		return r.client, nil
+	}
+	c, err := containerd.New(r.socket, containerd.WithDefaultNamespace(Namespace), containerd.WithTimeout(5*time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("connect containerd at %s: %w", r.socket, err)
+	}
+	r.client = c
+	return c, nil
+}
+
+func ns(ctx context.Context) context.Context { return namespaces.WithNamespace(ctx, Namespace) }
+
+func (r *Runtime) Available(ctx context.Context) error {
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	if _, err := c.Version(ns(ctx)); err != nil {
+		return err
+	}
+	if r.isolation == rt.IsolationSandbox {
+		if _, err := os.Stat("/usr/bin/containerd-shim-runsc-v1"); err != nil {
+			if _, err2 := os.Stat("/usr/local/bin/containerd-shim-runsc-v1"); err2 != nil {
+				return fmt.Errorf("%w: gVisor shim not installed", rt.ErrUnavailable)
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) LogPath(name string) string { return filepath.Join(r.stateDir, name, "console.log") }
+
+// pull fetches and unpacks an image once at a time per ref.
+func (r *Runtime) pull(ctx context.Context, c *containerd.Client, ref string) (containerd.Image, error) {
+	ref = normalizeRef(ref)
+	r.mu.Lock()
+	lk := r.pulls[ref]
+	if lk == nil {
+		lk = &sync.Mutex{}
+		r.pulls[ref] = lk
+	}
+	r.mu.Unlock()
+	lk.Lock()
+	defer lk.Unlock()
+	if img, err := c.GetImage(ctx, ref); err == nil {
+		if ok, _ := img.IsUnpacked(ctx, ""); ok {
+			return img, nil
+		}
+		if err := img.Unpack(ctx, ""); err == nil {
+			return img, nil
+		}
+	}
+	return c.Pull(ctx, ref, containerd.WithPullUnpack)
+}
+
+// normalizeRef turns "nginx" into "docker.io/library/nginx:latest".
+func normalizeRef(ref string) string {
+	name, tag := ref, ""
+	if i := strings.LastIndex(ref, "@"); i >= 0 {
+		name, tag = ref[:i], ref[i:]
+	} else if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		name, tag = ref[:i], ref[i:]
+	}
+	if tag == "" {
+		tag = ":latest"
+	}
+	first := name
+	if i := strings.Index(name, "/"); i >= 0 {
+		first = name[:i]
+	}
+	if !strings.ContainsAny(first, ".:") && first != "localhost" {
+		if !strings.Contains(name, "/") {
+			name = "library/" + name
+		}
+		name = "docker.io/" + name
+	}
+	return name + tag
+}
+
+func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	name := in.Spec.Name
+	cont, err := c.LoadContainer(ctx, name)
+	if err == nil {
+		labels, _ := cont.Labels(ctx)
+		if labels[labelGen] != strconv.FormatInt(in.Generation, 10) {
+			if err := r.Remove(ctx, name); err != nil {
+				return fmt.Errorf("recreate: %w", err)
+			}
+			cont = nil
+		}
+	} else if !errdefs.IsNotFound(err) {
+		return err
+	} else {
+		cont = nil
+	}
+	if cont == nil {
+		if cont, err = r.create(ctx, c, in); err != nil {
+			return err
+		}
+	}
+	task, err := cont.Task(ctx, nil)
+	if err == nil {
+		st, err := task.Status(ctx)
+		if err != nil {
+			return err
+		}
+		switch st.Status {
+		case containerd.Running:
+			return nil
+		case containerd.Paused, containerd.Pausing:
+			return task.Resume(ctx)
+		default:
+			if _, err := task.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
+				return err
+			}
+		}
+	} else if !errdefs.IsNotFound(err) {
+		return err
+	}
+	logPath := r.LogPath(name)
+	rotateLog(logPath)
+	task, err = cont.NewTask(ctx, cio.LogFile(logPath))
+	if err != nil {
+		return fmt.Errorf("create task: %w", err)
+	}
+	if err := task.Start(ctx); err != nil {
+		_, _ = task.Delete(ctx, containerd.WithProcessKill)
+		return fmt.Errorf("start task: %w", err)
+	}
+	return nil
+}
+
+func rotateLog(path string) {
+	if st, err := os.Stat(path); err == nil && st.Size() > 8<<20 {
+		_ = os.Rename(path, path+".1")
+	}
+}
+
+func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Instance) (containerd.Container, error) {
+	s := in.Spec
+	img, err := r.pull(ctx, c, s.Image)
+	if err != nil {
+		return nil, fmt.Errorf("pull %s: %w", s.Image, err)
+	}
+	podDir := in.Dir
+	if err := os.MkdirAll(podDir, 0o755); err != nil {
+		return nil, err
+	}
+	resolv := filepath.Join(podDir, "resolv.conf")
+	_ = os.WriteFile(resolv, []byte("nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions edns0\n"), 0o644)
+	hosts := filepath.Join(podDir, "hosts")
+	_ = os.WriteFile(hosts, []byte(fmt.Sprintf("127.0.0.1\tlocalhost\n::1\tlocalhost\n%s\t%s\n", in.IP, s.Name)), 0o644)
+
+	mounts := []specs.Mount{
+		{Destination: "/etc/resolv.conf", Type: "bind", Source: resolv, Options: []string{"rbind", "ro"}},
+		{Destination: "/etc/hosts", Type: "bind", Source: hosts, Options: []string{"rbind", "ro"}},
+	}
+	for _, v := range s.Volumes {
+		src := filepath.Join(podDir, "volumes", v.Name)
+		if err := os.MkdirAll(src, 0o755); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, specs.Mount{Destination: v.Path, Type: "bind", Source: src, Options: []string{"rbind", "rw"}})
+	}
+	if len(in.SecretFiles) > 0 {
+		sdir := filepath.Join(podDir, "secrets")
+		_ = os.RemoveAll(sdir)
+		if err := os.MkdirAll(sdir, 0o700); err != nil {
+			return nil, err
+		}
+		for k, v := range in.SecretFiles {
+			if err := os.WriteFile(filepath.Join(sdir, filepath.Base(k)), v, 0o400); err != nil {
+				return nil, err
+			}
+		}
+		mounts = append(mounts, specs.Mount{Destination: "/run/cloudify/secrets", Type: "bind", Source: sdir, Options: []string{"rbind", "ro"}})
+	}
+	env := envList(s.Env, in.SecretEnv)
+	opts := []oci.SpecOpts{
+		oci.WithImageConfig(img),
+		oci.WithHostname(s.Name),
+		oci.WithEnv(env),
+		oci.WithMounts(mounts),
+		oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: podnet.NetnsPath(s.Name)}),
+		oci.WithCgroup(filepath.Join("/cloudify", s.Name)),
+	}
+	if len(s.Command) > 0 {
+		opts = append(opts, oci.WithProcessArgs(s.Command...))
+	}
+	if s.WorkingDir != "" {
+		opts = append(opts, oci.WithProcessCwd(s.WorkingDir))
+	}
+	if s.MemoryMB > 0 {
+		opts = append(opts, oci.WithMemoryLimit(uint64(s.MemoryMB)*1024*1024))
+	}
+	if s.CPU > 0 {
+		period := uint64(100000)
+		opts = append(opts, oci.WithCPUCFS(int64(s.CPU*float64(period)), period))
+	}
+	snap := s.Name + "-root-" + ids.Random(3)
+	return c.NewContainer(ctx, s.Name,
+		containerd.WithImage(img),
+		containerd.WithNewSnapshot(snap, img),
+		containerd.WithRuntime(r.runtime, nil),
+		containerd.WithContainerLabels(map[string]string{labelGen: strconv.FormatInt(in.Generation, 10), labelPod: s.Name}),
+		containerd.WithNewSpec(opts...),
+	)
+}
+
+func envList(env, secret map[string]string) []string {
+	merged := map[string]string{}
+	for k, v := range env {
+		merged[k] = v
+	}
+	for k, v := range secret {
+		merged[k] = v
+	}
+	out := make([]string, 0, len(merged))
+	for k, v := range merged {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *Runtime) Stop(ctx context.Context, name string, timeout time.Duration) error {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	cont, err := c.LoadContainer(ctx, name)
+	if errdefs.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	task, err := cont.Task(ctx, nil)
+	if errdefs.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	exitCh, err := task.Wait(ctx)
+	if err != nil {
+		return err
+	}
+	if st, _ := task.Status(ctx); st.Status == containerd.Running {
+		_ = task.Kill(ctx, syscall.SIGTERM)
+		select {
+		case <-exitCh:
+		case <-time.After(timeout):
+			_ = task.Kill(ctx, syscall.SIGKILL, containerd.WithKillAll)
+			select {
+			case <-exitCh:
+			case <-time.After(10 * time.Second):
+			}
+		}
+	}
+	_, err = task.Delete(ctx, containerd.WithProcessKill)
+	if err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+func (r *Runtime) Remove(ctx context.Context, name string) error {
+	ctx = ns(ctx)
+	if err := r.Stop(ctx, name, 10*time.Second); err != nil {
+		return err
+	}
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	cont, err := c.LoadContainer(ctx, name)
+	if errdefs.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return cont.Delete(ctx, containerd.WithSnapshotCleanup)
+}
+
+func (r *Runtime) State(ctx context.Context, name string) (rt.State, error) {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return rt.State{}, err
+	}
+	cont, err := c.LoadContainer(ctx, name)
+	if errdefs.IsNotFound(err) {
+		return rt.State{Phase: rt.PhaseMissing}, nil
+	} else if err != nil {
+		return rt.State{}, err
+	}
+	labels, _ := cont.Labels(ctx)
+	gen, _ := strconv.ParseInt(labels[labelGen], 10, 64)
+	st := rt.State{Phase: rt.PhaseCreated, Generation: gen}
+	task, err := cont.Task(ctx, nil)
+	if errdefs.IsNotFound(err) {
+		return st, nil
+	} else if err != nil {
+		return st, err
+	}
+	ts, err := task.Status(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.Pid = int(task.Pid())
+	switch ts.Status {
+	case containerd.Running, containerd.Paused, containerd.Pausing:
+		st.Phase = rt.PhaseRunning
+	case containerd.Stopped:
+		st.Phase, st.ExitCode, st.ExitedAt = rt.PhaseExited, int(ts.ExitStatus), ts.ExitTime
+	default:
+		st.Phase = rt.PhaseCreated
+	}
+	return st, nil
+}
+
+// proc wraps a containerd exec process.
+type proc struct {
+	p   containerd.Process
+	ch  <-chan containerd.ExitStatus
+	ctx context.Context
+}
+
+func (p *proc) Resize(ctx context.Context, cols, rows uint16) error {
+	return p.p.Resize(ns(ctx), uint32(cols), uint32(rows))
+}
+
+func (p *proc) Wait(ctx context.Context) (int, error) {
+	select {
+	case st := <-p.ch:
+		code, _, err := st.Result()
+		if p.p.IO() != nil {
+			p.p.IO().Wait()
+		}
+		_, _ = p.p.Delete(ns(context.Background()))
+		return int(code), err
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	}
+}
+
+func (p *proc) Kill(ctx context.Context) error { return p.p.Kill(ns(ctx), syscall.SIGKILL) }
+
+func (r *Runtime) Exec(ctx context.Context, name string, req rt.ExecRequest) (rt.Process, error) {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return nil, err
+	}
+	cont, err := c.LoadContainer(ctx, name)
+	if err != nil {
+		return nil, rt.ErrNotRunning
+	}
+	task, err := cont.Task(ctx, nil)
+	if err != nil {
+		return nil, rt.ErrNotRunning
+	}
+	spec, err := cont.Spec(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pspec := *spec.Process
+	pspec.Args = req.Cmd
+	pspec.Terminal = req.TTY
+	if len(req.Env) > 0 {
+		pspec.Env = append(append([]string{}, pspec.Env...), req.Env...)
+	}
+	if req.TTY {
+		pspec.Env = append(pspec.Env, "TERM=xterm-256color")
+	}
+	if req.WorkDir != "" {
+		pspec.Cwd = req.WorkDir
+	}
+	if req.User == "root" {
+		pspec.User = specs.User{UID: 0, GID: 0}
+	}
+	var copts []cio.Opt
+	stdin := req.Stdin
+	if req.TTY {
+		copts = append(copts, cio.WithStreams(stdin, req.Stdout, nil), cio.WithTerminal)
+	} else {
+		stderr := req.Stderr
+		if stderr == nil {
+			stderr = req.Stdout
+		}
+		copts = append(copts, cio.WithStreams(stdin, req.Stdout, stderr))
+	}
+	execID := "exec-" + ids.Random(6)
+	p, err := task.Exec(ctx, execID, &pspec, cio.NewCreator(copts...))
+	if err != nil {
+		return nil, err
+	}
+	ch, err := p.Wait(ctx)
+	if err != nil {
+		_, _ = p.Delete(ctx)
+		return nil, err
+	}
+	if err := p.Start(ctx); err != nil {
+		_, _ = p.Delete(ctx)
+		return nil, err
+	}
+	if req.TTY && req.Cols > 0 {
+		_ = p.Resize(ctx, uint32(req.Cols), uint32(req.Rows))
+	}
+	return &proc{p: p, ch: ch, ctx: ctx}, nil
+}
+
+func (r *Runtime) Stats(ctx context.Context, name string) (rt.Stats, error) {
+	dir := filepath.Join(cgroupDir, name)
+	st := rt.Stats{Time: time.Now()}
+	if b, err := os.ReadFile(filepath.Join(dir, "memory.current")); err == nil {
+		st.MemoryBytes, _ = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	} else {
+		return st, rt.ErrNotRunning
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "memory.max")); err == nil {
+		st.MemoryLimit, _ = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "pids.current")); err == nil {
+		st.Pids, _ = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "cpu.stat")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) == 2 && f[0] == "usage_usec" {
+				us, _ := strconv.ParseFloat(f[1], 64)
+				st.CPUSeconds = us / 1e6
+			}
+		}
+	}
+	return st, nil
+}
+
+func (r *Runtime) RootFS(ctx context.Context, name string) (string, error) {
+	st, err := r.State(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if st.Phase != rt.PhaseRunning || st.Pid == 0 {
+		return "", rt.ErrNotRunning
+	}
+	if r.isolation == rt.IsolationSandbox {
+		// gVisor keeps the rootfs in its own sentry; use the overlay upper via exec instead.
+		return "", rt.ErrNoRootFS
+	}
+	p := fmt.Sprintf("/proc/%d/root", st.Pid)
+	if _, err := os.Stat(p); err != nil {
+		return "", errors.Join(rt.ErrNotRunning, err)
+	}
+	return p, nil
+}
