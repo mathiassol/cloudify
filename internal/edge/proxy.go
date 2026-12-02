@@ -160,6 +160,8 @@ func (m *Module) refresh() {
 	var toOpen []Endpoint
 	for key, e := range want {
 		if _, ok := m.listeners[key]; !ok {
+			// Reserve the key so concurrent refreshes do not open it twice.
+			m.listeners[key] = pendingListener{}
 			toOpen = append(toOpen, e)
 		}
 	}
@@ -191,6 +193,11 @@ func (m *Module) openListener(e Endpoint) {
 	}
 	pod, _ := m.pods.Get(e.Pod)
 	if err != nil {
+		m.mu.Lock()
+		if _, ok := m.listeners[key].(pendingListener); ok {
+			delete(m.listeners, key)
+		}
+		m.mu.Unlock()
 		m.log.Warn("cannot open endpoint port", "endpoint", e.Host, "port", e.PublicPort, "err", err)
 		if pod.Node == m.c.NodeID {
 			m.setStatus(e.ID, EndpointStatus{State: StateError, Message: fmt.Sprintf("port %d is already in use on this server", e.PublicPort), PublicIP: e.Status.PublicIP})
@@ -404,3 +411,8 @@ func (m *Module) updateA(ctx context.Context, e Endpoint, ip string) error {
 	}
 	return err
 }
+
+// pendingListener reserves a listener slot while it is being opened.
+type pendingListener struct{}
+
+func (pendingListener) Close() error { return nil }

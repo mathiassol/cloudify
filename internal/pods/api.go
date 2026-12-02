@@ -357,3 +357,6 @@ func (m *Module) SetDesired(name, desired string) error {
 	m.Kick()
 	return nil
 }
+
+// ViewOf returns the API view of a pod (node name, online state).
+func (m *Module) ViewOf(p Pod) View { return m.view(p) }

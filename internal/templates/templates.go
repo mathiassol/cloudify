@@ -547,11 +547,11 @@ func (m *Module) handleDeploy(w http.ResponseWriter, r *http.Request) error {
 	if m.OnDeployed != nil && len(req.Endpoints) > 0 {
 		endpoints, err = m.OnDeployed(r.Context(), r, pod, req)
 		if err != nil {
-			api.JSON(w, http.StatusCreated, map[string]any{"pod": pod, "endpointError": err.Error(), "suggestedEndpoints": rd.Endpoints, "notes": t.Notes})
+			api.JSON(w, http.StatusCreated, map[string]any{"pod": m.pods.ViewOf(*pod), "endpointError": err.Error(), "suggestedEndpoints": rd.Endpoints, "notes": t.Notes})
 			return nil
 		}
 	}
 	np, _ := m.pods.Get(pod.Name)
-	api.JSON(w, http.StatusCreated, map[string]any{"pod": np, "endpoints": endpoints, "suggestedEndpoints": rd.Endpoints, "notes": t.Notes})
+	api.JSON(w, http.StatusCreated, map[string]any{"pod": m.pods.ViewOf(np), "endpoints": endpoints, "suggestedEndpoints": rd.Endpoints, "notes": t.Notes})
 	return nil
 }

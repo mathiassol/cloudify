@@ -220,7 +220,8 @@ func (m *Module) serveSFTP(ctx context.Context, p *Pod, rtm rt.Runtime, ch ssh.C
 	}
 	defer fsys.Close()
 	h := &sftpHandler{fs: fsys}
-	srv := sftp.NewRequestServer(ch, sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h})
+	// Do not let the SFTP server close the channel: exit-status must be sent first.
+	srv := sftp.NewRequestServer(noCloseRW{ch}, sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h})
 	_ = srv.Serve()
 	srv.Close()
 }
@@ -329,3 +330,7 @@ func (h *sftpHandler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	}
 	return nil, errors.New("unsupported")
 }
+
+type noCloseRW struct{ ssh.Channel }
+
+func (noCloseRW) Close() error { return nil }
