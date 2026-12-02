@@ -1,0 +1,65 @@
+# Releasing Cloudify
+
+Every release is built and signed by GitHub Actions. Running clusters see it within ~6 hours
+(or immediately via *Check now* / `cloudify system check`) and update with one click.
+
+## Cut a release
+
+```sh
+cp release/notes/TEMPLATE.yaml release/notes/v0.2.0.yaml   # describe the release
+$EDITOR release/notes/v0.2.0.yaml
+git add release/notes/v0.2.0.yaml && git commit -m "release: v0.2.0"
+scripts/release.sh 0.2.0                                     # tests, tags, pushes
+gh run watch                                                 # CI builds, signs, publishes
+```
+
+Versions are semver. A tag with a suffix (`v0.3.0-beta.1`) is published as a pre-release and only
+offered to clusters on the `beta` channel (`"updateChannel": "beta"` in `/etc/cloudify/cloudifyd.json`).
+
+## The notes file is the contract with users
+
+| Field | Effect |
+|---|---|
+| `priority` | `low` · `normal` · `high` · `critical` — critical/security updates get a banner users cannot dismiss |
+| `security` | Marks a security fix everywhere (console, CLI, GitHub) |
+| `summary` / `notes` | Shown in the update card and on the GitHub release |
+| `minUpgradeFrom` | Oldest version allowed to update directly (forces stepping stones for big changes) |
+| `impact.pods` | `none` (default) · `vm-restart` · `restart` — be honest; it drives the downtime promise |
+| `impact.stateMigration` | Stored data changes format → state is backed up before switching and restored on rollback |
+| `impact.extraDowntimeSeconds` | Extra per-server console downtime (slow migrations) |
+| `impact.notes` | Plain-words explanation next to the downtime estimate |
+
+Users see an exact downtime statement computed from these fields and their topology: with 2+
+servers the console has no downtime (rolling); a single server pauses ~3 s (+ extra); pods keep
+running unless `impact.pods` says otherwise; kernel-forwarded game/TCP ports keep their connections.
+
+## How an update runs on each server
+
+1. **Download** the daemon + CLI for its architecture; verify the Ed25519-signed manifest and SHA-256.
+2. **Self-test** the new binary against a copy of the state database.
+3. **Back up** state if `stateMigration`; record a **baseline** (running pods, reachable endpoints,
+   tunnel, peers); write the update journal; arm a **guard** timer that runs the *old* binary.
+4. **Switch** `/usr/local/bin/cloudifyd` → `/var/lib/cloudify/versions/<new>/cloudifyd` and restart.
+   Pods (containerd, VM scopes), the tunnel connector (own systemd unit) and kernel port-forwards
+   are not part of the daemon and keep running.
+5. **Probation** (4 min max): the new version must restore the baseline. Pass → commit.
+   Fail → switch back (restoring state if backed up) and restart. Crash/hang → the guard does it.
+6. Next server. Any rollback stops the plan; untouched servers stay where they are.
+
+Previous versions stay in `/var/lib/cloudify/versions` (newest 4 + current + previous), so
+`cloudify system rollback` is instant and any older release can be installed (`cloudify system update 0.1.0`).
+
+## Signing key
+
+- Public key: `internal/update/pubkey.go` (compiled into every binary).
+- Private key: the `CLOUDIFY_RELEASE_KEY` repository secret, plus an offline backup kept by the
+  maintainer (`~/.cloudify-release-signing.key`). **Never commit it.**
+- Rotation: add the new public key to `PublicKeys` in `internal/update/manifest.go`, release once
+  signed with the *old* key (so existing clusters learn the new key), then switch the secret.
+
+## Testing updates
+
+```sh
+bash test/e2e/build-test-releases.sh   # local channel 0.1.0–0.1.3 (healthy, unhealthy, crashing), test key
+bash test/e2e/update-e2e.sh            # two fresh VMs: rolling update, auto-rollbacks, measured downtime
+```

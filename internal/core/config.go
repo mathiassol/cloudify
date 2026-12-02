@@ -24,6 +24,14 @@ type Config struct {
 	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`
 	// SubnetIndex is the node pod subnet (10.89.N.0/24) assigned at join.
 	SubnetIndex int `json:"subnetIndex,omitempty"`
+	// UpdateURL overrides the release source (static mirror: <url>/index.json).
+	UpdateURL string `json:"updateUrl,omitempty"`
+	// UpdateKeys are extra trusted release signing keys (base64 Ed25519).
+	UpdateKeys []string `json:"updateKeys,omitempty"`
+	// UpdateProbationSeconds shortens/lengthens post-update health checking (default 240).
+	UpdateProbationSeconds int `json:"updateProbationSeconds,omitempty"`
+	// UpdateChannel is stable (default) or beta.
+	UpdateChannel string `json:"updateChannel,omitempty"`
 	// Dev disables Cloudflare and serves the console on Listen for any host.
 	Dev bool `json:"dev,omitempty"`
 	// Path is where this config was loaded from (not serialised).

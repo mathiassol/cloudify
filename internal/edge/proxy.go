@@ -122,7 +122,7 @@ func (m *Module) watch(ctx context.Context) {
 			return
 		case c := <-ch:
 			switch {
-			case c.Col == "endpoints":
+			case c.Col == "endpoints", c.Col == "pods" && c.Field == "status":
 				m.refresh()
 			case c.Col == "settings" && c.ID == "cluster" && (c.Field == "tunnelToken" || c.Field == "tunnelId"):
 				go m.ensureTunnel(ctx)
@@ -142,11 +142,43 @@ func (m *Module) refresh() {
 	}
 	byHost := map[string]Endpoint{}
 	want := map[string]Endpoint{}
+	var rules []dnatRule
+	var dnatEPs []Endpoint
 	for _, e := range l {
 		if e.Kind == KindHTTP {
 			byHost[e.Host] = e
+			continue
+		}
+		// Pods on this node get kernel forwarding (survives cloudifyd restarts);
+		// pods elsewhere are relayed in userspace over the peer link.
+		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT {
+			rules = append(rules, dnatRule{Proto: e.Kind, Port: e.PublicPort, PodIP: p.Status.IP, PodPrt: e.Port})
+			dnatEPs = append(dnatEPs, e)
+			continue
+		}
+		want[fmt.Sprintf("%s:%d", e.Kind, e.PublicPort)] = e
+	}
+	if sig := fmt.Sprint(rules); sig != m.natSig {
+		if err := applyDNAT(rules); err != nil {
+			if len(rules) > 0 {
+				m.log.Info("kernel forwarding unavailable; using userspace relay", "err", err)
+			}
+			m.noKernelNAT = true
+			for _, e := range dnatEPs {
+				want[fmt.Sprintf("%s:%d", e.Kind, e.PublicPort)] = e
+			}
+			dnatEPs = nil
 		} else {
-			want[fmt.Sprintf("%s:%d", e.Kind, e.PublicPort)] = e
+			m.natSig = sig
+		}
+	}
+	for _, e := range dnatEPs {
+		m.mu.Lock()
+		seen := m.exposed[e.ID]
+		m.exposed[e.ID] = true
+		m.mu.Unlock()
+		if !seen {
+			go m.exposePort(e)
 		}
 	}
 	m.mu.Lock()

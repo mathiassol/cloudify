@@ -82,6 +82,26 @@ cloudify invites create --note "Alex" --grant 'pods.*@pod:mc'   # one-time link 
 Everything the console can do, the CLI can do. `cloudify agent-guide` prints a compact
 operating guide for AI agents (Claude Code, etc.).
 
+
+## Updates
+
+Cloudify updates itself. The console shows new releases (Settings → Updates) with their priority,
+whether they fix a security issue, and **exactly what downtime to expect** on your setup; the CLI
+does the same:
+
+```sh
+cloudify system status          # versions per server, available updates, expected downtime
+cloudify system update          # latest release, servers one at a time
+cloudify system update 0.1.0    # any version, including downgrades
+cloudify system rollback        # instant: the previous version is kept on standby
+cloudify self-update            # the CLI itself, matched to your cluster
+```
+
+Every release is signed; each server self-tests the new binary, switches, and must pass health
+checks (pods running, endpoints reachable, tunnel and peers connected) or it rolls back on its
+own. Pods, the Cloudflare connector and game-server ports keep running during updates; clusters
+with two or more servers have no console downtime at all. See [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Architecture
 
 - `cloudifyd` — the node daemon: API, embedded console, ingress proxy, SSH gateway,

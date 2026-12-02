@@ -1,0 +1,12 @@
+priority: normal
+security: false
+summary: First public release of Cloudify.
+notes: |
+  The first public release: one-command install, masterless clusters, pods with container,
+  gVisor and KVM isolation, Cloudflare endpoints, snapshots, a web console and a CLI built
+  for humans and AI agents. Includes the signed update system with rolling, health-checked
+  updates and automatic rollback.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

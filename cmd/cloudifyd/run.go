@@ -18,6 +18,8 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/daemon"
 	"github.com/mathiassol/cloudify/internal/ids"
+	"github.com/mathiassol/cloudify/internal/updater"
+	"github.com/mathiassol/cloudify/internal/version"
 )
 
 func runCmd() *cobra.Command {
@@ -41,6 +43,12 @@ func runCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("load config %s: %w (run 'cloudifyd setup' first)", cfgPath, err)
 				}
+			}
+			if version.TestFault == "crash" {
+				return errors.New("test fault: crash on start")
+			}
+			if err := updater.PrepareStart(cfg.DataDir, version.Version); err != nil {
+				log.Error("restoring pre-update state failed", "err", err)
 			}
 			n, err := daemon.Build(cfg, log)
 			if err != nil {

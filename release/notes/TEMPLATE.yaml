@@ -1,0 +1,24 @@
+# Copy to release/notes/vX.Y.Z.yaml before running scripts/release.sh X.Y.Z.
+# Everything here ends up in the signed manifest and in the console/CLI.
+
+# low | normal | high | critical  (critical shows a prominent banner)
+priority: normal
+# true if this release fixes a security issue (highlighted to users)
+security: false
+# One line shown in the update banner.
+summary: Short description of the release.
+# Markdown release notes shown in the console and on GitHub.
+notes: |
+  - What changed
+  - What got fixed
+# Oldest version that may update directly to this one (empty = any).
+minUpgradeFrom: ""
+impact:
+  # none | vm-restart | restart  — what happens to running pods
+  pods: none
+  # true if stored data changes format; state is backed up and restored on rollback
+  stateMigration: false
+  # extra console downtime per server beyond a normal ~3s restart (slow migrations)
+  extraDowntimeSeconds: 0
+  # plain-words explanation shown next to the downtime estimate
+  notes: ""

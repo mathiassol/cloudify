@@ -72,24 +72,27 @@ type Module struct {
 	// Cloudflared is the cloudflared binary.
 	Cloudflared string
 
-	mu        sync.RWMutex
-	byHost    map[string]Endpoint
-	listeners map[string]io2Closer // key proto:port
-	tunnel    *supervisor
-	tunnelMu  sync.Mutex
-	statusMu  sync.Mutex
-	tunnelErr string
-	runCtx    context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	upnp      *upnpClient
+	mu          sync.RWMutex
+	byHost      map[string]Endpoint
+	listeners   map[string]io2Closer // key proto:port
+	exposed     map[string]bool      // endpoints whose port was exposed (UPnP)
+	natSig      string
+	noKernelNAT bool
+	tunnel      connector
+	tunnelMu    sync.Mutex
+	statusMu    sync.Mutex
+	tunnelErr   string
+	runCtx      context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	upnp        *upnpClient
 }
 
 type io2Closer interface{ Close() error }
 
 // New returns the module.
 func New() *Module {
-	return &Module{byHost: map[string]Endpoint{}, listeners: map[string]io2Closer{}, Cloudflared: "cloudflared"}
+	return &Module{byHost: map[string]Endpoint{}, listeners: map[string]io2Closer{}, exposed: map[string]bool{}, Cloudflared: "cloudflared"}
 }
 
 func (m *Module) Name() string { return "edge" }
@@ -130,7 +133,7 @@ func (m *Module) Stop(ctx context.Context) error {
 		m.cancel()
 	}
 	if m.tunnel != nil {
-		m.tunnel.stop()
+		m.tunnel.detach() // a systemd-managed connector keeps running across restarts
 	}
 	m.mu.Lock()
 	for k, l := range m.listeners {
@@ -270,7 +273,7 @@ func (m *Module) ensureTunnel(ctx context.Context) {
 	}
 	m.tunnelMu.Lock()
 	defer m.tunnelMu.Unlock()
-	if m.tunnel != nil && m.tunnel.token == string(tok) {
+	if m.tunnel != nil && m.tunnel.tokenIs(string(tok)) {
 		return
 	}
 	if m.tunnel != nil {
@@ -292,7 +295,7 @@ func (m *Module) ensureTunnel(ctx context.Context) {
 		return
 	}
 	m.setTunnelErr("")
-	m.tunnel = newSupervisor(m.log, bin, string(tok))
+	m.tunnel = newConnector(m.log, bin, string(tok), m.c.Cfg.DataPath("tunnel.sha256"))
 	m.tunnel.start(ctx)
 	m.log.Info("cloudflare tunnel connector started", "tunnel", s.TunnelID)
 }

@@ -21,7 +21,7 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(runCmd(), setupCmd(), joinCmd(), versionCmd())
+	root.AddCommand(runCmd(), setupCmd(), joinCmd(), versionCmd(), selftestCmd(), updateCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)

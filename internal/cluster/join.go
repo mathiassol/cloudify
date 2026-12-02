@@ -32,6 +32,8 @@ import (
 	"github.com/mathiassol/cloudify/internal/hardware"
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/nodes"
+	"github.com/mathiassol/cloudify/internal/update"
+	"github.com/mathiassol/cloudify/internal/version"
 )
 
 type nodeRef = nodes.Node
@@ -466,6 +468,23 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if strings.ContainsAny(name, "/\\") || !strings.HasPrefix(name, "cloudify") {
 		http.NotFound(w, r)
 		return
+	}
+	// Released builds: serve the running version's own files, everything else
+	// straight from the matching GitHub release so downloads always match the
+	// cluster version (also after updates).
+	if v := version.Version; v != "dev" {
+		if _, err := update.ParseVersion(v); err == nil {
+			local := filepath.Join(m.c.Cfg.DataPath("versions", update.Normalize(v)), strings.TrimSuffix(strings.TrimSuffix(name, "-linux-"+runtime.GOARCH), ".exe"))
+			if name == "cloudifyd-linux-"+runtime.GOARCH || name == "cloudify-linux-"+runtime.GOARCH {
+				if _, err := os.Stat(local); err == nil {
+					w.Header().Set("Content-Disposition", "attachment; filename="+name)
+					http.ServeFile(w, r, local)
+					return
+				}
+			}
+			http.Redirect(w, r, "https://github.com/"+update.DefaultRepo+"/releases/download/v"+update.Normalize(v)+"/"+name, http.StatusFound)
+			return
+		}
 	}
 	path := filepath.Join(DistDir, name)
 	if _, err := os.Stat(path); err != nil {

@@ -42,7 +42,7 @@ type Node struct {
 	Addresses   []string          `json:"addresses,omitempty"` // peer addrs host:port
 	LanIP       string            `json:"lanIp,omitempty"`
 	PublicIP    string            `json:"publicIp,omitempty"`
-	Version     string            `json:"version"`
+	Version     string            `json:"version,omitempty"` // set by the node itself (omitted by the join record)
 	JoinedAt    time.Time         `json:"joinedAt"`
 	LastSeen    time.Time         `json:"lastSeen"`
 	Labels      map[string]string `json:"labels,omitempty"`

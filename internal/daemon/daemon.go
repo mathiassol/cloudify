@@ -20,6 +20,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/snapshots"
 	"github.com/mathiassol/cloudify/internal/store"
 	"github.com/mathiassol/cloudify/internal/templates"
+	"github.com/mathiassol/cloudify/internal/updater"
 	"github.com/mathiassol/cloudify/scripts"
 )
 
@@ -54,7 +55,7 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 		c.Register(m)
 	}
 	cluster.InstallScript = scripts.Install
-	c.Register(cluster.New(), snapshots.New())
+	c.Register(cluster.New(), snapshots.New(), updater.New())
 	c.Register(console.New()) // last: catch-all route
 	return n, nil
 }

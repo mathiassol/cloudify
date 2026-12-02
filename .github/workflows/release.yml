@@ -1,0 +1,41 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build console
+        run: cd web && npm ci && npm run build
+      - name: Test
+        run: go vet ./... && go test -short ./...
+      - name: Build binaries
+        run: go run ./tools/release build "$GITHUB_REF_NAME"
+      - name: Manifest
+        run: go run ./tools/release manifest "$GITHUB_REF_NAME" "release/notes/$GITHUB_REF_NAME.yaml"
+      - name: Sign
+        env:
+          CLOUDIFY_RELEASE_KEY: ${{ secrets.CLOUDIFY_RELEASE_KEY }}
+        run: go run ./tools/release sign && go run ./tools/release verify
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease";; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Cloudify $GITHUB_REF_NAME" --notes-file dist/RELEASE_NOTES.md $pre
