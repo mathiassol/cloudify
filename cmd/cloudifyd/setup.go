@@ -37,17 +37,95 @@ const (
 func setupCmd() *cobra.Command {
 	var cfgPath, dataDir string
 	var noStart bool
+	var ni nonInteractive
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Interactive first-time setup of this server",
+		Short: "First-time setup of this server (interactive unless --owner is given)",
+		Example: `  cloudifyd setup                                   # interactive wizard
+  cloudifyd setup --owner admin:'long password' --cf-token "$TOKEN" --domain example.dev --subdomain console
+  cloudifyd setup --owner admin:'long password' --listen 0.0.0.0:7080   # LAN only, no Cloudflare`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if ni.owner != "" {
+				return runSetupNonInteractive(cmd.Context(), cfgPath, dataDir, !noStart, ni)
+			}
 			return runSetup(cmd.Context(), cfgPath, dataDir, !noStart)
 		},
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", core.DefaultConfigPath, "config file to write")
 	cmd.Flags().StringVar(&dataDir, "data", "/var/lib/cloudify", "data directory")
 	cmd.Flags().BoolVar(&noStart, "no-start", false, "do not enable/start the systemd service")
+	cmd.Flags().StringVar(&ni.owner, "owner", "", "non-interactive: owner username:password")
+	cmd.Flags().StringVar(&ni.cfToken, "cf-token", "", "non-interactive: Cloudflare API token")
+	cmd.Flags().StringVar(&ni.domain, "domain", "", "non-interactive: management zone, e.g. example.dev")
+	cmd.Flags().StringVar(&ni.sub, "subdomain", "console", "non-interactive: console subdomain")
+	cmd.Flags().StringVar(&ni.listen, "listen", "", "HTTP listen address (default 127.0.0.1:7080; use 0.0.0.0:7080 for LAN access without Cloudflare)")
+	cmd.Flags().StringVar(&ni.tokenFile, "token-file", "", "write an owner access token (24h) to this file, for automation")
 	return cmd
+}
+
+type nonInteractive struct{ owner, cfToken, domain, sub, listen, tokenFile string }
+
+func runSetupNonInteractive(ctx context.Context, cfgPath, dataDir string, start bool, ni nonInteractive) error {
+	if _, err := os.Stat(cfgPath); err == nil {
+		return fmt.Errorf("%s already exists — this server is already set up", cfgPath)
+	}
+	user, pass, ok := strings.Cut(ni.owner, ":")
+	if !ok {
+		return errors.New("--owner must be username:password")
+	}
+	cfg := core.Config{NodeID: ids.New(), DataDir: dataDir, PeerListen: ":7443", Listen: ni.listen}
+	cfg.Defaults()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	node, err := daemon.Build(cfg, log)
+	if err != nil {
+		return err
+	}
+	if err := node.Core.Init(); err != nil {
+		return err
+	}
+	owner, err := node.Auth.CreateUser(auth.CreateUserInput{Username: user, Password: pass, Owner: true})
+	if err != nil {
+		return err
+	}
+	fmt.Println("✓ owner account created")
+	host, _ := os.Hostname()
+	_ = node.Core.Store.Put("settings", "cluster", map[string]any{"name": host})
+	if ni.cfToken != "" {
+		e := node.Core.Module("edge").(*edge.Module)
+		e.NoTunnel = true
+		if _, err := e.SaveToken(ctx, ni.cfToken); err != nil {
+			return err
+		}
+		if ni.domain == "" {
+			return errors.New("--domain is required with --cf-token")
+		}
+		consoleHost := strings.Trim(ni.sub, ".") + "." + ni.domain
+		if err := e.Configure(ctx, consoleHost); err != nil {
+			return err
+		}
+		fmt.Println("✓ Cloudflare tunnel and DNS configured for https://" + consoleHost)
+	}
+	if ni.tokenFile != "" {
+		_, tok, err := node.Auth.CreatePAT(owner.ID, "setup token", 24*time.Hour, nil)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(ni.tokenFile, []byte(tok), 0o600); err != nil {
+			return err
+		}
+	}
+	node.Core.Store.Close()
+	if err := cfg.Save(cfgPath); err != nil {
+		return err
+	}
+	fmt.Println("✓ configuration saved")
+	if start {
+		if err := exec.Command("systemctl", "enable", "--now", "cloudifyd").Run(); err != nil {
+			return fmt.Errorf("start service: %w", err)
+		}
+		fmt.Println("✓ cloudifyd started")
+	}
+	return nil
 }
 
 func theme() huh.Theme { return huh.ThemeFunc(huh.ThemeCharm) }

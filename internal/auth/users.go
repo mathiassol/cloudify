@@ -457,11 +457,11 @@ func (m *Module) handleInviteCreate(w http.ResponseWriter, r *http.Request) erro
 
 // BaseURL derives the external base URL from the request.
 func BaseURL(r *http.Request) string {
-	scheme := "https"
-	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") == "" && r.Header.Get("CF-Connecting-IP") == "" {
-		if h := r.Host; strings.HasPrefix(h, "localhost") || strings.HasPrefix(h, "127.") {
-			scheme = "http"
-		}
+	// Behind cloudflared requests carry CF/X-Forwarded headers (HTTPS at the
+	// edge); a direct plain-HTTP request (LAN or localhost) stays http.
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || r.Header.Get("CF-Connecting-IP") != "" || r.Header.Get("Cf-Ray") != "" {
+		scheme = "https"
 	}
 	return scheme + "://" + r.Host
 }

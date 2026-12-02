@@ -78,16 +78,16 @@ func (m *Module) resolve(w http.ResponseWriter, r *http.Request) (*authz.Princip
 	}
 	t, err := m.verify("s", c.Value)
 	if err != nil {
-		m.clearCookie(w)
+		m.clearCookie(w, r)
 		return nil, nil
 	}
 	sess, sok, _ := m.sessions.Get(t.Subject)
 	switch {
 	case sok && (sess.Revoked || m.now().After(sess.ExpiresAt)):
-		m.clearCookie(w)
+		m.clearCookie(w, r)
 		return nil, nil
 	case !sok && m.now().Sub(time.Unix(t.Issued, 0)) > replicationGrace:
-		m.clearCookie(w)
+		m.clearCookie(w, r)
 		return nil, nil
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && !isWebSocket(r) {
@@ -169,16 +169,16 @@ func (m *Module) touchSession(s Session) {
 	}
 }
 
-func (m *Module) setCookie(w http.ResponseWriter, value string, exp time.Time) {
+func (m *Module) setCookie(w http.ResponseWriter, r *http.Request, value string, exp time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name: SessionCookie, Value: value, Path: "/", Expires: exp,
-		HttpOnly: true, Secure: !m.Insecure, SameSite: http.SameSiteStrictMode,
+		HttpOnly: true, Secure: m.secure(r), SameSite: http.SameSiteStrictMode,
 	})
 }
 
-func (m *Module) clearCookie(w http.ResponseWriter) {
+func (m *Module) clearCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: SessionCookie, Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: !m.Insecure, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: m.secure(r), SameSite: http.SameSiteStrictMode})
 }
 
 // ---- passwords (argon2id) ----
@@ -288,4 +288,10 @@ func jsonUnmarshal(b []byte, v any) error {
 		return errors.New("empty")
 	}
 	return json.Unmarshal(b, v)
+}
+
+// secure reports whether cookies should carry the Secure flag: always over
+// HTTPS (including behind Cloudflare), never on plain-HTTP LAN/dev access.
+func (m *Module) secure(r *http.Request) bool {
+	return strings.HasPrefix(BaseURL(r), "https://")
 }

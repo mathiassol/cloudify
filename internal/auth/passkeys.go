@@ -80,14 +80,14 @@ func (m *Module) loadWAUser(u *User) (waUser, error) {
 
 // saveCeremony seals webauthn session data into a short-lived cookie so the
 // finish step works on any node.
-func (m *Module) saveCeremony(w http.ResponseWriter, purpose string, sd *webauthn.SessionData) error {
+func (m *Module) saveCeremony(w http.ResponseWriter, r *http.Request, purpose string, sd *webauthn.SessionData) error {
 	b, _ := json.Marshal(sd)
 	sealed, err := m.keys.Seal(b, []byte("wa:"+purpose))
 	if err != nil {
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: waCookie, Value: sealed, Path: "/api/v1/auth/", MaxAge: 300,
-		HttpOnly: true, Secure: !m.Insecure, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: m.secure(r), SameSite: http.SameSiteStrictMode})
 	return nil
 }
 
@@ -134,7 +134,7 @@ func (m *Module) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	if err := m.saveCeremony(w, "reg:"+u.ID, sd); err != nil {
+	if err := m.saveCeremony(w, r, "reg:"+u.ID, sd); err != nil {
 		return err
 	}
 	api.OK(w, opts)
@@ -262,7 +262,7 @@ func (m *Module) handleMFAPasskeyBegin(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return api.BadRequest("no passkeys available: %v", err)
 	}
-	if err := m.saveCeremony(w, "mfa:"+u.ID, sd); err != nil {
+	if err := m.saveCeremony(w, r, "mfa:"+u.ID, sd); err != nil {
 		return err
 	}
 	api.OK(w, opts)
@@ -306,7 +306,7 @@ func (m *Module) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return err
 	}
-	if err := m.saveCeremony(w, "login", sd); err != nil {
+	if err := m.saveCeremony(w, r, "login", sd); err != nil {
 		return err
 	}
 	api.OK(w, opts)

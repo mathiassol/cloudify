@@ -140,7 +140,7 @@ func (m *Module) completeLogin(w http.ResponseWriter, r *http.Request, u *User, 
 		return err
 	}
 	_ = m.users.Patch(u.ID, map[string]any{"lastLoginAt": now})
-	m.setCookie(w, m.sign(signedToken{Kind: "s", Subject: s.ID, UserID: u.ID, Expires: exp.Unix()}), exp)
+	m.setCookie(w, r, m.sign(signedToken{Kind: "s", Subject: s.ID, UserID: u.ID, Expires: exp.Unix()}), exp)
 	p := m.principalFor(u)
 	r = r.WithContext(authz.With(r.Context(), p))
 	m.Audit(r, "auth.login", u.Username, map[string]any{"method": method})
@@ -161,7 +161,7 @@ func (m *Module) handleLogout(w http.ResponseWriter, r *http.Request) error {
 	if p.SessionID != "" {
 		_ = m.sessions.Patch(p.SessionID, map[string]any{"revoked": true})
 	}
-	m.clearCookie(w)
+	m.clearCookie(w, r)
 	api.OK(w, map[string]any{"ok": true})
 	return nil
 }
