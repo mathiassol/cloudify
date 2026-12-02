@@ -19,6 +19,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/secrets"
 	"github.com/mathiassol/cloudify/internal/store"
 	"github.com/mathiassol/cloudify/internal/templates"
+	"github.com/mathiassol/cloudify/scripts"
 )
 
 // Node is an assembled daemon.
@@ -51,6 +52,7 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 	for _, m := range extraModules(c) {
 		c.Register(m)
 	}
+	cluster.InstallScript = scripts.Install
 	c.Register(cluster.New())
 	c.Register(console.New()) // last: catch-all route
 	return n, nil

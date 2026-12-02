@@ -213,7 +213,7 @@ func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
 		"-qmp", "unix:" + r.qmpSock(name) + ",server=on,wait=off",
 		"-pidfile", r.pidFile(name), "-daemonize",
 	}
-	if out, err := exec.CommandContext(ctx, qemuBin(), args...).CombinedOutput(); err != nil {
+	if out, err := launch(ctx, "cfy-vm-"+name, qemuBin(), args); err != nil {
 		return fmt.Errorf("qemu: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	_ = os.WriteFile(r.genFile(name), []byte(strconv.FormatInt(in.Generation, 10)), 0o600)
@@ -512,3 +512,19 @@ func (r *Runtime) Stats(ctx context.Context, name string) (rt.Stats, error) {
 }
 
 func (r *Runtime) RootFS(context.Context, string) (string, error) { return "", rt.ErrNoRootFS }
+
+// launch starts qemu outside the daemon's cgroup when systemd is present so
+// VMs survive cloudifyd restarts and upgrades.
+func launch(ctx context.Context, unit, bin string, args []string) ([]byte, error) {
+	if _, err := os.Stat("/run/systemd/system"); err == nil {
+		if sr, err := exec.LookPath("systemd-run"); err == nil {
+			_ = exec.Command("systemctl", "reset-failed", unit+".scope").Run()
+			full := append([]string{"--scope", "--quiet", "--collect", "--unit", unit, "--", bin}, args...)
+			out, err := exec.CommandContext(ctx, sr, full...).CombinedOutput()
+			if err == nil {
+				return out, nil
+			}
+		}
+	}
+	return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+}

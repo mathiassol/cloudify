@@ -16,6 +16,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +104,8 @@ func (m *Module) Routes(r chi.Router) {
 // PublicRoutes serves join scripts.
 func (m *Module) PublicRoutes(r chi.Router) {
 	r.Get("/join/{token}", m.handleJoinScript)
+	r.Get("/dl/{name}", m.handleDownload)
+	r.Get("/install.sh", m.handleInstallScript)
 }
 
 func (m *Module) handleCreateToken(w http.ResponseWriter, r *http.Request) error {
@@ -440,4 +445,41 @@ func AdvertiseAddrs(port int) []string {
 		return []string{net.JoinHostPort(ip, strconv.Itoa(port))}
 	}
 	return nil
+}
+
+// DistDir holds downloadable binaries (CLI for every platform, daemon).
+var DistDir = "/usr/local/lib/cloudify/dist"
+
+// handleDownload serves binaries for joining nodes and CLI installs.
+func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if strings.ContainsAny(name, "/\\") || !strings.HasPrefix(name, "cloudify") {
+		http.NotFound(w, r)
+		return
+	}
+	path := filepath.Join(DistDir, name)
+	if _, err := os.Stat(path); err != nil {
+		// Fall back to our own executable for the daemon on our architecture.
+		if name == "cloudifyd-linux-"+runtime.GOARCH {
+			if exe, err := os.Executable(); err == nil {
+				path = exe
+			}
+		}
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment; filename="+name)
+	http.ServeContent(w, r, name, st.ModTime(), f)
+}
+
+func (m *Module) handleInstallScript(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	fmt.Fprintf(w, "#!/bin/sh\nCLOUDIFY_URL=%s\nexport CLOUDIFY_URL\n", shellQuote(m.baseURL(r)))
+	_, _ = w.Write(InstallScript)
 }

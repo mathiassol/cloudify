@@ -64,6 +64,8 @@ type Module struct {
 	RemoteDial PodDialer
 	// CFBase overrides the Cloudflare API base URL (tests).
 	CFBase string
+	// NoTunnel prevents starting cloudflared (setup wizard).
+	NoTunnel bool
 	// Cloudflared is the cloudflared binary.
 	Cloudflared string
 
@@ -248,7 +250,7 @@ func (m *Module) Configure(ctx context.Context, consoleHost string) error {
 // ensureTunnel starts cloudflared if configured and not running.
 func (m *Module) ensureTunnel(ctx context.Context) {
 	s := m.Settings()
-	if s.TunnelToken == "" || m.c.Cfg.Dev && os.Getenv("CLOUDIFY_DEV_TUNNEL") == "" {
+	if m.NoTunnel || s.TunnelToken == "" || m.c.Cfg.Dev && os.Getenv("CLOUDIFY_DEV_TUNNEL") == "" {
 		return
 	}
 	tok, err := m.c.Keys.Open(s.TunnelToken, []byte("tunnel-token"))
