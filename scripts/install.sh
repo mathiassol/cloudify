@@ -13,7 +13,7 @@
 set -eu
 
 REPO="${CLOUDIFY_REPO:-mathiassol/cloudify}"
-VERSION="${CLOUDIFY_VERSION:-latest}"
+CFY_VERSION="${CLOUDIFY_VERSION:-latest}"
 LIB=/usr/local/lib/cloudify
 BIN=/usr/local/bin
 
@@ -25,10 +25,11 @@ fail() { printf '\n%sCloudify install failed:%s %s\n' "$B" "$R" "$*" >&2; exit 1
 [ "$(id -u)" = 0 ] || fail "run as root (pipe into 'sudo sh')"
 command -v systemctl >/dev/null 2>&1 || fail "systemd is required"
 [ -r /etc/os-release ] || fail "unsupported OS (no /etc/os-release)"
-. /etc/os-release
-case "${ID:-}" in
+# Read os-release in a subshell: it defines VERSION, ID, ... which must not leak into this script.
+OS_ID=$(. /etc/os-release; echo "${ID:-}"); OS_LIKE=$(. /etc/os-release; echo "${ID_LIKE:-}"); OS_NAME=$(. /etc/os-release; echo "${PRETTY_NAME:-unknown}")
+case "$OS_ID" in
   ubuntu|debian) ;;
-  *) case " ${ID_LIKE:-} " in *" debian "*|*" ubuntu "*) ;; *) fail "Cloudify supports Ubuntu 22.04+ and Debian 12+ (found ${PRETTY_NAME:-unknown})";; esac;;
+  *) case " $OS_LIKE " in *" debian "*|*" ubuntu "*) ;; *) fail "Cloudify supports Ubuntu 22.04+ and Debian 12+ (found $OS_NAME)";; esac;;
 esac
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64; QEMU=qemu-system-x86 ;;
@@ -73,8 +74,8 @@ chmod 0700 /var/lib/cloudify
 fetch() { # fetch <name> <dest>
   if [ -n "${CLOUDIFY_LOCAL_DIR:-}" ]; then cp "$CLOUDIFY_LOCAL_DIR/$1" "$2"
   elif [ -n "${CLOUDIFY_URL:-}" ]; then curl -fsSL "$CLOUDIFY_URL/dl/$1" -o "$2"
-  elif [ "$VERSION" = latest ]; then curl -fsSL "https://github.com/$REPO/releases/latest/download/$1" -o "$2"
-  else curl -fsSL "https://github.com/$REPO/releases/download/$VERSION/$1" -o "$2"; fi
+  elif [ "$CFY_VERSION" = latest ]; then curl -fsSL "https://github.com/$REPO/releases/latest/download/$1" -o "$2"
+  else curl -fsSL "https://github.com/$REPO/releases/download/v${CFY_VERSION#v}/$1" -o "$2"; fi
 }
 
 step "Installing Cloudify"
