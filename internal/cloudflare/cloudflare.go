@@ -1,0 +1,282 @@
+// Package cloudflare is a minimal Cloudflare API v4 client covering exactly
+// what Cloudify needs: token verification, accounts, zones, DNS records and
+// remotely-managed tunnels.
+package cloudflare
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// DefaultBase is the production API base URL.
+const DefaultBase = "https://api.cloudflare.com/client/v4"
+
+// RequiredScopes are shown to the user when asking for a token.
+var RequiredScopes = []string{
+	"Zone → Zone → Read (All zones)",
+	"Zone → DNS → Edit (All zones)",
+	"Account → Cloudflare Tunnel → Edit",
+	"Account → Account Settings → Read",
+}
+
+// Client talks to the Cloudflare API with an API token.
+type Client struct {
+	Token string
+	Base  string
+	HTTP  *http.Client
+}
+
+// New returns a client for token.
+func New(token string) *Client {
+	return &Client{Token: strings.TrimSpace(token), Base: DefaultBase, HTTP: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// APIError is a Cloudflare error response.
+type APIError struct {
+	Status int
+	Errors []struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+}
+
+func (e *APIError) Error() string {
+	var parts []string
+	for _, x := range e.Errors {
+		parts = append(parts, fmt.Sprintf("%d: %s", x.Code, x.Message))
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("cloudflare: HTTP %d", e.Status)
+	}
+	return "cloudflare: " + strings.Join(parts, "; ")
+}
+
+type envelope struct {
+	Success    bool            `json:"success"`
+	Errors     json.RawMessage `json:"errors"`
+	Result     json.RawMessage `json:"result"`
+	ResultInfo *struct {
+		Page       int `json:"page"`
+		TotalPages int `json:"total_pages"`
+	} `json:"result_info"`
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) (*envelope, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.Base+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "cloudify")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	var env envelope
+	if err := json.Unmarshal(b, &env); err != nil {
+		return nil, fmt.Errorf("cloudflare: HTTP %d: %s", resp.StatusCode, truncate(string(b), 200))
+	}
+	if !env.Success || resp.StatusCode >= 300 {
+		ae := &APIError{Status: resp.StatusCode}
+		_ = json.Unmarshal(env.Errors, &ae.Errors)
+		return nil, ae
+	}
+	if out != nil && len(env.Result) > 0 {
+		if err := json.Unmarshal(env.Result, out); err != nil {
+			return nil, fmt.Errorf("cloudflare: decode %s: %w", path, err)
+		}
+	}
+	return &env, nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}
+
+// Verify checks the token is valid and active.
+func (c *Client) Verify(ctx context.Context) error {
+	var r struct {
+		Status string `json:"status"`
+	}
+	if _, err := c.do(ctx, http.MethodGet, "/user/tokens/verify", nil, &r); err != nil {
+		return err
+	}
+	if r.Status != "active" {
+		return fmt.Errorf("cloudflare: token status is %q", r.Status)
+	}
+	return nil
+}
+
+// Account is a Cloudflare account.
+type Account struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Accounts lists accounts the token can see.
+func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
+	var out []Account
+	_, err := c.do(ctx, http.MethodGet, "/accounts?per_page=50", nil, &out)
+	return out, err
+}
+
+// Zone is a DNS zone.
+type Zone struct {
+	ID      string  `json:"id"`
+	Name    string  `json:"name"`
+	Status  string  `json:"status"`
+	Account Account `json:"account"`
+}
+
+// Zones lists all zones (paginated).
+func (c *Client) Zones(ctx context.Context) ([]Zone, error) {
+	var all []Zone
+	for page := 1; page < 50; page++ {
+		var out []Zone
+		env, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/zones?per_page=50&page=%d", page), nil, &out)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, out...)
+		if env.ResultInfo == nil || page >= env.ResultInfo.TotalPages {
+			break
+		}
+	}
+	return all, nil
+}
+
+// DNSRecord is a DNS record.
+type DNSRecord struct {
+	ID      string         `json:"id,omitempty"`
+	Type    string         `json:"type"`
+	Name    string         `json:"name"`
+	Content string         `json:"content,omitempty"`
+	Proxied *bool          `json:"proxied,omitempty"`
+	TTL     int            `json:"ttl,omitempty"`
+	Comment string         `json:"comment,omitempty"`
+	Data    map[string]any `json:"data,omitempty"`
+}
+
+// ListDNS returns records with an exact name (and optional type).
+func (c *Client) ListDNS(ctx context.Context, zoneID, name, typ string) ([]DNSRecord, error) {
+	q := url.Values{"name": {name}, "per_page": {"100"}}
+	if typ != "" {
+		q.Set("type", typ)
+	}
+	var out []DNSRecord
+	_, err := c.do(ctx, http.MethodGet, "/zones/"+zoneID+"/dns_records?"+q.Encode(), nil, &out)
+	return out, err
+}
+
+// CreateDNS creates a record.
+func (c *Client) CreateDNS(ctx context.Context, zoneID string, r DNSRecord) (DNSRecord, error) {
+	var out DNSRecord
+	_, err := c.do(ctx, http.MethodPost, "/zones/"+zoneID+"/dns_records", r, &out)
+	return out, err
+}
+
+// UpdateDNS replaces a record.
+func (c *Client) UpdateDNS(ctx context.Context, zoneID, id string, r DNSRecord) (DNSRecord, error) {
+	var out DNSRecord
+	_, err := c.do(ctx, http.MethodPut, "/zones/"+zoneID+"/dns_records/"+id, r, &out)
+	return out, err
+}
+
+// DeleteDNS deletes a record.
+func (c *Client) DeleteDNS(ctx context.Context, zoneID, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/zones/"+zoneID+"/dns_records/"+id, nil, nil)
+	return err
+}
+
+// UpsertDNS creates or updates the single record of (name, type), returning it.
+func (c *Client) UpsertDNS(ctx context.Context, zoneID string, r DNSRecord) (DNSRecord, error) {
+	existing, err := c.ListDNS(ctx, zoneID, r.Name, r.Type)
+	if err != nil {
+		return DNSRecord{}, err
+	}
+	if len(existing) > 0 {
+		return c.UpdateDNS(ctx, zoneID, existing[0].ID, r)
+	}
+	return c.CreateDNS(ctx, zoneID, r)
+}
+
+// Tunnel is a cloudflared tunnel.
+type Tunnel struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// CreateTunnel creates a remotely-managed tunnel.
+func (c *Client) CreateTunnel(ctx context.Context, accountID, name string) (Tunnel, error) {
+	var out Tunnel
+	_, err := c.do(ctx, http.MethodPost, "/accounts/"+accountID+"/cfd_tunnel", map[string]any{"name": name, "config_src": "cloudflare"}, &out)
+	return out, err
+}
+
+// GetTunnel fetches a tunnel.
+func (c *Client) GetTunnel(ctx context.Context, accountID, id string) (Tunnel, error) {
+	var out Tunnel
+	_, err := c.do(ctx, http.MethodGet, "/accounts/"+accountID+"/cfd_tunnel/"+id, nil, &out)
+	return out, err
+}
+
+// TunnelToken returns the connector token used by `cloudflared tunnel run --token`.
+func (c *Client) TunnelToken(ctx context.Context, accountID, id string) (string, error) {
+	var out string
+	_, err := c.do(ctx, http.MethodGet, "/accounts/"+accountID+"/cfd_tunnel/"+id+"/token", nil, &out)
+	return out, err
+}
+
+// IngressRule is one tunnel ingress rule.
+type IngressRule struct {
+	Hostname      string         `json:"hostname,omitempty"`
+	Service       string         `json:"service"`
+	OriginRequest map[string]any `json:"originRequest,omitempty"`
+}
+
+// PutTunnelConfig sets the remote ingress configuration.
+func (c *Client) PutTunnelConfig(ctx context.Context, accountID, id string, ingress []IngressRule) error {
+	_, err := c.do(ctx, http.MethodPut, "/accounts/"+accountID+"/cfd_tunnel/"+id+"/configurations",
+		map[string]any{"config": map[string]any{"ingress": ingress}}, nil)
+	return err
+}
+
+// TunnelTarget is the CNAME target for a tunnel.
+func TunnelTarget(tunnelID string) string { return tunnelID + ".cfargotunnel.com" }
+
+// ZoneFor finds the zone that owns host (longest suffix match).
+func ZoneFor(zones []Zone, host string) (Zone, bool) {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	var best Zone
+	found := false
+	for _, z := range zones {
+		if host == z.Name || strings.HasSuffix(host, "."+z.Name) {
+			if !found || len(z.Name) > len(best.Name) {
+				best, found = z, true
+			}
+		}
+	}
+	return best, found
+}

@@ -9,6 +9,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/auth"
 	"github.com/mathiassol/cloudify/internal/console"
 	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/edge"
 	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
@@ -50,5 +51,5 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 
 // extraModules is extended as modules are added (pods, network, ...).
 func extraModules(c *core.Core) []core.Module {
-	return []core.Module{nodes.New(), pods.New(), secrets.New(), templates.New()}
+	return []core.Module{nodes.New(), pods.New(), secrets.New(), templates.New(), edge.New()}
 }
