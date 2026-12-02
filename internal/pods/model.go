@@ -76,6 +76,7 @@ type Pod struct {
 	Template       string            `json:"template,omitempty"`
 	TemplateParams map[string]any    `json:"templateParams,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
+	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
 	Desired        string            `json:"desired"`
 	Generation     int64             `json:"generation"`
 	Status         Status            `json:"status"`
@@ -111,6 +112,7 @@ type Spec struct {
 	Secrets        []SecretRef       `json:"secrets,omitempty"`
 	Restart        string            `json:"restart,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
+	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
 	Template       string            `json:"template,omitempty"`
 	TemplateParams map[string]any    `json:"templateParams,omitempty"`
 	// Start defaults to true.
@@ -217,6 +219,14 @@ func (s *Spec) apply(p *Pod) {
 	p.Command, p.WorkingDir, p.Env = s.Command, s.WorkingDir, s.Env
 	p.CPU, p.MemoryMB, p.DiskGB = s.CPU, s.MemoryMB, s.DiskGB
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
-	p.Restart, p.Labels = s.Restart, s.Labels
+	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
+}
+
+// SnapshotPolicy configures automatic volume snapshots copied to peers.
+type SnapshotPolicy struct {
+	Enabled       bool `json:"enabled"`
+	IntervalHours int  `json:"intervalHours,omitempty"` // default 24
+	Keep          int  `json:"keep,omitempty"`          // default 7
+	Copies        int  `json:"copies,omitempty"`        // peer copies, default 1
 }

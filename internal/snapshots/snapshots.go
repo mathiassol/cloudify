@@ -1,0 +1,729 @@
+// Package snapshots takes scheduled or manual snapshots of pod volumes (and
+// VM disks), copies them to peer nodes, and restores a pod onto any node that
+// holds a copy — which is how a pod survives the loss of its server.
+package snapshots
+
+import (
+	"archive/tar"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/mathiassol/cloudify/internal/api"
+	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/cluster"
+	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/ids"
+	"github.com/mathiassol/cloudify/internal/nodes"
+	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
+	"github.com/mathiassol/cloudify/internal/store"
+)
+
+// Snapshot is the replicated snapshot record.
+type Snapshot struct {
+	ID        string            `json:"id"`
+	Pod       string            `json:"pod"`
+	Node      string            `json:"node"`
+	CreatedAt time.Time         `json:"createdAt"`
+	Size      int64             `json:"size"`
+	SHA256    string            `json:"sha256"`
+	Locations []string          `json:"locations"`
+	Spec      json.RawMessage   `json:"spec"`
+	Secrets   []json.RawMessage `json:"secrets,omitempty"` // sealed pod secrets (opaque)
+	Reason    string            `json:"reason"`
+	Isolation string            `json:"isolation"`
+}
+
+// Module implements core.Module.
+type Module struct {
+	c       *core.Core
+	log     *slog.Logger
+	col     store.Collection[Snapshot]
+	pods    *pods.Module
+	nodes   *nodes.Module
+	cluster *cluster.Module
+	dir     string
+	podDir  string
+	mu      sync.Map // pod -> *sync.Mutex
+	cancel  context.CancelFunc
+}
+
+// New returns the module.
+func New() *Module { return &Module{} }
+
+func (m *Module) Name() string { return "snapshots" }
+
+func (m *Module) Init(c *core.Core) error {
+	m.c, m.log = c, c.Log.With("module", "snapshots")
+	m.col = store.NewCollection[Snapshot](c.Store, "snapshots")
+	m.pods, _ = c.Module("pods").(*pods.Module)
+	m.nodes, _ = c.Module("nodes").(*nodes.Module)
+	m.cluster, _ = c.Module("cluster").(*cluster.Module)
+	if m.pods == nil || m.nodes == nil {
+		return errors.New("snapshots: pods and nodes modules required")
+	}
+	m.dir = c.Cfg.DataPath("snapshots")
+	m.podDir = c.Cfg.DataPath("pods")
+	return nil
+}
+
+func (m *Module) Start(ctx context.Context) error {
+	ctx, m.cancel = context.WithCancel(ctx)
+	go m.loop(ctx)
+	return nil
+}
+
+func (m *Module) Stop(context.Context) error {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	return nil
+}
+
+func (m *Module) lock(pod string) *sync.Mutex {
+	v, _ := m.mu.LoadOrStore(pod, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
+func (m *Module) path(pod, id string) string { return filepath.Join(m.dir, pod, id+".tar.zst") }
+
+// List returns a pod's snapshots, newest first.
+func (m *Module) List(pod string) []Snapshot {
+	l, _ := m.col.FindBy("pod", pod)
+	sort.Slice(l, func(i, j int) bool { return l[i].CreatedAt.After(l[j].CreatedAt) })
+	return l
+}
+
+// ---- taking snapshots ----
+
+type manifest struct {
+	Pod       string    `json:"pod"`
+	CreatedAt time.Time `json:"createdAt"`
+	Isolation string    `json:"isolation"`
+}
+
+// Take snapshots a local pod and replicates it per policy.
+func (m *Module) Take(ctx context.Context, podName, reason string) (*Snapshot, error) {
+	p, ok := m.pods.Get(podName)
+	if !ok {
+		return nil, api.ErrNotFound
+	}
+	if p.Node != m.c.NodeID {
+		return nil, api.E(http.StatusMisdirectedRequest, "wrong_node", "snapshots are taken on the pod's node")
+	}
+	lk := m.lock(podName)
+	lk.Lock()
+	defer lk.Unlock()
+	id := ids.Sortable()
+	dst := m.path(podName, id)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.Create(dst + ".part")
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	zw, _ := zstd.NewWriter(io.MultiWriter(f, h), zstd.WithEncoderLevel(zstd.SpeedDefault))
+	tw := tar.NewWriter(zw)
+	fail := func(err error) (*Snapshot, error) {
+		tw.Close()
+		zw.Close()
+		f.Close()
+		os.Remove(dst + ".part")
+		return nil, err
+	}
+	mb, _ := json.Marshal(manifest{Pod: podName, CreatedAt: time.Now().UTC(), Isolation: p.Isolation})
+	if err := tw.WriteHeader(&tar.Header{Name: "manifest.json", Mode: 0o600, Size: int64(len(mb)), ModTime: time.Now()}); err != nil {
+		return fail(err)
+	}
+	_, _ = tw.Write(mb)
+	base := filepath.Join(m.podDir, podName)
+	for _, v := range p.Volumes {
+		if err := addTree(tw, filepath.Join(base, "volumes", v.Name), "volumes/"+v.Name); err != nil {
+			return fail(fmt.Errorf("volume %s: %w", v.Name, err))
+		}
+	}
+	if p.Isolation == rt.IsolationVM {
+		resume := m.pauseVM(podName)
+		err := addFile(tw, filepath.Join(base, "vm", "disk.qcow2"), "vm/disk.qcow2")
+		resume()
+		if err != nil {
+			return fail(fmt.Errorf("vm disk: %w", err))
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return fail(err)
+	}
+	if err := zw.Close(); err != nil {
+		return fail(err)
+	}
+	st, _ := f.Stat()
+	f.Close()
+	if err := os.Rename(dst+".part", dst); err != nil {
+		return nil, err
+	}
+	spec := p
+	spec.Status = pods.Status{}
+	sb, _ := json.Marshal(spec)
+	snap := Snapshot{ID: id, Pod: podName, Node: m.c.NodeID, CreatedAt: time.Now().UTC(), Size: st.Size(), SHA256: hex.EncodeToString(h.Sum(nil)),
+		Locations: []string{m.c.NodeID}, Spec: sb, Reason: reason, Isolation: p.Isolation}
+	if l, err := m.c.Store.FindBy("local.secrets", "target", podName); err == nil {
+		for _, d := range l {
+			snap.Secrets = append(snap.Secrets, d.JSON)
+		}
+	}
+	if err := m.col.Put(id, snap); err != nil {
+		return nil, err
+	}
+	m.log.Info("snapshot taken", "pod", podName, "id", id, "size", st.Size())
+	m.replicate(ctx, &snap, policy(p).Copies)
+	m.prune(ctx, podName, policy(p).Keep)
+	return &snap, nil
+}
+
+func policy(p pods.Pod) pods.SnapshotPolicy {
+	pol := pods.SnapshotPolicy{IntervalHours: 24, Keep: 7, Copies: 1}
+	if p.Snapshots != nil {
+		pol.Enabled = p.Snapshots.Enabled
+		if p.Snapshots.IntervalHours > 0 {
+			pol.IntervalHours = p.Snapshots.IntervalHours
+		}
+		if p.Snapshots.Keep > 0 {
+			pol.Keep = p.Snapshots.Keep
+		}
+		if p.Snapshots.Copies > 0 {
+			pol.Copies = p.Snapshots.Copies
+		}
+	}
+	return pol
+}
+
+func addTree(tw *tar.Writer, dir, prefix string) error {
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	return filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		name := prefix
+		if rel != "." {
+			name = prefix + "/" + filepath.ToSlash(rel)
+		}
+		link := ""
+		if fi.Mode()&os.ModeSymlink != 0 {
+			link, _ = os.Readlink(p)
+		}
+		hdr, err := tar.FileInfoHeader(fi, link)
+		if err != nil {
+			return err
+		}
+		hdr.Name = name
+		if fi.IsDir() {
+			hdr.Name += "/"
+		}
+		setOwner(hdr, fi)
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if fi.Mode().IsRegular() {
+			f, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(tw, f)
+			f.Close()
+			return err
+		}
+		return nil
+	})
+}
+
+func addFile(tw *tar.Writer, src, name string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	hdr, _ := tar.FileInfoHeader(fi, "")
+	hdr.Name = name
+	if err := tw.WriteHeader(hdr); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
+}
+
+// pauseVM freezes a running VM via QMP for a consistent disk copy.
+func (m *Module) pauseVM(pod string) func() {
+	sock := filepath.Join(m.podDir, pod, "vm", "qmp.sock")
+	if qmp(sock, "stop") != nil {
+		return func() {}
+	}
+	return func() { _ = qmp(sock, "cont") }
+}
+
+// replicate pushes the archive to up to n connected peers.
+func (m *Module) replicate(ctx context.Context, s *Snapshot, n int) {
+	if m.cluster == nil || n <= 0 {
+		return
+	}
+	pushed := 0
+	for _, node := range m.nodes.List() {
+		if pushed >= n {
+			break
+		}
+		if node.ID == m.c.NodeID || node.Removed || !m.cluster.Connected(node.ID) {
+			continue
+		}
+		f, err := os.Open(m.path(s.Pod, s.ID))
+		if err != nil {
+			return
+		}
+		resp, err := m.cluster.PeerDo(ctx, node.ID, http.MethodPut, "/peer/snapshots/"+s.ID+"?pod="+s.Pod+"&sha256="+s.SHA256, f)
+		f.Close()
+		if err != nil {
+			m.log.Warn("snapshot copy failed", "peer", node.Name, "err", err)
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			m.log.Warn("snapshot copy refused", "peer", node.Name, "status", resp.StatusCode)
+			continue
+		}
+		s.Locations = append(s.Locations, node.ID)
+		pushed++
+	}
+	_ = m.col.Patch(s.ID, map[string]any{"locations": s.Locations})
+}
+
+// prune keeps the newest keep snapshots of a pod.
+func (m *Module) prune(ctx context.Context, pod string, keep int) {
+	l := m.List(pod)
+	for i, s := range l {
+		if i < keep {
+			continue
+		}
+		m.deleteSnapshot(ctx, s)
+	}
+}
+
+func (m *Module) deleteSnapshot(ctx context.Context, s Snapshot) {
+	for _, loc := range s.Locations {
+		if loc == m.c.NodeID {
+			_ = os.Remove(m.path(s.Pod, s.ID))
+		} else if m.cluster != nil {
+			if resp, err := m.cluster.PeerDo(ctx, loc, http.MethodDelete, "/peer/snapshots/"+s.ID+"?pod="+s.Pod, nil); err == nil {
+				resp.Body.Close()
+			}
+		}
+	}
+	_ = m.col.Delete(s.ID)
+}
+
+// loop runs scheduled snapshots for local pods.
+func (m *Module) loop(ctx context.Context) {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		for _, p := range m.pods.List() {
+			if p.Node != m.c.NodeID {
+				continue
+			}
+			pol := policy(p)
+			if !pol.Enabled {
+				continue
+			}
+			last := time.Time{}
+			if l := m.List(p.Name); len(l) > 0 {
+				last = l[0].CreatedAt
+			}
+			if time.Since(last) >= time.Duration(pol.IntervalHours)*time.Hour {
+				if _, err := m.Take(ctx, p.Name, "scheduled"); err != nil {
+					m.log.Warn("scheduled snapshot failed", "pod", p.Name, "err", err)
+				}
+			}
+		}
+	}
+}
+
+// ---- restore ----
+
+// Restore recreates pod from snapshot on this node.
+func (m *Module) Restore(ctx context.Context, snapID string) (*pods.Pod, error) {
+	s, ok, _ := m.col.Get(snapID)
+	if !ok {
+		return nil, api.ErrNotFound
+	}
+	lk := m.lock(s.Pod)
+	lk.Lock()
+	defer lk.Unlock()
+	if err := m.ensureLocal(ctx, &s); err != nil {
+		return nil, err
+	}
+	var spec pods.Pod
+	if err := json.Unmarshal(s.Spec, &spec); err != nil {
+		return nil, err
+	}
+	cur, exists := m.pods.Get(s.Pod)
+	// Stop the local instance first if the pod is here (in-place restore).
+	if exists && cur.Node == m.c.NodeID {
+		if err := m.pods.SetDesired(s.Pod, pods.DesiredStopped); err != nil {
+			return nil, err
+		}
+		m.pods.WaitStopped(ctx, s.Pod, 90*time.Second)
+	}
+	base := filepath.Join(m.podDir, s.Pod)
+	for _, v := range spec.Volumes {
+		_ = os.RemoveAll(filepath.Join(base, "volumes", v.Name))
+	}
+	if s.Isolation == rt.IsolationVM {
+		_ = os.Remove(filepath.Join(base, "vm", "disk.qcow2"))
+	}
+	if err := extract(m.path(s.Pod, s.ID), base); err != nil {
+		return nil, fmt.Errorf("extract: %w", err)
+	}
+	for _, raw := range s.Secrets {
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) == nil {
+			if id, _ := doc["id"].(string); id != "" {
+				_ = m.c.Store.Put("local.secrets", id, doc)
+			}
+		}
+	}
+	spec.Node = m.c.NodeID
+	spec.Desired = pods.DesiredRunning
+	spec.Generation = int64(m.c.Store.Clock().Now())
+	spec.Status = pods.Status{Phase: pods.PhasePending, UpdatedAt: time.Now().UTC(), Message: "restored from snapshot " + s.ID}
+	spec.UpdatedAt = time.Now().UTC()
+	if err := m.pods.Restore(spec); err != nil {
+		return nil, err
+	}
+	m.log.Info("pod restored", "pod", s.Pod, "snapshot", s.ID)
+	return &spec, nil
+}
+
+// ensureLocal fetches the archive from a peer if this node lacks a copy.
+func (m *Module) ensureLocal(ctx context.Context, s *Snapshot) error {
+	p := m.path(s.Pod, s.ID)
+	if _, err := os.Stat(p); err == nil {
+		return nil
+	}
+	if m.cluster == nil {
+		return errors.New("snapshot not available on this node")
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	var lastErr error = errors.New("no reachable node holds this snapshot")
+	for _, loc := range s.Locations {
+		if loc == m.c.NodeID {
+			continue
+		}
+		resp, err := m.cluster.PeerDo(ctx, loc, http.MethodGet, "/peer/snapshots/"+s.ID+"?pod="+s.Pod, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("peer returned %d", resp.StatusCode)
+			continue
+		}
+		err = writeVerified(p, resp.Body, s.SHA256)
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		s.Locations = append(s.Locations, m.c.NodeID)
+		_ = m.col.Patch(s.ID, map[string]any{"locations": s.Locations})
+		return nil
+	}
+	return lastErr
+}
+
+func writeVerified(dst string, r io.Reader, want string) error {
+	f, err := os.Create(dst + ".part")
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h), r); err != nil {
+		f.Close()
+		os.Remove(dst + ".part")
+		return err
+	}
+	f.Close()
+	if want != "" && hex.EncodeToString(h.Sum(nil)) != want {
+		os.Remove(dst + ".part")
+		return errors.New("snapshot checksum mismatch")
+	}
+	return os.Rename(dst+".part", dst)
+}
+
+func extract(archive, base string) error {
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	zr, err := zstd.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	tr := tar.NewReader(zr)
+	root, err := filepath.Abs(base)
+	if err != nil {
+		return err
+	}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Name == "manifest.json" {
+			continue
+		}
+		target := filepath.Join(root, filepath.FromSlash(hdr.Name))
+		if !strings.HasPrefix(target, root+string(os.PathSeparator)) {
+			return fmt.Errorf("unsafe path in archive: %s", hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o7777|0o700); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o7777)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, tr); err != nil {
+				out.Close()
+				return err
+			}
+			out.Close()
+		case tar.TypeSymlink:
+			_ = os.MkdirAll(filepath.Dir(target), 0o755)
+			_ = os.Symlink(hdr.Linkname, target)
+		default:
+			continue
+		}
+		chown(target, hdr)
+	}
+}
+
+// ---- API ----
+
+func podRes(r *http.Request) string { return "pod:" + chi.URLParam(r, "id") }
+
+func (m *Module) Routes(r chi.Router) {
+	r.Route("/pods/{id}/snapshots", func(r chi.Router) {
+		r.Use(authz.Authenticated)
+		r.With(authz.Require(pods.ActView, podRes)).Get("/", api.Handler(m.handleList))
+		r.With(authz.Require(pods.ActManage, podRes)).Post("/", api.Handler(m.handleTake))
+	})
+	r.With(authz.Authenticated, authz.Require(pods.ActManage, podRes)).Post("/pods/{id}/restore", api.Handler(m.handleRestore))
+	r.With(authz.Authenticated).Delete("/snapshots/{snap}", api.Handler(m.handleDelete))
+}
+
+func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
+	pod := chi.URLParam(r, "id")
+	out := m.List(pod)
+	if out == nil {
+		out = []Snapshot{}
+	}
+	type view struct {
+		Snapshot
+		Spec    any `json:"spec,omitempty"`
+		Secrets any `json:"secrets,omitempty"`
+	}
+	vs := make([]view, 0, len(out))
+	for _, s := range out {
+		vs = append(vs, view{Snapshot: s})
+	}
+	var pol any
+	if p, ok := m.pods.Get(pod); ok {
+		pol = policy(p)
+	}
+	api.OK(w, map[string]any{"snapshots": vs, "policy": pol})
+	return nil
+}
+
+func (m *Module) handleTake(w http.ResponseWriter, r *http.Request) error {
+	pod := chi.URLParam(r, "id")
+	p, ok := m.pods.Get(pod)
+	if !ok {
+		return api.ErrNotFound
+	}
+	if p.Node != m.c.NodeID {
+		if m.pods.Forwarder == nil {
+			return api.E(http.StatusServiceUnavailable, "node_unreachable", "pod's node unreachable")
+		}
+		m.pods.Forwarder.Forward(w, r, p.Node)
+		return nil
+	}
+	s, err := m.Take(r.Context(), pod, "manual")
+	if err != nil {
+		return err
+	}
+	api.JSON(w, http.StatusCreated, map[string]any{"snapshot": s})
+	return nil
+}
+
+func (m *Module) handleRestore(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Snapshot string `json:"snapshot"`
+		Node     string `json:"node"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return err
+	}
+	pod := chi.URLParam(r, "id")
+	if in.Snapshot == "" {
+		if l := m.List(pod); len(l) > 0 {
+			in.Snapshot = l[0].ID
+		} else {
+			return api.BadRequest("this pod has no snapshots")
+		}
+	}
+	s, ok, _ := m.col.Get(in.Snapshot)
+	if !ok || s.Pod != pod {
+		return api.ErrNotFound
+	}
+	target := in.Node
+	if target == "" {
+		target = m.pickTarget(s)
+	} else if n, ok := m.nodes.Get(target); ok {
+		target = n.ID
+	} else {
+		for _, n := range m.nodes.List() {
+			if strings.EqualFold(n.Name, in.Node) {
+				target = n.ID
+			}
+		}
+	}
+	if target == "" {
+		return api.E(http.StatusConflict, "no_target", "no online node can restore this snapshot")
+	}
+	if target != m.c.NodeID {
+		if m.pods.Forwarder == nil {
+			return api.E(http.StatusServiceUnavailable, "node_unreachable", "target node unreachable")
+		}
+		// Re-encode with the chosen node so the target restores locally.
+		r.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"snapshot":%q,"node":%q}`, in.Snapshot, target)))
+		r.ContentLength = -1
+		m.pods.Forwarder.Forward(w, r, target)
+		return nil
+	}
+	p, err := m.Restore(r.Context(), in.Snapshot)
+	if err != nil {
+		return err
+	}
+	api.OK(w, map[string]any{"pod": m.pods.ViewOf(*p)})
+	return nil
+}
+
+// pickTarget prefers an online node that already holds a copy, avoiding an
+// offline current node; falls back to this node.
+func (m *Module) pickTarget(s Snapshot) string {
+	cur, _ := m.pods.Get(s.Pod)
+	now := time.Now()
+	online := func(id string) bool {
+		if id == m.c.NodeID {
+			return true
+		}
+		n, ok := m.nodes.Get(id)
+		return ok && !n.Removed && (n.Online(now) || (m.cluster != nil && m.cluster.Connected(id)))
+	}
+	if cur.Node != "" && online(cur.Node) {
+		return cur.Node
+	}
+	for _, loc := range s.Locations {
+		if online(loc) {
+			return loc
+		}
+	}
+	return m.c.NodeID
+}
+
+func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
+	s, ok, _ := m.col.Get(chi.URLParam(r, "snap"))
+	if !ok {
+		return api.ErrNotFound
+	}
+	if !authz.From(r.Context()).Can(pods.ActManage, "pod:"+s.Pod) {
+		return api.ErrForbidden
+	}
+	m.deleteSnapshot(r.Context(), s)
+	api.OK(w, map[string]any{"ok": true})
+	return nil
+}
+
+// PeerRoutes stores/serves archive copies for other nodes.
+func (m *Module) PeerRoutes(r chi.Router) {
+	r.Put("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		pod := r.URL.Query().Get("pod")
+		if !api.ValidName(pod) || !api.ValidName(chi.URLParam(r, "id")) {
+			http.Error(w, "bad pod", 400)
+			return
+		}
+		p := m.path(pod, chi.URLParam(r, "id"))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		if err := writeVerified(p, r.Body, r.URL.Query().Get("sha256")); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	r.Get("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		pod := r.URL.Query().Get("pod")
+		if !api.ValidName(pod) || !api.ValidName(chi.URLParam(r, "id")) {
+			http.Error(w, "bad pod", 400)
+			return
+		}
+		http.ServeFile(w, r, m.path(pod, chi.URLParam(r, "id")))
+	})
+	r.Delete("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
+		pod := r.URL.Query().Get("pod")
+		if api.ValidName(pod) {
+			_ = os.Remove(m.path(pod, chi.URLParam(r, "id")))
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+}

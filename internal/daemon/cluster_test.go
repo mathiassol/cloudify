@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,6 +19,9 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/keyring"
+	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
+	"github.com/mathiassol/cloudify/internal/snapshots"
 )
 
 func freeAddr(t *testing.T) string {
@@ -181,3 +185,50 @@ func tokenHash(tok string) string {
 }
 
 func jsonDecode(b []byte, v any) { _ = json.Unmarshal(b, v) }
+
+func TestSnapshotRestoreOnPeer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cluster integration test")
+	}
+	a := startNode(t, nodeCfg(t, "snapa"))
+	b := joinNode(t, a, "snapb")
+	cb := b.n.Core.Module("cluster").(*cluster.Module)
+	waitFor(t, "b connected to a", 15*time.Second, func() bool { return cb.Connected("snapa") })
+
+	pb := b.n.Core.Module("pods").(*pods.Module)
+	pod := pods.Pod{ID: "game", Name: "game", Node: "snapb", Image: "x", Isolation: "container", Desired: "stopped",
+		Volumes: []rt.Volume{{Name: "data", Path: "/data"}}, Generation: 1}
+	if err := pb.Restore(pod); err != nil {
+		t.Fatal(err)
+	}
+	vol := filepath.Join(b.cfg.DataDir, "pods", "game", "volumes", "data", "world")
+	if err := os.MkdirAll(vol, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(vol, "level.dat"), []byte("precious world"), 0o644)
+
+	sb := b.n.Core.Module("snapshots").(*snapshots.Module)
+	snap, err := sb.Take(context.Background(), "game", "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Locations) != 2 {
+		t.Fatalf("snapshot not copied to peer: %v", snap.Locations)
+	}
+	waitFor(t, "snapshot record on a", 15*time.Second, func() bool { _, ok, _ := a.n.Core.Store.GetRaw("snapshots", snap.ID); return ok })
+
+	// Server b dies; restore the pod on a.
+	b.shutdown()
+	sa := a.n.Core.Module("snapshots").(*snapshots.Module)
+	restored, err := sa.Restore(context.Background(), snap.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Node != "snapa" || restored.Desired != "running" {
+		t.Fatalf("restored pod %+v", restored)
+	}
+	got, err := os.ReadFile(filepath.Join(a.cfg.DataDir, "pods", "game", "volumes", "data", "world", "level.dat"))
+	if err != nil || string(got) != "precious world" {
+		t.Fatalf("restored data: %q %v", got, err)
+	}
+}

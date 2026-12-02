@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/mathiassol/cloudify/internal/api"
 )
 
@@ -166,3 +168,36 @@ func closeWrite(c net.Conn) {
 		_ = cw.CloseWrite()
 	}
 }
+
+// PeerRouteProvider modules mount extra mTLS-only routes on the peer port.
+type PeerRouteProvider interface {
+	PeerRoutes(r chi.Router)
+}
+
+// PeerDo performs a request against a peer node's peer port.
+func (m *Module) PeerDo(ctx context.Context, nodeID, method, path string, body io.Reader) (*http.Response, error) {
+	var lastErr error
+	for _, a := range m.addresses(nodeID) {
+		hp := hostPort(a)
+		req, err := http.NewRequestWithContext(ctx, method, "https://"+hp+path, body)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := m.client(hp).Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return resp, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("node has no reachable address")
+	}
+	return nil, lastErr
+}
+
+// PeerID returns the authenticated peer node id of a peer request.
+func PeerID(r *http.Request) string { id, _ := r.Context().Value(peerCtxKey{}).(string); return id }
+
+// Connected reports whether a live link to nodeID exists.
+func (m *Module) Connected(nodeID string) bool { return m.connected(nodeID) }

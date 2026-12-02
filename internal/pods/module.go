@@ -370,8 +370,8 @@ func (m *Module) cleanup(ctx context.Context, ls localState) {
 		_ = m.net.Detach(ls.Name)
 		_ = m.net.DeleteTap(ls.Name)
 	}
-	// Only wipe data if the pod is truly gone (not just moved here-and-back).
-	if _, ok, _ := m.pods.Get(ls.Name); !ok {
+	// Wipe data when the pod is gone or now lives on another node (restored there).
+	if p, ok, _ := m.pods.Get(ls.Name); !ok || p.Node != m.c.NodeID {
 		_ = os.RemoveAll(filepath.Join(m.podDir, ls.Name))
 	}
 	_ = m.ipam.Delete(ls.Name)

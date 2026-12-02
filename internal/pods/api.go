@@ -1,6 +1,7 @@
 package pods
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -360,3 +361,28 @@ func (m *Module) SetDesired(name, desired string) error {
 
 // ViewOf returns the API view of a pod (node name, online state).
 func (m *Module) ViewOf(p Pod) View { return m.view(p) }
+
+// WaitStopped waits until a local pod's runtime is no longer running.
+func (m *Module) WaitStopped(ctx context.Context, name string, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		p, ok := m.Get(name)
+		if !ok || p.Status.Phase == PhaseStopped || p.Status.Phase == PhaseExited || p.Status.Phase == PhaseFailed {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// Restore writes a full pod document (snapshot restore / move).
+func (m *Module) Restore(p Pod) error {
+	if err := m.pods.Put(p.Name, p); err != nil {
+		return err
+	}
+	m.Kick()
+	return nil
+}

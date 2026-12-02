@@ -142,6 +142,11 @@ func (m *Module) peerHandler() http.Handler {
 		r.Get("/peer/sync", m.handleSync)
 		r.Post("/peer/dial", m.handleDial)
 		// Forwarded API/console requests run through the normal stack.
+		for _, mod := range m.c.Modules() {
+			if pr, ok := mod.(PeerRouteProvider); ok {
+				pr.PeerRoutes(r)
+			}
+		}
 		r.Handle("/*", m.c.Handler())
 	})
 	return r
