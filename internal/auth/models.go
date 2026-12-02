@@ -46,19 +46,20 @@ func (u *User) TOTPEnabled() bool { return u.TOTPSealed != "" }
 
 // UserView is the public representation of a user.
 type UserView struct {
-	ID          string        `json:"id"`
-	Username    string        `json:"username"`
-	DisplayName string        `json:"displayName,omitempty"`
-	Owner       bool          `json:"owner"`
-	Disabled    bool          `json:"disabled"`
-	Require2FA  bool          `json:"require2fa"`
-	TOTP        bool          `json:"totp"`
-	Passkeys    int           `json:"passkeys"`
-	Roles       []string      `json:"roles"`
-	Grants      []authz.Grant `json:"grants"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	LastLoginAt *time.Time    `json:"lastLoginAt,omitempty"`
-	RenamedFrom string        `json:"renamedFrom,omitempty"`
+	ID             string        `json:"id"`
+	Username       string        `json:"username"`
+	DisplayName    string        `json:"displayName,omitempty"`
+	Owner          bool          `json:"owner"`
+	Disabled       bool          `json:"disabled"`
+	Require2FA     bool          `json:"require2fa"`     // effective (owner, per-user or global)
+	Require2FASelf bool          `json:"require2faSelf"` // stored per-user setting
+	TOTP           bool          `json:"totp"`
+	Passkeys       int           `json:"passkeys"`
+	Roles          []string      `json:"roles"`
+	Grants         []authz.Grant `json:"grants"`
+	CreatedAt      time.Time     `json:"createdAt"`
+	LastLoginAt    *time.Time    `json:"lastLoginAt,omitempty"`
+	RenamedFrom    string        `json:"renamedFrom,omitempty"`
 }
 
 // Role is a named set of grants.

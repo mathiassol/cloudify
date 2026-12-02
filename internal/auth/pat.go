@@ -226,6 +226,9 @@ func (m *Module) handleDeviceApprove(w http.ResponseWriter, r *http.Request) err
 }
 
 func (m *Module) handleDeviceDeny(w http.ResponseWriter, r *http.Request) error {
+	if authz.From(r.Context()).TokenID != "" {
+		return api.E(http.StatusForbidden, "forbidden", "deny logins from the console")
+	}
 	d, err := m.deviceByUserCode(chi.URLParam(r, "code"))
 	if err != nil {
 		return err

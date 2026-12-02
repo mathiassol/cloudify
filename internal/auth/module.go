@@ -127,6 +127,7 @@ func (m *Module) Routes(r chi.Router) {
 			r.Use(authz.Authenticated)
 			r.Post("/logout", api.Handler(m.handleLogout))
 			r.Get("/me", api.Handler(m.handleMe))
+			r.Patch("/me", api.Handler(m.handleMePatch))
 			r.Post("/password", api.Handler(m.handleChangePassword))
 			r.Post("/totp/setup", api.Handler(m.handleTOTPSetup))
 			r.Post("/totp/confirm", api.Handler(m.handleTOTPConfirm))

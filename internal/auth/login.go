@@ -188,7 +188,7 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) view(u *User) UserView {
 	pk, _ := m.passkeys.FindBy("userId", u.ID)
 	v := UserView{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Owner: u.Owner, Disabled: u.Disabled,
-		Require2FA: m.needs2FA(u), TOTP: u.TOTPEnabled(), Passkeys: len(pk), Roles: u.Roles, Grants: u.Grants,
+		Require2FA: m.needs2FA(u), Require2FASelf: u.Require2FA, TOTP: u.TOTPEnabled(), Passkeys: len(pk), Roles: u.Roles, Grants: u.Grants,
 		CreatedAt: u.CreatedAt, RenamedFrom: u.RenamedFrom}
 	if v.Roles == nil {
 		v.Roles = []string{}
@@ -485,5 +485,30 @@ func (m *Module) handleSettingsPatch(w http.ResponseWriter, r *http.Request) err
 	}
 	m.Audit(r, "settings.auth_changed", "auth", map[string]any{"fields": fields})
 	api.OK(w, m.settings())
+	return nil
+}
+
+func (m *Module) handleMePatch(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		DisplayName *string `json:"displayName"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return err
+	}
+	u, err := m.currentUser(r)
+	if err != nil {
+		return err
+	}
+	if in.DisplayName != nil {
+		name := strings.TrimSpace(*in.DisplayName)
+		if len(name) > 64 {
+			return api.BadRequest("display name must be at most 64 characters")
+		}
+		if err := m.users.Patch(u.ID, map[string]any{"displayName": name}); err != nil {
+			return err
+		}
+	}
+	nu, _ := m.users.MustGet(u.ID)
+	api.OK(w, map[string]any{"user": m.view(&nu)})
 	return nil
 }

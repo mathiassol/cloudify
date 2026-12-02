@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -366,6 +367,9 @@ func (m *Module) handleRolePatch(w http.ResponseWriter, r *http.Request) error {
 	}
 	if in.Name != nil {
 		role.Name = strings.TrimSpace(*in.Name)
+		if role.Name == "" || len(role.Name) > 48 {
+			return api.BadRequest("role name must be 1-48 characters")
+		}
 	}
 	if in.Description != nil {
 		role.Description = *in.Description
@@ -521,19 +525,45 @@ func (m *Module) handleInviteAccept(w http.ResponseWriter, r *http.Request) erro
 	if err := api.Decode(r, &in); err != nil {
 		return err
 	}
+	// Serialise accepts on this node and claim the invite before creating the
+	// account so concurrent accepts of the same link cannot both succeed here.
+	inviteMu.Lock()
 	inv, err := m.validInvite(chi.URLParam(r, "token"))
 	if err != nil {
+		inviteMu.Unlock()
 		return err
 	}
-	u, err := m.CreateUser(CreateUserInput{Username: in.Username, Password: in.Password, DisplayName: in.DisplayName,
-		Require2FA: inv.Require2FA, Roles: inv.Roles, Grants: inv.Grants, CreatedBy: inv.CreatedBy})
-	if err != nil {
+	if err := ValidatePassword(in.Password); err != nil {
+		inviteMu.Unlock()
 		return err
 	}
 	now := m.now().UTC()
-	if err := m.invites.Patch(inv.ID, map[string]any{"usedAt": now, "usedBy": u.ID}); err != nil {
+	if err := m.invites.Patch(inv.ID, map[string]any{"usedAt": now}); err != nil {
+		inviteMu.Unlock()
 		return err
 	}
+	inviteMu.Unlock()
+	u, err := m.CreateUser(CreateUserInput{Username: in.Username, Password: in.Password, DisplayName: in.DisplayName,
+		Require2FA: inv.Require2FA, Roles: inv.Roles, Grants: inv.Grants, CreatedBy: inv.CreatedBy})
+	if err != nil {
+		_ = m.invites.Patch(inv.ID, map[string]any{"usedAt": nil}) // release the claim
+		return err
+	}
+	_ = m.invites.Patch(inv.ID, map[string]any{"usedBy": u.ID})
 	m.Audit(r, "invites.accepted", u.Username, nil)
 	return m.completeLogin(w, r, u, "invite")
 }
+
+// Owner returns the owner account.
+func (m *Module) Owner() (*User, error) {
+	l, err := m.users.FindBy("owner", true)
+	if err != nil {
+		return nil, err
+	}
+	if len(l) == 0 {
+		return nil, api.ErrNotFound
+	}
+	return &l[0], nil
+}
+
+var inviteMu sync.Mutex

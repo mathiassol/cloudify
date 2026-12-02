@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	runtimeoptions "github.com/containerd/containerd/api/types/runtimeoptions/v1"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -47,11 +48,12 @@ type Runtime struct {
 	mu     sync.Mutex
 	client *containerd.Client
 	pulls  map[string]*sync.Mutex
+	logs   map[string]*os.File
 }
 
 // New returns a runtime. isolation selects runc or runsc.
 func New(isolation, socket, stateDir string) *Runtime {
-	r := &Runtime{isolation: isolation, socket: socket, stateDir: stateDir, pulls: map[string]*sync.Mutex{}}
+	r := &Runtime{isolation: isolation, socket: socket, stateDir: stateDir, pulls: map[string]*sync.Mutex{}, logs: map[string]*os.File{}}
 	if isolation == rt.IsolationSandbox {
 		r.runtime = "io.containerd.runsc.v1"
 	} else {
@@ -179,6 +181,9 @@ func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
 		}
 		switch st.Status {
 		case containerd.Running:
+			if r.isolation == rt.IsolationSandbox {
+				r.reattach(ctx, cont, name)
+			}
 			return nil
 		case containerd.Paused, containerd.Pausing:
 			return task.Resume(ctx)
@@ -186,21 +191,99 @@ func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
 			if _, err := task.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
 				return err
 			}
+			if r.isolation == rt.IsolationSandbox {
+				// gVisor leaves filestore markers in the rootfs; restart on a fresh container.
+				if err := r.Remove(ctx, name); err != nil {
+					return err
+				}
+				if cont, err = r.create(ctx, c, in); err != nil {
+					return err
+				}
+			}
 		}
 	} else if !errdefs.IsNotFound(err) {
 		return err
 	}
-	logPath := r.LogPath(name)
-	rotateLog(logPath)
-	task, err = cont.NewTask(ctx, cio.LogFile(logPath))
+	creator, err := r.newIO(name)
 	if err != nil {
+		return err
+	}
+	task, err = cont.NewTask(ctx, creator)
+	if err != nil {
+		r.closeLog(name)
+		if r.isolation == rt.IsolationSandbox {
+			_ = r.Remove(ctx, name)
+		}
 		return fmt.Errorf("create task: %w", err)
 	}
 	if err := task.Start(ctx); err != nil {
 		_, _ = task.Delete(ctx, containerd.WithProcessKill)
+		r.closeLog(name)
+		if r.isolation == rt.IsolationSandbox {
+			_ = r.Remove(ctx, name)
+		}
 		return fmt.Errorf("start task: %w", err)
 	}
 	return nil
+}
+
+// newIO returns the stdio creator. runc's shim writes the log file itself
+// (survives daemon restarts); gVisor's shim only supports FIFOs, so the
+// daemon pumps output into the log file.
+func (r *Runtime) newIO(name string) (cio.Creator, error) {
+	logPath := r.LogPath(name)
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return nil, err
+	}
+	rotateLog(logPath)
+	if r.isolation != rt.IsolationSandbox {
+		return cio.LogFile(logPath), nil
+	}
+	f, err := r.openLog(name)
+	if err != nil {
+		return nil, err
+	}
+	return cio.NewCreator(cio.WithStreams(nil, f, f)), nil
+}
+
+func (r *Runtime) openLog(name string) (*os.File, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.logs[name]; ok {
+		return f, nil
+	}
+	f, err := os.OpenFile(r.LogPath(name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	r.logs[name] = f
+	return f, nil
+}
+
+func (r *Runtime) closeLog(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f, ok := r.logs[name]; ok {
+		f.Close()
+		delete(r.logs, name)
+	}
+}
+
+// reattach reconnects log pumping for a running sandbox after a daemon restart.
+func (r *Runtime) reattach(ctx context.Context, cont containerd.Container, name string) {
+	r.mu.Lock()
+	_, ok := r.logs[name]
+	r.mu.Unlock()
+	if ok {
+		return
+	}
+	f, err := r.openLog(name)
+	if err != nil {
+		return
+	}
+	if _, err := cont.Task(ctx, cio.NewAttach(cio.WithStreams(nil, f, f))); err != nil {
+		r.closeLog(name)
+	}
 }
 
 func rotateLog(path string) {
@@ -274,7 +357,7 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	return c.NewContainer(ctx, s.Name,
 		containerd.WithImage(img),
 		containerd.WithNewSnapshot(snap, img),
-		containerd.WithRuntime(r.runtime, nil),
+		containerd.WithRuntime(r.runtime, r.runtimeOptions()),
 		containerd.WithContainerLabels(map[string]string{labelGen: strconv.FormatInt(in.Generation, 10), labelPod: s.Name}),
 		containerd.WithNewSpec(opts...),
 	)
@@ -331,6 +414,7 @@ func (r *Runtime) Stop(ctx context.Context, name string, timeout time.Duration) 
 		}
 	}
 	_, err = task.Delete(ctx, containerd.WithProcessKill)
+	r.closeLog(name)
 	if err != nil && !errdefs.IsNotFound(err) {
 		return err
 	}
@@ -525,4 +609,17 @@ func (r *Runtime) RootFS(ctx context.Context, name string) (string, error) {
 		return "", errors.Join(rt.ErrNotRunning, err)
 	}
 	return p, nil
+}
+
+// RunscConfig is an optional gVisor config file passed to the shim.
+var RunscConfig = "/etc/cloudify/runsc.toml"
+
+func (r *Runtime) runtimeOptions() any {
+	if r.isolation != rt.IsolationSandbox {
+		return nil
+	}
+	if _, err := os.Stat(RunscConfig); err != nil {
+		return nil
+	}
+	return &runtimeoptions.Options{ConfigPath: RunscConfig}
 }

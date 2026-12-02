@@ -172,7 +172,15 @@ func (m *Module) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	m.Audit(r, "auth.passkey_added", u.Username, map[string]any{"name": pk.Name})
-	api.OK(w, passkeyView(pk))
+	resp := map[string]any{"passkey": passkeyView(pk), "id": pk.ID, "name": pk.Name, "createdAt": pk.CreatedAt}
+	// First second factor enrolled via passkey: issue recovery codes too.
+	if len(u.Recovery) == 0 && !u.TOTPEnabled() {
+		codes, hashes := newRecoveryCodes()
+		if err := m.users.Patch(u.ID, map[string]any{"recovery": hashes}); err == nil {
+			resp["recoveryCodes"] = codes
+		}
+	}
+	api.OK(w, resp)
 	return nil
 }
 

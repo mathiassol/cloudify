@@ -21,7 +21,7 @@ import (
 )
 
 func runCmd() *cobra.Command {
-	var cfgPath, dataDir, listen, seedOwner string
+	var cfgPath, dataDir, listen, seedOwner, tokenFile string
 	var dev bool
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -59,6 +59,11 @@ func runCmd() *cobra.Command {
 				}
 				log.Info("seeded owner account", "username", user)
 			}
+			if tokenFile != "" && dev {
+				if err := writeDevToken(n, tokenFile); err != nil {
+					return err
+				}
+			}
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if err := n.Core.Start(ctx); err != nil {
@@ -77,7 +82,21 @@ func runCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dataDir, "data", "./devdata", "data dir (dev mode)")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:7080", "listen address (dev mode)")
 	cmd.Flags().StringVar(&seedOwner, "seed-owner", "", "create owner user:password if no users exist")
+	cmd.Flags().StringVar(&tokenFile, "dev-token-file", "", "dev mode: write an owner access token to this file")
 	return cmd
+}
+
+// writeDevToken mints an owner PAT for local testing.
+func writeDevToken(n *daemon.Node, path string) error {
+	owner, err := n.Auth.Owner()
+	if err != nil {
+		return err
+	}
+	_, tok, err := n.Auth.CreatePAT(owner.ID, "dev token", 24*time.Hour, nil)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(tok), 0o600)
 }
 
 // devConfig loads or creates a config inside the dev data dir.
