@@ -144,7 +144,7 @@ func cpCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return output(map[string]int{"files": n}, func() { fmt.Printf("Copied %d file(s)\n", n) })
+			return outputCustom(map[string]int{"files": n}, func() { fmt.Printf("Copied %d file(s)\n", n) })
 		},
 	}
 }
@@ -166,7 +166,7 @@ func filesCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return output(map[string]any{"path": p, "entries": entries, "volumesOnly": volOnly}, func() {
+			return outputCustom(map[string]any{"path": p, "entries": entries, "volumesOnly": volOnly}, func() {
 				if volOnly {
 					fmt.Fprintln(os.Stderr, "(pod not running: showing persistent volumes only)")
 				}

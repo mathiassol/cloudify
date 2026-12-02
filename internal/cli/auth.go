@@ -119,7 +119,7 @@ func loginCmd() *cobra.Command {
 			if err := cfg.Save(); err != nil {
 				return err
 			}
-			return output(map[string]string{"server": name, "url": base, "user": me.User.Username}, func() {
+			return outputCustom(map[string]string{"server": name, "url": base, "user": me.User.Username}, func() {
 				fmt.Printf("Signed in to %s as %s.\n", base, me.User.Username)
 			})
 		},

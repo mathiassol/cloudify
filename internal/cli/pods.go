@@ -347,7 +347,7 @@ func podsRm() *cobra.Command {
 			if err := c.Do(cmd.Context(), "DELETE", "/pods/"+args[0], nil, nil); err != nil {
 				return err
 			}
-			return output(map[string]any{"deleted": args[0]}, func() { fmt.Printf("Deleted %s\n", args[0]) })
+			return outputCustom(map[string]any{"deleted": args[0]}, func() { fmt.Printf("Deleted %s\n", args[0]) })
 		},
 	}
 }
@@ -382,7 +382,7 @@ func podsStats() *cobra.Command {
 			}
 			cpu := (b.Stats.CPUSeconds - a.Stats.CPUSeconds) / b.Stats.Time.Sub(a.Stats.Time).Seconds() * 100
 			out := map[string]any{"cpuPercent": cpu, "memoryBytes": b.Stats.MemoryBytes, "memoryLimit": b.Stats.MemoryLimit, "pids": b.Stats.Pids}
-			return output(out, func() {
+			return outputCustom(out, func() {
 				fmt.Printf("CPU %.1f%%  memory %s", cpu, humanBytes(b.Stats.MemoryBytes))
 				if b.Stats.MemoryLimit > 0 && b.Stats.MemoryLimit < 1<<60 {
 					fmt.Printf(" / %s", humanBytes(b.Stats.MemoryLimit))

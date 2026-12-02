@@ -111,7 +111,7 @@ func scheduleCmd() *cobra.Command {
 			if err := c.Do(cmd.Context(), "PATCH", "/pods/"+args[0], spec, nil); err != nil {
 				return err
 			}
-			return output(spec["snapshots"], func() {
+			return outputCustom(spec["snapshots"], func() {
 				if off {
 					fmt.Println("Automatic snapshots disabled.")
 				} else {

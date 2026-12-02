@@ -17,7 +17,7 @@ log "host prep"
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 [ -e /dev/kvm ] || fail "/dev/kvm missing"
-command -v qemu-system-x86_64 genisoimage python3 jq ssh >/dev/null || apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage python3 jq openssh-client >/dev/null
+for b in qemu-system-x86_64 genisoimage python3 jq ssh; do command -v $b >/dev/null || NEED=1; done; [ -z "${NEED:-}" ] || apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage python3 jq openssh-client >/dev/null
 ip link show bre2e >/dev/null 2>&1 || ip link add bre2e type bridge
 ip addr show bre2e | grep -q "$NET.1/24" || ip addr add "$NET.1/24" dev bre2e
 ip link set bre2e up
@@ -95,12 +95,13 @@ $CLI pods wait web --timeout 5m
 echo '<h1>hello from cloudify</h1>' | $CLI files write web:/usr/share/nginx/html/index.html
 $CLI exec web -- wget -qO- http://127.0.0.1/ | grep -q "hello from cloudify" || fail "web content"
 $CLI pods create sb --isolation sandbox --image nginx:alpine -p 80
-if $CLI pods wait sb --timeout 3m; then
-  $CLI exec sb -- sh -c 'dmesg 2>/dev/null | head -1; uname -a' || true
-  echo "gVisor sandbox: OK"
-else
-  $CLI pods get sb | tail -20; echo "gVisor sandbox: FAILED (continuing)"
-fi
+$CLI pods wait sb --timeout 3m || fail "sandbox pod did not start"
+sleep 3
+KERNEL=$($CLI exec sb -- sh -c 'dmesg 2>/dev/null | head -1') || fail "exec in gVisor sandbox"
+echo "$KERNEL" | grep -qi gvisor || fail "sandbox is not running under gVisor: $KERNEL"
+$CLI exec sb -- wget -qO- http://127.0.0.1/ | grep -qi nginx || fail "nginx in sandbox"
+$CLI logs sb -n 20 | grep -qi "start worker" || fail "sandbox logs not captured"
+echo "gVisor sandbox: OK ($KERNEL)"
 $CLI snapshots schedule web --every 1 --keep 3 --copies 1 >/dev/null
 
 log "server 2: join with the generated one-liner"

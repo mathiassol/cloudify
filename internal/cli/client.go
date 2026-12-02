@@ -149,11 +149,15 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	defer resp.Body.Close()
-	if out == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	lastRaw = raw
+	if out == nil || len(raw) == 0 {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.Unmarshal(raw, out)
 }
 
 // Raw performs a request with a raw body and returns the response.
@@ -193,3 +197,7 @@ func (c *Client) WS(ctx context.Context, path string) (*websocket.Conn, error) {
 	conn.SetReadLimit(16 << 20)
 	return conn, nil
 }
+
+// lastRaw holds the most recent JSON response body so --json can print the
+// server's full response rather than the CLI's partial view of it.
+var lastRaw []byte

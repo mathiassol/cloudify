@@ -1,0 +1,105 @@
+# Cloudify
+
+A self-hosted deployment platform for your own servers. One command installs it on a
+fresh Linux box; a short wizard connects your Cloudflare account; a minute later your
+console is live at `https://console.yourdomain.dev`. Add more servers with one line —
+they become **equal peers**: unplug any server and the rest keep running.
+
+- **Pods** with the isolation you choose: containers (runc), sandboxes (gVisor) or full
+  KVM virtual machines — each with a terminal, file manager, logs, SSH and SFTP.
+- **Public endpoints** on any of your Cloudflare domains: HTTPS through Cloudflare Tunnel
+  (no port forwarding), raw TCP/UDP for game servers via DNS + UPnP, dynamic DNS for
+  home IPs.
+- **App catalog**: Minecraft Java (Vanilla/Paper/Fabric/Forge/NeoForge/Quilt/Purpur with
+  Modrinth mods), static sites, Node.js and Python apps from git, PostgreSQL, Redis,
+  Ubuntu dev boxes and VMs — or any image.
+- **Strong accounts**: no signup — the owner creates users or one-time invite links;
+  TOTP and passkeys; permissions are grants (`pods.files.write` on `pod:mc`) given
+  directly or through roles.
+- **Masterless cluster**: every node holds the full state in a CRDT-replicated store;
+  secrets are encrypted with a cluster key; global secrets sync everywhere.
+- **Snapshots** of pod data, copied to other servers, restorable onto any survivor.
+- **CLI built for humans and AI agents** (`--json` everywhere, `cloudify agent-guide`).
+
+## Install
+
+On a fresh Ubuntu 22.04+/Debian 12+ server (amd64 or arm64):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mathiassol/cloudify/main/scripts/install.sh | sudo sh
+```
+
+The wizard asks for a **Cloudflare API token** with these permissions
+(dash.cloudflare.com → My Profile → API Tokens → Create Custom Token):
+
+| Scope   | Permission              | Access |
+|---------|-------------------------|--------|
+| Zone    | Zone                    | Read (all zones) |
+| Zone    | DNS                     | Edit (all zones) |
+| Account | Cloudflare Tunnel       | Edit   |
+| Account | Account Settings        | Read   |
+
+Then it lets you pick the management domain and subdomain, and create the owner account.
+Open the console, sign in, and set up two-factor authentication (required for the owner).
+
+Unattended / LAN-only install:
+
+```sh
+curl -fsSL …/install.sh | sudo CLOUDIFY_NO_SETUP=1 sh
+sudo cloudifyd setup --owner admin:'a long password' --cf-token "$TOKEN" --domain example.dev --subdomain console
+# or without Cloudflare, reachable on the LAN:
+sudo cloudifyd setup --owner admin:'a long password' --listen 0.0.0.0:7080
+```
+
+### Add a server
+
+Console → **Nodes → Add server**, or `cloudify nodes add`, gives a single-use command:
+
+```sh
+curl -fsSL https://console.example.dev/join/cfy_join_… | sudo bash
+```
+
+The new server receives the cluster keys end-to-end encrypted (pinned to the cluster CA)
+and starts replicating immediately.
+
+## CLI
+
+Download the CLI for your OS from `https://console.example.dev/dl/cloudify-<os>-<arch>`
+(`linux|darwin|windows`, `amd64|arm64`), then:
+
+```sh
+cloudify login https://console.example.dev          # approve in the browser
+cloudify deploy minecraft-java --name mc \
+  --set type=NEOFORGE --set version=1.21.1 --set memory=6G \
+  --set modrinth=create,jei,sodium \
+  --endpoint mc.example.dev:tcp:25565 --wait
+cloudify exec mc -- rcon-cli list
+cloudify cp ./mods/extra.jar mc:/data/mods/
+cloudify ssh mc
+cloudify invites create --note "Alex" --grant 'pods.*@pod:mc'   # one-time link for a friend
+```
+
+Everything the console can do, the CLI can do. `cloudify agent-guide` prints a compact
+operating guide for AI agents (Claude Code, etc.).
+
+## Architecture
+
+- `cloudifyd` — the node daemon: API, embedded console, ingress proxy, SSH gateway,
+  peer links (mTLS on :7443), pod orchestration on containerd / gVisor / QEMU-KVM.
+- `cloudify` — the CLI.
+- State: SQLite per node; every top-level field is a last-writer-wins register ordered
+  by hybrid logical clocks, replicated peer-to-peer with version-vector deltas.
+- Public HTTP: one Cloudflare Tunnel per cluster, every node runs a connector (HA).
+
+See `docs/superpowers/specs/2026-12-02-cloudify-design.md` for the full design.
+
+## Development
+
+```sh
+cd web && npm ci && npm run build && cd ..   # console → internal/console/dist
+go test ./...
+go run ./cmd/cloudifyd run --dev --data ./devdata --seed-owner admin:supersecret123 --dev-token-file ./devdata/token
+```
+
+Pods need Linux (containerd, runc, gVisor, QEMU); `test/smoke` and `test/e2e/vm-e2e.sh`
+exercise real pods and a two-server cluster built from fresh Ubuntu VMs.

@@ -105,9 +105,16 @@ func printJSON(v any) error {
 	return enc.Encode(v)
 }
 
-// output prints JSON when --json, otherwise calls human.
+// output prints the last API response when --json (the full server JSON),
+// otherwise calls human.
 func output(v any, human func()) error {
 	if flagJSON {
+		if len(lastRaw) > 0 {
+			var tree any
+			if json.Unmarshal(lastRaw, &tree) == nil {
+				return printJSON(tree)
+			}
+		}
 		return printJSON(v)
 	}
 	human()
@@ -170,4 +177,13 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// outputCustom prints v itself for --json (for CLI-computed results).
+func outputCustom(v any, human func()) error {
+	if flagJSON {
+		return printJSON(v)
+	}
+	human()
+	return nil
 }
