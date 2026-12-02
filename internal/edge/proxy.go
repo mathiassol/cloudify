@@ -125,7 +125,7 @@ func (m *Module) watch(ctx context.Context) {
 			case c.Col == "endpoints":
 				m.refresh()
 			case c.Col == "settings" && c.ID == "cluster" && (c.Field == "tunnelToken" || c.Field == "tunnelId"):
-				m.ensureTunnel(ctx)
+				go m.ensureTunnel(ctx)
 			}
 		case <-t.C:
 			m.refresh()

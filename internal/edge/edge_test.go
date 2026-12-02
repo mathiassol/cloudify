@@ -49,6 +49,7 @@ func newEnv(t *testing.T) *env {
 	fake := cloudflare.NewFake("cf-token", "example.dev", "other.net")
 	t.Cleanup(fake.Close)
 	em.CFBase = fake.URL()
+	em.NoTunnel = true
 	if err := c.Init(); err != nil {
 		// Init re-runs module Init; harmless for these modules.
 		t.Fatal(err)

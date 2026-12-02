@@ -7,11 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -73,6 +76,10 @@ type Module struct {
 	byHost    map[string]Endpoint
 	listeners map[string]io2Closer // key proto:port
 	tunnel    *supervisor
+	tunnelMu  sync.Mutex
+	statusMu  sync.Mutex
+	tunnelErr string
+	runCtx    context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	upnp      *upnpClient
@@ -109,11 +116,12 @@ func (m *Module) Grants() []authz.Def {
 
 func (m *Module) Start(ctx context.Context) error {
 	ctx, m.cancel = context.WithCancel(ctx)
+	m.runCtx = ctx
 	m.refresh()
 	m.wg.Add(2)
 	go m.watch(ctx)
 	go m.dynDNSLoop(ctx)
-	m.ensureTunnel(ctx)
+	go m.ensureTunnel(ctx)
 	return nil
 }
 
@@ -243,41 +251,120 @@ func (m *Module) Configure(ctx context.Context, consoleHost string) error {
 	}); err != nil {
 		return err
 	}
-	m.ensureTunnel(ctx)
+	// Start the connector in the background (may download cloudflared).
+	go m.ensureTunnel(m.backgroundCtx())
 	return nil
 }
 
 // ensureTunnel starts cloudflared if configured and not running.
 func (m *Module) ensureTunnel(ctx context.Context) {
 	s := m.Settings()
-	if m.NoTunnel || s.TunnelToken == "" || m.c.Cfg.Dev && os.Getenv("CLOUDIFY_DEV_TUNNEL") == "" {
+	if m.NoTunnel || s.TunnelToken == "" {
 		return
 	}
 	tok, err := m.c.Keys.Open(s.TunnelToken, []byte("tunnel-token"))
 	if err != nil {
+		m.setTunnelErr("tunnel token unreadable: " + err.Error())
 		m.log.Error("tunnel token unreadable", "err", err)
 		return
 	}
+	m.tunnelMu.Lock()
+	defer m.tunnelMu.Unlock()
 	if m.tunnel != nil && m.tunnel.token == string(tok) {
 		return
 	}
 	if m.tunnel != nil {
 		m.tunnel.stop()
+		m.tunnel = nil
 	}
-	if _, err := exec.LookPath(m.Cloudflared); err != nil {
-		m.log.Error("cloudflared not installed; public access unavailable", "err", err)
+	bin, err := m.cloudflaredPath(ctx)
+	if err != nil {
+		m.setTunnelErr(err.Error())
+		m.log.Error("cloudflared unavailable; public access unavailable", "err", err)
+		// Retry later (e.g. network was down during download).
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Minute):
+				m.ensureTunnel(ctx)
+			}
+		}()
 		return
 	}
-	m.tunnel = newSupervisor(m.log, m.Cloudflared, string(tok))
+	m.setTunnelErr("")
+	m.tunnel = newSupervisor(m.log, bin, string(tok))
 	m.tunnel.start(ctx)
+	m.log.Info("cloudflare tunnel connector started", "tunnel", s.TunnelID)
+}
+
+func (m *Module) setTunnelErr(s string) {
+	m.statusMu.Lock()
+	m.tunnelErr = s
+	m.statusMu.Unlock()
+}
+
+// cloudflaredPath finds cloudflared, downloading the official release into
+// the data dir when it is not installed.
+func (m *Module) cloudflaredPath(ctx context.Context) (string, error) {
+	if p, err := exec.LookPath(m.Cloudflared); err == nil {
+		return p, nil
+	}
+	local := m.c.Cfg.DataPath("bin", "cloudflared")
+	if st, err := os.Stat(local); err == nil && st.Size() > 0 {
+		return local, nil
+	}
+	m.setTunnelErr("downloading cloudflared…")
+	url := "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-" + runtime.GOARCH
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(dctx, http.MethodGet, url, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("cloudflared is not installed and could not be downloaded: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("cloudflared is not installed and the download failed (HTTP %d)", resp.StatusCode)
+	}
+	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(local+".part", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		f.Close()
+		os.Remove(local + ".part")
+		return "", fmt.Errorf("download cloudflared: %w", err)
+	}
+	f.Close()
+	if err := os.Rename(local+".part", local); err != nil {
+		return "", err
+	}
+	m.log.Info("downloaded cloudflared", "path", local)
+	return local, nil
 }
 
 // TunnelStatus reports the local connector state.
 func (m *Module) TunnelStatus() map[string]any {
-	if m.tunnel == nil {
-		return map[string]any{"running": false}
+	m.statusMu.Lock()
+	errMsg := m.tunnelErr
+	m.statusMu.Unlock()
+	m.tunnelMu.Lock()
+	t := m.tunnel
+	m.tunnelMu.Unlock()
+	if t == nil {
+		if errMsg == "" && m.Settings().TunnelToken != "" {
+			errMsg = "connector not started"
+		}
+		return map[string]any{"running": false, "lastError": errMsg}
 	}
-	return m.tunnel.status()
+	st := t.status()
+	if errMsg != "" {
+		st["lastError"] = errMsg
+	}
+	return st
 }
 
 // ---- cloudflared supervisor ----
@@ -462,4 +549,12 @@ func (m *Module) HandleCluster(w http.ResponseWriter, r *http.Request) error {
 // HandleSetCloudflare serves PUT /cluster/cloudflare (mounted by the cluster module).
 func (m *Module) HandleSetCloudflare(w http.ResponseWriter, r *http.Request) error {
 	return m.handleSetCloudflare(w, r)
+}
+
+// backgroundCtx is the module's lifetime context (request contexts end too early).
+func (m *Module) backgroundCtx() context.Context {
+	if m.runCtx != nil {
+		return m.runCtx
+	}
+	return context.Background()
 }
