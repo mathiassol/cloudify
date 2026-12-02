@@ -1,0 +1,8 @@
+/dist/
+/devdata/
+/web/node_modules/
+/web/dist/
+/internal/console/dist/*
+!/internal/console/dist/.keep
+*.test
+.env
