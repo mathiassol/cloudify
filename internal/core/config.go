@@ -22,6 +22,8 @@ type Config struct {
 	PeerListen string `json:"peerListen"`
 	// AdvertiseAddrs are addresses peers may dial (host:port), LAN first.
 	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`
+	// SubnetIndex is the node pod subnet (10.89.N.0/24) assigned at join.
+	SubnetIndex int `json:"subnetIndex,omitempty"`
 	// Dev disables Cloudflare and serves the console on Listen for any host.
 	Dev bool `json:"dev,omitempty"`
 	// Path is where this config was loaded from (not serialised).

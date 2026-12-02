@@ -58,8 +58,9 @@ func (n *Node) Subnet() string { return fmt.Sprintf("10.89.%d.0/24", n.SubnetInd
 // View adds derived fields for the API.
 type View struct {
 	Node
-	Online bool `json:"online"`
-	Self   bool `json:"self"`
+	Online bool      `json:"online"`
+	Self   bool      `json:"self"`
+	Peer   *PeerLink `json:"peer,omitempty"`
 }
 
 // Module implements core.Module.
@@ -69,6 +70,9 @@ type Module struct {
 	cancel context.CancelFunc
 	mu     sync.Mutex
 	hw     hardware.Info
+
+	// PeerStatus reports peer link state (set by the cluster module).
+	PeerStatus func(id string) (bool, time.Time)
 }
 
 // New returns the module.
@@ -128,18 +132,21 @@ func (m *Module) register(ctx context.Context) error {
 	n.Addresses = m.c.Cfg.AdvertiseAddrs
 	n.LastSeen = time.Now().UTC()
 	n.Removed = false
+	if m.c.Cfg.SubnetIndex > 0 {
+		n.SubnetIndex = m.c.Cfg.SubnetIndex
+	}
 	if n.SubnetIndex == 0 {
-		n.SubnetIndex = m.freeSubnet()
+		n.SubnetIndex = m.freeSubnet(m.c.NodeID)
 	}
 	return m.col.Put(n.ID, n)
 }
 
 // AssignSubnet reserves a subnet for a joining node (called by the join flow).
-func (m *Module) freeSubnet() int {
+func (m *Module) freeSubnet(exclude string) int {
 	used := map[int]bool{}
 	l, _ := m.col.List()
 	for _, n := range l {
-		if n.ID != m.c.NodeID {
+		if n.ID != exclude {
 			used[n.SubnetIndex] = true
 		}
 	}
@@ -152,7 +159,7 @@ func (m *Module) freeSubnet() int {
 }
 
 // FreeSubnet exposes subnet allocation for the join flow.
-func (m *Module) FreeSubnet() int { return m.freeSubnet() }
+func (m *Module) FreeSubnet() int { return m.freeSubnet("") }
 
 func (m *Module) loop(ctx context.Context) {
 	hb := time.NewTicker(HeartbeatEvery)
@@ -206,7 +213,18 @@ func (m *Module) Routes(r chi.Router) {
 }
 
 func (m *Module) view(n Node) View {
-	return View{Node: n, Online: n.ID == m.c.NodeID || n.Online(time.Now()), Self: n.ID == m.c.NodeID}
+	v := View{Node: n, Online: n.ID == m.c.NodeID || n.Online(time.Now()), Self: n.ID == m.c.NodeID}
+	if !v.Self && m.PeerStatus != nil {
+		c, ls := m.PeerStatus(n.ID)
+		v.Peer = &PeerLink{Connected: c}
+		if !ls.IsZero() {
+			v.Peer.LastSync = &ls
+		}
+		if c {
+			v.Online = true
+		}
+	}
+	return v
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
@@ -256,4 +274,10 @@ func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) error {
 	n, _ = m.Get(n.ID)
 	api.OK(w, map[string]any{"node": m.view(n)})
 	return nil
+}
+
+// PeerLink is the replication link state seen from this node.
+type PeerLink struct {
+	Connected bool       `json:"connected"`
+	LastSync  *time.Time `json:"lastSync,omitempty"`
 }

@@ -4,9 +4,12 @@ package daemon
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"strconv"
 
 	"github.com/mathiassol/cloudify/internal/auth"
+	"github.com/mathiassol/cloudify/internal/cluster"
 	"github.com/mathiassol/cloudify/internal/console"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/edge"
@@ -27,6 +30,9 @@ type Node struct {
 // Build opens state and registers all modules. Callers Init/Start the core.
 func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 	cfg.Defaults()
+	if len(cfg.AdvertiseAddrs) == 0 && cfg.PeerListen != "" {
+		cfg.AdvertiseAddrs = cluster.AdvertiseAddrs(peerPort(cfg.PeerListen))
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -45,6 +51,7 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 	for _, m := range extraModules(c) {
 		c.Register(m)
 	}
+	c.Register(cluster.New())
 	c.Register(console.New()) // last: catch-all route
 	return n, nil
 }
@@ -52,4 +59,16 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 // extraModules is extended as modules are added (pods, network, ...).
 func extraModules(c *core.Core) []core.Module {
 	return []core.Module{nodes.New(), pods.New(), secrets.New(), templates.New(), edge.New()}
+}
+
+func peerPort(listen string) int {
+	_, p, err := net.SplitHostPort(listen)
+	if err != nil {
+		return cluster.DefaultPeerPort
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n == 0 {
+		return cluster.DefaultPeerPort
+	}
+	return n
 }
