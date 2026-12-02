@@ -1,0 +1,31 @@
+// Command cloudifyd is the Cloudify node daemon.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mathiassol/cloudify/internal/version"
+)
+
+func main() {
+	root := &cobra.Command{
+		Use:           "cloudifyd",
+		Short:         "Cloudify node daemon",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.AddCommand(runCmd(), versionCmd())
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func versionCmd() *cobra.Command {
+	return &cobra.Command{Use: "version", Short: "Print version", Run: func(*cobra.Command, []string) {
+		fmt.Println("cloudifyd", version.Version)
+	}}
+}

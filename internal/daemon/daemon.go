@@ -1,0 +1,48 @@
+// Package daemon assembles a cloudifyd node from its modules.
+package daemon
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+
+	"github.com/mathiassol/cloudify/internal/auth"
+	"github.com/mathiassol/cloudify/internal/console"
+	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/keyring"
+	"github.com/mathiassol/cloudify/internal/store"
+)
+
+// Node is an assembled daemon.
+type Node struct {
+	Core *core.Core
+	Auth *auth.Module
+}
+
+// Build opens state and registers all modules. Callers Init/Start the core.
+func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
+	cfg.Defaults()
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	st, err := store.Open(cfg.DataPath("state.db"), cfg.NodeID)
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	keys, err := keyring.LoadOrCreate(cfg.DataPath("keys", "master.key"))
+	if err != nil {
+		return nil, fmt.Errorf("keyring: %w", err)
+	}
+	c := core.New(cfg, st, log)
+	c.Keys = keys
+	n := &Node{Core: c, Auth: auth.New()}
+	c.Register(n.Auth)
+	for _, m := range extraModules(c) {
+		c.Register(m)
+	}
+	c.Register(console.New()) // last: catch-all route
+	return n, nil
+}
+
+// extraModules is extended as modules are added (pods, network, ...).
+func extraModules(c *core.Core) []core.Module { return nil }
