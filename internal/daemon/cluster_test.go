@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -231,4 +232,41 @@ func TestSnapshotRestoreOnPeer(t *testing.T) {
 	if err != nil || string(got) != "precious world" {
 		t.Fatalf("restored data: %q %v", got, err)
 	}
+}
+
+func TestReplicationLatency(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cluster integration test")
+	}
+	a := startNode(t, nodeCfg(t, "lata"))
+	b := joinNode(t, a, "latb")
+	ca := a.n.Core.Module("cluster").(*cluster.Module)
+	waitFor(t, "link", 15*time.Second, func() bool { return ca.Connected("latb") })
+	time.Sleep(time.Second)
+	for i := 0; i < 5; i++ {
+		name := fmt.Sprintf("quick%d", i)
+		start := time.Now()
+		if err := a.n.Core.Store.Put("users", name, map[string]any{"username": name}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "replicate "+name, 3*time.Second, func() bool { return hasUser(b.n, name) })
+		t.Logf("%s replicated in %s", name, time.Since(start))
+	}
+}
+
+func TestReplicationAfterBurst(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cluster integration test")
+	}
+	a := startNode(t, nodeCfg(t, "bura"))
+	b := joinNode(t, a, "burb")
+	ca := a.n.Core.Module("cluster").(*cluster.Module)
+	waitFor(t, "link", 15*time.Second, func() bool { return ca.Connected("burb") })
+	for i := 0; i < 600; i++ { // a burst like pod creation + status churn
+		_ = a.n.Core.Store.Put("burst", fmt.Sprint(i), map[string]any{"v": i})
+	}
+	start := time.Now()
+	_ = a.n.Core.Store.Put("users", "last-write", map[string]any{"username": "last-write"})
+	waitFor(t, "last write after burst", 2*time.Second, func() bool { return hasUser(b.n, "last-write") })
+	t.Logf("last write replicated %s after a 600-write burst", time.Since(start))
 }

@@ -217,15 +217,12 @@ func (m *Module) Routes(r chi.Router) {
 }
 
 func (m *Module) view(n Node) View {
-	v := View{Node: n, Online: n.ID == m.c.NodeID || n.Online(time.Now()), Self: n.ID == m.c.NodeID}
+	v := View{Node: n, Online: m.IsOnline(n.ID), Self: n.ID == m.c.NodeID}
 	if !v.Self && m.PeerStatus != nil {
 		c, ls := m.PeerStatus(n.ID)
 		v.Peer = &PeerLink{Connected: c}
 		if !ls.IsZero() {
 			v.Peer.LastSync = &ls
-		}
-		if c {
-			v.Online = true
 		}
 	}
 	return v
@@ -288,4 +285,24 @@ func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) error {
 type PeerLink struct {
 	Connected bool       `json:"connected"`
 	LastSync  *time.Time `json:"lastSync,omitempty"`
+}
+
+// IsOnline reports liveness as seen from this node: a live peer link means
+// online; without one, only a very fresh heartbeat counts (the link drops
+// within seconds of a server dying, heartbeats arrive every 15s).
+func (m *Module) IsOnline(id string) bool {
+	if id == m.c.NodeID {
+		return true
+	}
+	n, ok := m.Get(id)
+	if !ok || n.Removed {
+		return false
+	}
+	if m.PeerStatus != nil && len(n.Addresses) > 0 {
+		if c, _ := m.PeerStatus(id); c {
+			return true
+		}
+		return time.Since(n.LastSeen) < 20*time.Second
+	}
+	return n.Online(time.Now())
 }

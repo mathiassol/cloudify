@@ -2,6 +2,7 @@ package pods
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -58,7 +59,7 @@ func (m *Module) view(p Pod) View {
 	v := View{Pod: p}
 	if n, ok := m.nodes.Get(p.Node); ok {
 		v.NodeName = n.Name
-		v.NodeOnline = n.ID == m.c.NodeID || n.Online(time.Now())
+		v.NodeOnline = m.nodes.IsOnline(n.ID)
 	}
 	if !v.NodeOnline && v.Status.Phase != PhasePending {
 		v.Status.Phase = PhaseUnknown
@@ -222,7 +223,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 	np := *p
 	spec.apply(&np)
-	np.Generation = int64(m.c.Store.Clock().Now())
+	if runtimeChanged(p, &np) {
+		np.Generation = int64(m.c.Store.Clock().Now())
+	}
 	np.UpdatedAt = time.Now().UTC()
 	if err := m.pods.Put(np.Name, np); err != nil {
 		return err
@@ -385,4 +388,17 @@ func (m *Module) Restore(p Pod) error {
 	}
 	m.Kick()
 	return nil
+}
+
+// runtimeChanged reports whether an update affects the running workload
+// (and therefore needs a restart). Description, labels, snapshot policy and
+// template metadata do not.
+func runtimeChanged(old, new *Pod) bool {
+	type rtView struct {
+		Spec    rt.Spec
+		Secrets []SecretRef
+	}
+	a, _ := json.Marshal(rtView{old.RuntimeSpec(), old.Secrets})
+	b, _ := json.Marshal(rtView{new.RuntimeSpec(), new.Secrets})
+	return string(a) != string(b)
 }

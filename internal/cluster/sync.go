@@ -101,7 +101,7 @@ func (s *session) run(parent context.Context) error {
 	go func() { errc <- s.readLoop(ctx) }()
 	go func() { errc <- s.writeLoop(ctx, changes) }()
 	go func() {
-		t := time.NewTicker(15 * time.Second)
+		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
 		for {
 			select {
@@ -109,7 +109,7 @@ func (s *session) run(parent context.Context) error {
 				errc <- ctx.Err()
 				return
 			case <-t.C:
-				pctx, c := context.WithTimeout(ctx, 10*time.Second)
+				pctx, c := context.WithTimeout(ctx, 6*time.Second)
 				err := s.conn.Ping(pctx)
 				c()
 				if err != nil {
@@ -171,8 +171,20 @@ func (s *session) writeLoop(ctx context.Context, changes <-chan store.Change) er
 			if !ok {
 				return errors.New("store closed")
 			}
-			// Coalesce bursts of writes.
-			time.Sleep(20 * time.Millisecond)
+			// Coalesce: wait briefly, then drain every queued notification so a
+			// burst of writes costs one push instead of one delay per change.
+			time.Sleep(5 * time.Millisecond)
+		drain:
+			for {
+				select {
+				case _, ok := <-changes:
+					if !ok {
+						return errors.New("store closed")
+					}
+				default:
+					break drain
+				}
+			}
 		case <-tick.C:
 		}
 		s.mu.Lock()
