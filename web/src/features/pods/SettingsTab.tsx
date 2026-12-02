@@ -4,16 +4,12 @@ import { Button, Callout, Panel, useToast } from '../../components'
 import { IconInfo, IconSave } from '../../icons'
 import { api } from '../../lib/api'
 import { podPath, podToSpec, useTemplates, wk } from '../../lib/pods'
-import { useAuthz } from '../../lib/session'
 import type { DeployPreview, Pod, PodSpec, Template } from '../../lib/workloads'
 import { cleanParams, draftErrors, draftToSpec, hasErrors, initialParams, paramErrors, ParamsForm, SpecForm, specToDraft, type ParamValues } from './SpecForm'
 
 export function SettingsTab({ pod }: { pod: Pod }) {
-  const authz = useAuthz()
-  // Re-rendering a template goes through /deploy/preview, which needs pods.create.
-  const canRender = authz.can('pods.create')
-  const templates = useTemplates(!!pod.template && canRender)
-  const t = canRender ? templates.data?.find((x) => x.id === pod.template) : undefined
+  const templates = useTemplates(!!pod.template)
+  const t = templates.data?.find((x) => x.id === pod.template)
   return (
     <div className="stack">
       <Callout icon={IconInfo}>Saving changes recreates the pod, so it restarts. Files in volumes are kept.</Callout>
@@ -79,7 +75,7 @@ function TemplateSettings({ pod, template }: { pod: Pod; template: Template }) {
             const { node: _node, start: _start, ...spec } = preview.spec
             void _node
             void _start
-            await save({ ...spec, name: pod.name, isolation: pod.isolation, description: pod.description, labels: pod.labels })
+            await save({ ...spec, name: pod.name, isolation: pod.isolation, description: pod.description, labels: pod.labels, snapshots: pod.snapshots })
           }}
         >
           Save and restart

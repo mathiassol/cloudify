@@ -16,7 +16,7 @@ import {
   useToast,
   type TabItem,
 } from '../components'
-import { IconMore, IconPlay, IconRestart, IconStop, IconTrash, IconWarning } from '../icons'
+import { IconMore, IconPlay, IconRestart, IconStop, IconTrash, IconUserAdd, IconWarning } from '../icons'
 import { api, ApiError, errorMessage } from '../lib/api'
 import { podPath, usePod, usePodAction, wk } from '../lib/pods'
 import { useAuthz } from '../lib/session'
@@ -28,11 +28,13 @@ import { FilesTab } from '../features/pods/FilesTab'
 import { SettingsTab } from '../features/pods/SettingsTab'
 import { EndpointsPanel } from '../features/endpoints/EndpointsPanel'
 import { SecretsPanel } from '../features/secrets/SecretsPanel'
+import { SnapshotsTab } from '../features/pods/SnapshotsTab'
+import { ShareDialog } from '../features/pods/ShareDialog'
 
 const TerminalTab = lazy(() => import('../features/pods/TerminalTab'))
 
-type TabKey = 'overview' | 'terminal' | 'files' | 'logs' | 'endpoints' | 'secrets' | 'settings'
-const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'files', 'logs', 'endpoints', 'secrets', 'settings']
+type TabKey = 'overview' | 'terminal' | 'files' | 'logs' | 'endpoints' | 'secrets' | 'snapshots' | 'settings'
+const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'files', 'logs', 'endpoints', 'secrets', 'snapshots', 'settings']
 
 export interface DeployedState {
   deployed?: boolean
@@ -95,7 +97,9 @@ function PodView({ pod }: { pod: Pod }) {
     logs: authz.can('pods.logs', res),
     endpoints: authz.can('endpoints.view', res),
     secrets: authz.can('secrets.view', res),
+    share: authz.can('invites.manage') || authz.can('users.manage'),
   }
+  const [sharing, setSharing] = useState(false)
 
   const items: TabItem<TabKey>[] = [
     { key: 'overview', label: 'Overview' },
@@ -104,6 +108,7 @@ function PodView({ pod }: { pod: Pod }) {
     { key: 'logs', label: 'Logs', hidden: !can.logs },
     { key: 'endpoints', label: 'Endpoints', hidden: !can.endpoints },
     { key: 'secrets', label: 'Secrets', hidden: !can.secrets },
+    { key: 'snapshots', label: 'Snapshots' },
     { key: 'settings', label: 'Settings', hidden: !can.manage },
   ]
   const raw = params.get('tab') as TabKey | null
@@ -147,8 +152,13 @@ function PodView({ pod }: { pod: Pod }) {
           </span>
         }
         actions={
-          (can.manage || can.del) && (
+          (can.manage || can.del || can.share) && (
             <>
+              {can.share && (
+                <Button icon={IconUserAdd} onClick={() => setSharing(true)}>
+                  Share
+                </Button>
+              )}
               {can.manage &&
                 (stopped ? (
                   <Button variant="primary" icon={IconPlay} loading={busy === 'start'} onClick={() => run('start')}>
@@ -197,9 +207,11 @@ function PodView({ pod }: { pod: Pod }) {
         {tab === 'logs' && <LogsTab pod={pod} />}
         {tab === 'endpoints' && <EndpointsPanel pod={pod} />}
         {tab === 'secrets' && <SecretsPanel pod={pod} />}
+        {tab === 'snapshots' && <SnapshotsTab pod={pod} />}
         {tab === 'settings' && <SettingsTab pod={pod} />}
       </div>
 
+      {sharing && <ShareDialog pod={pod} open onClose={() => setSharing(false)} />}
       <DeletePodDialog
         pod={pod}
         open={deleting}

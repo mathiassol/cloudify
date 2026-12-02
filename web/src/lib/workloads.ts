@@ -22,6 +22,27 @@ export interface SecretRef {
   file?: string
 }
 
+export interface SnapshotPolicy {
+  enabled: boolean
+  intervalHours?: number
+  keep?: number
+  /** Copies kept on other servers. */
+  copies?: number
+}
+
+export interface Snapshot {
+  id: string
+  pod: string
+  node: string
+  createdAt: string
+  size: number
+  sha256: string
+  /** Node ids holding a copy. */
+  locations: string[] | null
+  reason: string
+  isolation?: string
+}
+
 export interface PodStatus {
   phase: Phase
   message?: string
@@ -53,6 +74,7 @@ export interface Pod {
   template?: string
   templateParams?: Record<string, unknown>
   labels?: Record<string, string>
+  snapshots?: SnapshotPolicy
   desired: 'running' | 'stopped'
   generation: number
   status: PodStatus
@@ -84,6 +106,7 @@ export interface PodSpec {
   labels?: Record<string, string>
   template?: string
   templateParams?: Record<string, unknown>
+  snapshots?: SnapshotPolicy
   start?: boolean
 }
 

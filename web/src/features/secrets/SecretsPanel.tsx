@@ -71,7 +71,7 @@ export function SecretsPanel({
       description: 'Pods that use it keep the old value until they restart, then fail to find it.',
       confirmLabel: 'Delete secret',
       onConfirm: async () => {
-        await api(`/secrets/${secretPath(s.id)}`, { method: 'DELETE' })
+        await api(`/secrets/${encodeURIComponent(s.id)}`, { method: 'DELETE' })
         qc.invalidateQueries({ queryKey: ['secrets'] })
         toast.success('Secret deleted', s.name)
       },
@@ -247,7 +247,7 @@ export function RevealValue({ secret }: { secret: SecretView }) {
         onClick={async () => {
           setBusy(true)
           try {
-            const r = await api<{ value: string }>(`/secrets/${secretPath(secret.id)}/reveal`)
+            const r = await api<{ value: string }>(`/secrets/${encodeURIComponent(secret.id)}/reveal`)
             setValue(r.value)
             setLeft(30)
           } catch (e) {
@@ -412,10 +412,3 @@ export function SecretDialog({
   )
 }
 
-/**
- * Secret ids look like "pod:mc:NAME". The API matches the raw path segment
- * without unescaping, so keep ':' literal and escape only what must be.
- */
-function secretPath(id: string): string {
-  return encodeURIComponent(id).replace(/%3A/gi, ':')
-}

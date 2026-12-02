@@ -24,13 +24,6 @@ export function CloudflarePanel() {
       try {
         return await api<ClusterInfo>('/cluster')
       } catch (e) {
-        if (!isMissingRoute(e)) throw e
-      }
-      // GET /cluster can be shadowed by the cluster module's /cluster/* routes;
-      // an empty PUT changes nothing and returns the same document.
-      try {
-        return await api<ClusterInfo>('/cluster/cloudflare', { method: 'PUT', body: {} })
-      } catch (e) {
         if (isMissingRoute(e)) return null
         throw e
       }

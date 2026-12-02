@@ -30,6 +30,7 @@ export const wk = {
   secrets: (scope = '', target = '') => ['secrets', scope, target] as const,
   endpoints: (pod = '') => ['endpoints', pod] as const,
   zones: ['zones'] as const,
+  snapshots: (id: string) => ['pods', id, 'snapshots'] as const,
 }
 
 export const podPath = (id: string) => `/pods/${encodeURIComponent(id)}`
@@ -256,6 +257,7 @@ export function podToSpec(p: Pod): PodSpec {
     labels: p.labels,
     template: p.template,
     templateParams: p.templateParams,
+    snapshots: p.snapshots,
   }
 }
 
