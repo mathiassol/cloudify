@@ -1,0 +1,84 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+)
+
+// DefaultConfigPath is where cloudifyd reads its node-local config.
+const DefaultConfigPath = "/etc/cloudify/cloudifyd.json"
+
+// Config is node-local configuration. Cluster-wide settings live in the
+// replicated store (collection "settings").
+type Config struct {
+	NodeID   string `json:"nodeId"`
+	NodeName string `json:"nodeName"`
+	DataDir  string `json:"dataDir"`
+	// Listen is the ingress HTTP address cloudflared connects to.
+	Listen string `json:"listen"`
+	// PeerListen is the mTLS peer address.
+	PeerListen string `json:"peerListen"`
+	// AdvertiseAddrs are addresses peers may dial (host:port), LAN first.
+	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`
+	// Dev disables Cloudflare and serves the console on Listen for any host.
+	Dev bool `json:"dev,omitempty"`
+	// Path is where this config was loaded from (not serialised).
+	Path string `json:"-"`
+}
+
+// Defaults fills unset fields.
+func (c *Config) Defaults() {
+	if c.DataDir == "" {
+		c.DataDir = "/var/lib/cloudify"
+	}
+	if c.Listen == "" {
+		c.Listen = "127.0.0.1:7080"
+	}
+	if c.PeerListen == "" {
+		c.PeerListen = ":7443"
+	}
+	if c.NodeName == "" {
+		c.NodeName, _ = os.Hostname()
+	}
+}
+
+// LoadConfig reads a config file.
+func LoadConfig(path string) (Config, error) {
+	var c Config
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, err
+	}
+	c.Path = path
+	c.Defaults()
+	if c.NodeID == "" {
+		return c, errors.New("config: nodeId missing")
+	}
+	return c, nil
+}
+
+// Save writes the config atomically with 0600 permissions.
+func (c Config) Save(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Path joins elements under the data directory.
+func (c Config) DataPath(elem ...string) string {
+	return filepath.Join(append([]string{c.DataDir}, elem...)...)
+}

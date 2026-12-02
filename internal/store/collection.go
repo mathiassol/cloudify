@@ -14,7 +14,9 @@ type Collection[T any] struct {
 }
 
 // NewCollection returns a typed collection.
-func NewCollection[T any](s *Store, name string) Collection[T] { return Collection[T]{S: s, Name: name} }
+func NewCollection[T any](s *Store, name string) Collection[T] {
+	return Collection[T]{S: s, Name: name}
+}
 
 // Get returns the document with id.
 func (c Collection[T]) Get(id string) (T, bool, error) {
@@ -107,7 +109,9 @@ func (c Collection[T]) Put(id string, v T) error {
 }
 
 // Patch merges individual fields.
-func (c Collection[T]) Patch(id string, fields map[string]any) error { return c.S.Put(c.Name, id, fields) }
+func (c Collection[T]) Patch(id string, fields map[string]any) error {
+	return c.S.Put(c.Name, id, fields)
+}
 
 // Delete tombstones the document.
 func (c Collection[T]) Delete(id string) error { return c.S.Delete(c.Name, id) }
