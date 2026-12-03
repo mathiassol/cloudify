@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -566,7 +567,7 @@ func (w *wizard) apply() error {
 		if reachable {
 			fmt.Println(okLine(doneText))
 		} else {
-			fmt.Println(warnLine("Not reachable yet. DNS can take a few minutes; Cloudify keeps trying."))
+			fmt.Println(warnLine("Not confirmed from this server yet. Try the address in your browser; new DNS names can take a few minutes."))
 		}
 	}
 	w.done(reachable)
@@ -586,18 +587,38 @@ func (w *wizard) done(reachable bool) {
 	row("Add servers", "Console → Nodes → Add server")
 	row("Logs", "journalctl -u cloudifyd -f")
 	if !reachable {
-		b.WriteString("\n" + sMuted.Render("The address may need a few more minutes before it opens."))
+		b.WriteString("\n" + sMuted.Render("If it does not open yet, give DNS a few minutes. Cloudify keeps the tunnel running."))
 	}
 	fmt.Println()
 	fmt.Println(sBox.Render(strings.TrimRight(b.String(), "\n")))
 	fmt.Println()
 }
 
+// waitHTTP polls url until it answers 200. A brand-new hostname is looked up
+// through Cloudflare's resolvers directly, alternating with the system one:
+// the server's local resolver often cached "no such name" from a lookup made
+// before the record existed and keeps answering that for up to the zone's
+// negative TTL (often 30 minutes), even though browsers elsewhere already
+// reach the console.
 func waitHTTP(url string, timeout time.Duration) bool {
-	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{}}}
+	direct := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, network, "1.1.1.1:53")
+		if err != nil {
+			c, err = d.DialContext(ctx, network, "1.0.0.1:53")
+		}
+		return c, err
+	}}
+	client := func(r *net.Resolver) *http.Client {
+		return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{},
+			DialContext:     (&net.Dialer{Timeout: 5 * time.Second, Resolver: r}).DialContext,
+		}}
+	}
+	clients := []*http.Client{client(direct), client(nil)}
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if resp, err := c.Get(url); err == nil {
+	for i := 0; time.Now().Before(deadline); i++ {
+		if resp, err := clients[i%len(clients)].Get(url); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return true
