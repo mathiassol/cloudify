@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import type { Authz } from './lib/authz'
 import {
   IconAudit,
+  IconCommand,
   IconDeploy,
   IconEndpoints,
   IconInvites,
@@ -31,6 +32,7 @@ import { Invites } from './pages/Invites'
 import { Audit } from './pages/Audit'
 import { Settings } from './pages/Settings'
 import { Account } from './pages/Account'
+import { Cli } from './pages/Cli'
 import { canUpdate } from './lib/updates'
 
 export type NavGroupKey = 'workloads' | 'access' | 'system'
@@ -70,6 +72,7 @@ export const APP_ROUTES: AppRoute[] = [
     nav: { group: 'system', icon: IconSettings },
     requires: (a) => a.canAny('settings.manage') || canUpdate(a),
   },
+  { path: 'cli', title: 'CLI', element: <Cli />, nav: { group: 'system', icon: IconCommand } },
   { path: 'settings/updates', title: 'Updates', element: <Settings tab="updates" />, requires: (a) => a.canAny('settings.manage') || canUpdate(a) },
   { path: 'account', title: 'Account', element: <Account /> },
 ]

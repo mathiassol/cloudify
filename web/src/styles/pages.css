@@ -345,3 +345,17 @@
 .grant-list > li {
   flex-wrap: wrap;
 }
+
+/* CLI page: command + what it does */
+.cli-example {
+  display: grid;
+  grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+@media (max-width: 640px) {
+  .cli-example {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
