@@ -247,14 +247,6 @@ func pairWG(t *testing.T, direct bool) (*wgNode, *wgNode) {
 	a := newWGNode(t, "a", "b", "10.88.0.1")
 	b := newWGNode(t, "b", "a", "10.88.0.2")
 	a.eng.other, b.eng.other = b.bind, a.bind
-	if direct { // binds are open once the private key and port are set
-		loop := func(n *wgNode) *netip.AddrPort {
-			ap := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), n.bind.port)
-			return &ap
-		}
-		a.eng.direct.Store(loop(b))
-		b.eng.direct.Store(loop(a))
-	}
 	// Bring both devices up, then let one side initiate (enabling the
 	// keepalive sends the first handshake). Two simultaneous initiations make
 	// wireguard-go lose one exchange and wait for its 5 s retry; the mesh
@@ -270,6 +262,21 @@ func pairWG(t *testing.T, direct bool) (*wgNode, *wgNode) {
 		if err := x.n.dev.Up(); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if direct {
+		// The sockets are certainly open now that both devices are up.
+		loop := func(n *wgNode) *netip.AddrPort {
+			n.bind.mu.Lock()
+			port := n.bind.port
+			n.bind.mu.Unlock()
+			if port == 0 {
+				t.Fatal("mesh socket not open after Up")
+			}
+			ap := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port)
+			return &ap
+		}
+		a.eng.direct.Store(loop(b))
+		b.eng.direct.Store(loop(a))
 	}
 	for _, x := range pairs[:1] {
 		if err := x.n.dev.IpcSet(fmt.Sprintf("public_key=%s\npersistent_keepalive_interval=1\n", pubHex(x.p.priv))); err != nil {
