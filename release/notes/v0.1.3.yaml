@@ -1,0 +1,15 @@
+priority: high
+security: false
+summary: Fixes signing in to the CLI from the browser, and adds a CLI page to the console.
+notes: |
+  - **Fixed `cloudify login`:** the CLI stopped about a second after showing the code, with
+    "token check failed: authentication required", even though the browser approval then
+    succeeded. Once your server runs v0.1.3, the CLI you already installed signs in correctly
+    too. New CLI downloads also handle older servers.
+  - **New CLI page** in the console sidebar. It has the one-line install for macOS, Linux and
+    Windows, pre-filled for your console, plus the sign-in command, common commands, and how to
+    use access tokens and `--json` for scripts, CI and AI agents.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

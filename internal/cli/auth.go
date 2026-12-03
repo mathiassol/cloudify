@@ -97,6 +97,9 @@ func loginCmd() *cobra.Command {
 					if err != nil {
 						return err
 					}
+					if res.Token == "" {
+						continue // still pending (servers before v0.1.3 answer 202 without a token)
+					}
 					token = res.Token
 					break
 				}

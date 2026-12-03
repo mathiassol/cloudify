@@ -286,7 +286,7 @@ func TestDeviceFlow(t *testing.T) {
 		t.Fatalf("start %d %v", st, out)
 	}
 	dc, uc := out["deviceCode"].(string), out["userCode"].(string)
-	if st, out := cli.do("POST", "/api/v1/auth/device/poll", map[string]any{"deviceCode": dc}); st != 202 || errCode(out) != "authorization_pending" {
+	if st, out := cli.do("POST", "/api/v1/auth/device/poll", map[string]any{"deviceCode": dc}); st != 400 || errCode(out) != "authorization_pending" {
 		t.Fatalf("poll pending %d %v", st, out)
 	}
 	browser := e.client()

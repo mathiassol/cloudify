@@ -157,7 +157,8 @@ func (m *Module) handleDevicePoll(w http.ResponseWriter, r *http.Request) error 
 	}
 	switch d.Status {
 	case "pending":
-		return api.E(http.StatusAccepted, "authorization_pending", "waiting for approval in the console")
+		// 400 like RFC 8628 (a 2xx made v0.1.2 CLIs take the reply as the token).
+		return api.E(http.StatusBadRequest, "authorization_pending", "waiting for approval in the console")
 	case "denied":
 		return api.E(http.StatusForbidden, "denied", "login was denied")
 	case "consumed":
