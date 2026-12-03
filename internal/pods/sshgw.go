@@ -63,6 +63,7 @@ func (m *Module) handleSSH(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer sc.Close()
+	defer m.beginSession(r, p.Name, "ssh")()
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
 		switch nc.ChannelType() {

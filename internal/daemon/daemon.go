@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/mathiassol/cloudify/internal/access"
 	"github.com/mathiassol/cloudify/internal/auth"
 	"github.com/mathiassol/cloudify/internal/cluster"
 	"github.com/mathiassol/cloudify/internal/console"
@@ -56,7 +57,7 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 		c.Register(m)
 	}
 	cluster.InstallScript = scripts.Install
-	c.Register(cluster.New(), mesh.New(), snapshots.New(), updater.New())
+	c.Register(cluster.New(), mesh.New(), access.New(), snapshots.New(), updater.New())
 	c.Register(console.New()) // last: catch-all route
 	return n, nil
 }

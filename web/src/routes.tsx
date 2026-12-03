@@ -10,6 +10,7 @@ import {
   IconDNS,
   IconEndpoints,
   IconInvites,
+  IconKeySquare,
   IconNodes,
   IconOverview,
   IconPods,
@@ -34,6 +35,7 @@ import { Invites } from './pages/Invites'
 import { Audit } from './pages/Audit'
 import { Settings } from './pages/Settings'
 import { Account } from './pages/Account'
+import { Ssh } from './pages/Ssh'
 import { Cli } from './pages/Cli'
 import { canUpdate } from './lib/updates'
 
@@ -67,6 +69,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: 'users/:id', title: 'User', element: <UserDetail />, requires: (a) => a.canAny('users.view') },
   { path: 'roles', title: 'Roles', element: <Roles />, nav: { group: 'access', icon: IconRoles }, requires: (a) => a.canAny('roles.manage') || a.canAny('users.view') },
   { path: 'invites', title: 'Invites', element: <Invites />, nav: { group: 'access', icon: IconInvites }, requires: (a) => a.canAny('invites.manage') },
+  { path: 'ssh', title: 'SSH', element: <Ssh />, nav: { group: 'access', icon: IconKeySquare } },
   { path: 'audit', title: 'Audit log', element: <Audit />, nav: { group: 'access', icon: IconAudit }, requires: (a) => a.canAny('audit.view') },
   {
     path: 'settings',

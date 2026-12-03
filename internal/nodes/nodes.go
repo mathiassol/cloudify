@@ -25,6 +25,8 @@ import (
 const (
 	ActNodesView   = "nodes.view"
 	ActNodesManage = "nodes.manage"
+	// ActNodesSSH: the user's SSH keys are installed on every server (root).
+	ActNodesSSH = "nodes.ssh"
 )
 
 // HeartbeatEvery is how often a node refreshes LastSeen.
@@ -102,6 +104,7 @@ func (m *Module) Grants() []authz.Def {
 	return []authz.Def{
 		{Action: ActNodesView, Group: "Nodes", Label: "View nodes", Description: "See servers and their hardware"},
 		{Action: ActNodesManage, Group: "Nodes", Label: "Manage nodes", Description: "Add, cordon and remove servers"},
+		{Action: ActNodesSSH, Group: "Nodes", Label: "Server login (SSH)", Description: "Their SSH keys are installed on every server and can log in as root"},
 	}
 }
 

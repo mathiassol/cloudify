@@ -128,6 +128,7 @@ func (m *Module) Grants() []authz.Def {
 
 func (m *Module) Start(ctx context.Context) error {
 	ctx, m.cancel = context.WithCancel(ctx)
+	m.clearStaleSessions()
 	if err := os.MkdirAll(m.podDir, 0o711); err != nil {
 		return err
 	}

@@ -391,3 +391,29 @@
   gap: 4px;
   font-size: 13px;
 }
+
+/* SSH page */
+.ssh-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+.ssh-server {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ssh-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 13.5px;
+}
+.ssh-facts dt {
+  color: var(--muted);
+}
+.ssh-facts dd {
+  margin: 0;
+  text-align: right;
+}

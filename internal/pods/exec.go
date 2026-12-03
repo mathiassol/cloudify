@@ -151,6 +151,7 @@ func (m *Module) handleTerminal(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	defer conn.CloseNow()
+	defer m.beginSession(r, p.Name, "terminal")()
 	conn.SetReadLimit(1 << 20)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()

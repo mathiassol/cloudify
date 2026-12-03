@@ -46,6 +46,8 @@ container is ephemeral. Change a pod with ` + "`cloudify pods edit`" + ` (restar
   cloudify cp ./local <pod>:/remote/   and   cloudify cp <pod>:/remote ./local
   cloudify logs <pod> -n 200                    # console output (-f to follow)
   cloudify ssh <pod>                            # real SSH (scp/sftp via: cloudify ssh-config)
+  cloudify keys add ~/.ssh/id_ed25519.pub       # your key; installed on servers if you have Server login
+  cloudify keys servers                         # every key on every server, password login, failed logins
 For long tasks use exec with --timeout (max 1800s) or run them in the background
 inside the pod (e.g. nohup … &) and poll with exec.
 

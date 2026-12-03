@@ -567,3 +567,28 @@ func (m *Module) Owner() (*User, error) {
 }
 
 var inviteMu sync.Mutex
+
+// UsersWith returns the enabled users that hold action (unscoped), owners
+// included. Other modules use it to act on permissions (e.g. server SSH keys).
+func (m *Module) UsersWith(action string) []User {
+	l, _ := m.users.List()
+	var out []User
+	for i := range l {
+		u := l[i]
+		if u.Disabled {
+			continue
+		}
+		if m.principalFor(&u).Can(action, "*") {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// UserName returns a user's username ("" if unknown).
+func (m *Module) UserName(id string) string {
+	if u, ok, _ := m.users.Get(id); ok {
+		return u.Username
+	}
+	return ""
+}

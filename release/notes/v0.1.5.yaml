@@ -1,0 +1,28 @@
+priority: normal
+security: false
+summary: New SSH page. Manage your SSH keys, see exactly who can log in to your servers, and turn off password login.
+notes: |
+  - **Your SSH keys:** add a key or import the keys on your GitHub profile (console → SSH, or
+    `cloudify keys add` / `cloudify keys import <github-user>`).
+  - **Automatic server login:** people with the new *Server login (SSH)* permission (owners
+    have it) get their keys installed for root on every server, including servers added later.
+    Their keys are removed everywhere when the permission is revoked or the user is disabled.
+    Cloudify only edits its own clearly marked block in `authorized_keys`.
+  - **Server access overview:** every key found on every server, who it belongs to, unknown keys
+    flagged, and the last login per key (when and from which IP). Also shows recent logins,
+    password logins, and failed login attempts from bots in the last 24 hours.
+  - **Assign or remove keys found on servers:** assign an unknown key to a user so Cloudify
+    manages it, or remove it from the servers. Cloudify refuses to remove the last key that can
+    log in as root, so you can't lock yourself out.
+  - **Turn off password login on all servers** with one switch. Cloudify first checks that every
+    server has a key, validates sshd's configuration and reloads it.
+  - **Pod SSH:** how to connect with ssh, scp, VS Code or JetBrains, the gateway's host key
+    fingerprint, and live SSH and web-terminal sessions across all servers (also recorded in the
+    audit log).
+  - `cloudify endpoints check` now spots an outdated DNS answer cached on your computer, and
+    runs the Minecraft status check on port 25565 even without an SRV record.
+  - Nothing changes on your servers until someone adds a key or turns off password login.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
