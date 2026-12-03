@@ -287,12 +287,14 @@ func (m *Module) Releases(ctx context.Context) []update.Release {
 	return rs
 }
 
-// releasesNow returns releases, checking synchronously if never checked.
+// releasesNow returns releases for an explicit action (update, install a
+// version): the list is refreshed first unless it was checked moments ago, so
+// "update" right after a release is published finds it.
 func (m *Module) releasesNow(ctx context.Context) []update.Release {
 	m.mu.Lock()
 	rs, at := m.releases, m.checkedAt
 	m.mu.Unlock()
-	if at.IsZero() || len(rs) == 0 {
+	if at.IsZero() || len(rs) == 0 || time.Since(at) > 2*time.Minute {
 		rs, _ = m.Check(ctx)
 	}
 	return rs

@@ -187,7 +187,11 @@ func keysCmd() *cobra.Command {
 					for _, p := range k.Places {
 						where = append(where, p.Account+"@"+p.NodeName)
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", k.Comment, owner, strings.Join(where, ","), k.Fingerprint)
+					label := k.Comment
+					if label == "" {
+						label = "(no comment)"
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", label, owner, strings.Join(where, ","), k.Fingerprint)
 				}
 				w.Flush()
 			})
