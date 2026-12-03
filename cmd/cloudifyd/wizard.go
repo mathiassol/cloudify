@@ -555,14 +555,15 @@ func (w *wizard) apply() error {
 	reachable := true
 	if w.start {
 		check := "http://127.0.0.1:7080/api/v1/healthz"
-		title := "Waiting for Cloudify to answer"
+		title, doneText := "Waiting for Cloudify to answer", "Cloudify is answering"
 		limit := 45 * time.Second
 		if w.mode == modeCloudflare {
-			check, title, limit = "https://"+w.host+"/api/v1/healthz", "Waiting for "+w.host+" to come online (DNS + tunnel)", 3*time.Minute
+			check, limit = "https://"+w.host+"/api/v1/healthz", 3*time.Minute
+			title, doneText = "Waiting for "+w.host+" to come online (DNS + tunnel)", w.host+" is online"
 		}
 		_ = spinner.New().Title(" " + title + "…").Action(func() { reachable = waitHTTP(check, limit) }).Run()
 		if reachable {
-			fmt.Println(okLine(strings.TrimPrefix(title, "Waiting for ") + " — online"))
+			fmt.Println(okLine(doneText))
 		} else {
 			fmt.Println(warnLine("Not reachable yet. DNS can take a few minutes; Cloudify keeps trying."))
 		}
