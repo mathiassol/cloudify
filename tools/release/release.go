@@ -59,7 +59,7 @@ func build(version string) error {
 			return fmt.Errorf("build %s: %w", t.name, err)
 		}
 	}
-	return nil
+	return stampInstaller(version)
 }
 
 // notes is the maintainer-written release description (release/notes/vX.Y.Z.yaml).
@@ -112,6 +112,9 @@ func manifest(version, notesPath string) error {
 			return fmt.Errorf("%s: %w (run build first)", t.name, err)
 		}
 		m.Assets[t.name] = update.Asset{SHA256: sum, Size: size}
+	}
+	if sum, size, err := fileSHA(filepath.Join(dist, "install.sh")); err == nil {
+		m.Assets["install.sh"] = update.Asset{SHA256: sum, Size: size}
 	}
 	if err := m.Validate(); err != nil {
 		return err
@@ -211,7 +214,8 @@ func writeNotes(m update.Manifest) error {
 	}
 	b.WriteString("\n### Update\n\nConsole → Settings → Updates, or `cloudify system update " + m.Version + "`. ")
 	b.WriteString("Every update is signature-checked, health-checked and rolled back automatically if something is clearly wrong.\n\n")
-	b.WriteString("New server: `curl -fsSL https://raw.githubusercontent.com/mathiassol/cloudify/main/scripts/install.sh | sudo sh`\n")
+	b.WriteString("### Install on a new server\n\n```sh\ncurl -fsSL https://github.com/mathiassol/cloudify/releases/latest/download/install.sh | sudo bash\n```\n\n")
+	b.WriteString("This version exactly: `curl -fsSL https://github.com/mathiassol/cloudify/releases/download/v" + m.Version + "/install.sh | sudo bash`\n")
 	return os.WriteFile(filepath.Join(dist, "RELEASE_NOTES.md"), []byte(b.String()), 0o644)
 }
 
@@ -231,4 +235,17 @@ func selected() []struct{ name, pkg, goos, goarch string } {
 		}
 	}
 	return out
+}
+
+// stampInstaller writes dist/install.sh pinned to this release.
+func stampInstaller(version string) error {
+	b, err := os.ReadFile("scripts/install.sh")
+	if err != nil {
+		return err
+	}
+	s := strings.Replace(string(b), `CFY_RELEASE_VERSION=""`, `CFY_RELEASE_VERSION="`+version+`"`, 1)
+	if s == string(b) {
+		return errors.New("scripts/install.sh has no CFY_RELEASE_VERSION placeholder")
+	}
+	return os.WriteFile(filepath.Join(dist, "install.sh"), []byte(s), 0o755)
 }

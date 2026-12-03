@@ -112,6 +112,8 @@ func (m *Module) PublicRoutes(r chi.Router) {
 	r.Get("/join/{token}", m.handleJoinScript)
 	r.Get("/dl/{name}", m.handleDownload)
 	r.Get("/install.sh", m.handleInstallScript)
+	r.Get("/cli.sh", m.handleCLIShell)
+	r.Get("/cli.ps1", m.handleCLIPowerShell)
 }
 
 func (m *Module) handleCreateToken(w http.ResponseWriter, r *http.Request) error {
@@ -180,6 +182,8 @@ func (m *Module) handleJoinScript(w http.ResponseWriter, r *http.Request) {
 		listen = m.c.Cfg.Listen
 	}
 	fmt.Fprintf(&b, "CLOUDIFY_LISTEN=%s\n", shellQuote(listen))
+	// Private/test release channels: joiners trust the same extra keys.
+	fmt.Fprintf(&b, "CLOUDIFY_EXTRA_KEYS=%s\nexport CLOUDIFY_EXTRA_KEYS\n", shellQuote(strings.Join(m.c.Cfg.UpdateKeys, " ")))
 	fmt.Fprintf(&b, "export CLOUDIFY_URL CLOUDIFY_JOIN_TOKEN CLOUDIFY_CA_FP CLOUDIFY_PEERS CLOUDIFY_LISTEN\n")
 	b.Write(InstallScript)
 	_, _ = w.Write(b.Bytes())
@@ -465,7 +469,7 @@ var DistDir = "/usr/local/lib/cloudify/dist"
 // handleDownload serves binaries for joining nodes and CLI installs.
 func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
-	if strings.ContainsAny(name, "/\\") || !strings.HasPrefix(name, "cloudify") {
+	if strings.ContainsAny(name, "/\\") || !(strings.HasPrefix(name, "cloudify") || name == "manifest.json" || name == "manifest.json.sig") {
 		http.NotFound(w, r)
 		return
 	}
@@ -475,7 +479,10 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if v := version.Version; v != "dev" {
 		if _, err := update.ParseVersion(v); err == nil {
 			local := filepath.Join(m.c.Cfg.DataPath("versions", update.Normalize(v)), strings.TrimSuffix(strings.TrimSuffix(name, "-linux-"+runtime.GOARCH), ".exe"))
-			if name == "cloudifyd-linux-"+runtime.GOARCH || name == "cloudify-linux-"+runtime.GOARCH {
+			if name == "manifest.json" || name == "manifest.json.sig" {
+				local = filepath.Join(m.c.Cfg.DataPath("versions", update.Normalize(v)), name)
+			}
+			if name == "cloudifyd-linux-"+runtime.GOARCH || name == "cloudify-linux-"+runtime.GOARCH || name == "manifest.json" || name == "manifest.json.sig" {
 				if _, err := os.Stat(local); err == nil {
 					w.Header().Set("Content-Disposition", "attachment; filename="+name)
 					http.ServeFile(w, r, local)

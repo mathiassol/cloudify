@@ -1,96 +1,204 @@
 #!/bin/sh
 # Cloudify installer.
 #
-#   Fresh server:  curl -fsSL https://get.cloudify.sh | sudo sh       (or the GitHub raw URL)
-#   Join cluster:  curl -fsSL https://<console>/join/<token> | sudo sh  (generated in the console)
+#   curl -fsSL https://github.com/mathiassol/cloudify/releases/latest/download/install.sh | sudo bash
 #
-# Environment (all optional):
-#   CLOUDIFY_URL, CLOUDIFY_JOIN_TOKEN, CLOUDIFY_CA_FP, CLOUDIFY_PEERS  set by join scripts
+# Each release ships this script with its version stamped in, so the command
+# above always installs the newest release and exactly its binaries. Pin a
+# version with .../releases/download/v0.1.0/install.sh. Joining servers get a
+# preconfigured copy from their cluster (Nodes -> Add server).
+#
+# Environment (optional):
+#   CLOUDIFY_VERSION     version to install (default: the one stamped below, else latest)
+#   CLOUDIFY_NO_SETUP=1  install only; run 'sudo cloudifyd setup' later
 #   CLOUDIFY_LOCAL_DIR   install binaries from a local directory (testing)
-#   CLOUDIFY_VERSION     release tag to install (default: latest)
 #   CLOUDIFY_REPO        GitHub repo (default: mathiassol/cloudify)
-#   CLOUDIFY_NO_SETUP=1  install only, do not start the setup wizard
+#   (CLOUDIFY_URL, CLOUDIFY_JOIN_TOKEN, CLOUDIFY_CA_FP, CLOUDIFY_PEERS, CLOUDIFY_LISTEN are set by join scripts)
 set -eu
 
+CFY_RELEASE_VERSION=""   # stamped by the release build
 REPO="${CLOUDIFY_REPO:-mathiassol/cloudify}"
-CFY_VERSION="${CLOUDIFY_VERSION:-latest}"
 LIB=/usr/local/lib/cloudify
 BIN=/usr/local/bin
+DATA=/var/lib/cloudify
+LOG=/var/log/cloudify-install.log
+TMP=""
 
-if [ -t 1 ]; then B="$(printf '\033[1m')"; D="$(printf '\033[2m')"; A="$(printf '\033[38;5;105m')"; R="$(printf '\033[0m')"; else B=""; D=""; A=""; R=""; fi
-step() { printf '%s›%s %s\n' "$A" "$R" "$*"; }
-info() { printf '  %s%s%s\n' "$D" "$*" "$R"; }
-fail() { printf '\n%sCloudify install failed:%s %s\n' "$B" "$R" "$*" >&2; exit 1; }
+# Release signing key (Ed25519). Manifests are verified against it before
+# anything is installed.
+PUBKEY_PEM='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA9JGqSsyvKMl23d2dSEyhZlpWpFyU/1mwGEVOVOpcvSw=
+-----END PUBLIC KEY-----'
 
-[ "$(id -u)" = 0 ] || fail "run as root (pipe into 'sudo sh')"
-command -v systemctl >/dev/null 2>&1 || fail "systemd is required"
+if [ -t 1 ]; then
+  B="$(printf '\033[1m')"; D="$(printf '\033[2m')"; A="$(printf '\033[38;5;105m')"; G="$(printf '\033[38;5;78m')"; Y="$(printf '\033[38;5;179m')"; R="$(printf '\033[0m')"
+else B=""; D=""; A=""; G=""; Y=""; R=""; fi
+STEP=0; STEPS=6
+step() { STEP=$((STEP+1)); printf '\n%s[%d/%d]%s %s%s%s\n' "$A" "$STEP" "$STEPS" "$R" "$B" "$*" "$R"; }
+ok()   { printf '      %s✓%s %s\n' "$G" "$R" "$*"; }
+info() { printf '      %s%s%s\n' "$D" "$*" "$R"; }
+warn() { printf '      %s!%s %s\n' "$Y" "$R" "$*"; }
+fail() {
+  printf '\n%s✗ Cloudify install failed:%s %s\n' "$B" "$R" "$*" >&2
+  if [ -s "$LOG" ]; then printf '\n%sLast lines of %s:%s\n' "$D" "$LOG" "$R" >&2; tail -n 15 "$LOG" >&2; fi
+  exit 1
+}
+cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
+trap cleanup EXIT
+run() { "$@" >>"$LOG" 2>&1; }   # quiet, logged
+
+printf '\n  %sCloudify%s  %sdeploy anything on your own servers%s\n' "$B" "$R" "$D" "$R"
+[ -n "${CLOUDIFY_JOIN_TOKEN:-}" ] && printf '  %sJoining the cluster at %s%s\n' "$D" "${CLOUDIFY_URL:-?}" "$R"
+
+# ---------------------------------------------------------------- preflight
+step "Checking this server"
+[ "$(id -u)" = 0 ] || fail "run as root: curl -fsSL <url> | sudo bash"
+: > "$LOG" 2>/dev/null || LOG=/tmp/cloudify-install.log
+command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || fail "systemd is required (containers without systemd are not supported)"
 [ -r /etc/os-release ] || fail "unsupported OS (no /etc/os-release)"
 # Read os-release in a subshell: it defines VERSION, ID, ... which must not leak into this script.
-OS_ID=$(. /etc/os-release; echo "${ID:-}"); OS_LIKE=$(. /etc/os-release; echo "${ID_LIKE:-}"); OS_NAME=$(. /etc/os-release; echo "${PRETTY_NAME:-unknown}")
+OS_ID=$(. /etc/os-release; echo "${ID:-}")
+OS_LIKE=$(. /etc/os-release; echo "${ID_LIKE:-}")
+OS_VER=$(. /etc/os-release; echo "${VERSION_ID:-0}")
+OS_NAME=$(. /etc/os-release; echo "${PRETTY_NAME:-unknown}")
+OS_MAJOR=${OS_VER%%.*}
 case "$OS_ID" in
-  ubuntu|debian) ;;
-  *) case " $OS_LIKE " in *" debian "*|*" ubuntu "*) ;; *) fail "Cloudify supports Ubuntu 22.04+ and Debian 12+ (found $OS_NAME)";; esac;;
+  ubuntu) [ "$OS_MAJOR" -ge 22 ] 2>/dev/null || fail "Ubuntu 22.04 or newer is required (found $OS_NAME)" ;;
+  debian) [ "$OS_MAJOR" -ge 12 ] 2>/dev/null || fail "Debian 12 or newer is required (found $OS_NAME)" ;;
+  *) case " $OS_LIKE " in
+       *" debian "*|*" ubuntu "*) warn "$OS_NAME is not officially supported; continuing as Debian-like" ;;
+       *) fail "Cloudify supports Ubuntu 22.04+ and Debian 12+ (found $OS_NAME)" ;;
+     esac ;;
 esac
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64; QEMU=qemu-system-x86 ;;
   aarch64|arm64) ARCH=arm64; QEMU=qemu-system-arm ;;
-  *) fail "unsupported CPU architecture $(uname -m)" ;;
+  *) fail "unsupported CPU architecture $(uname -m) (amd64 and arm64 are supported)" ;;
 esac
+ok "$OS_NAME ($ARCH)"
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+[ "$MEM_MB" -ge 900 ] || fail "at least 1 GB of RAM is required (found ${MEM_MB} MB)"
+mkdir -p "$DATA"
+FREE_GB=$(df -Pk "$DATA" | awk 'NR==2 {print int($4/1048576)}')
+[ "$FREE_GB" -ge 3 ] || fail "at least 3 GB of free disk space is needed in $DATA (found ${FREE_GB} GB)"
+ok "$(nproc) CPU threads, $((MEM_MB/1024)) GB RAM, ${FREE_GB} GB free disk"
+if [ -e /dev/kvm ] || grep -qE 'vmx|svm' /proc/cpuinfo; then ok "hardware virtualization available (VM pods)"; else info "no hardware virtualization: VM pods disabled, containers work"; fi
+if [ -f /etc/cloudify/cloudifyd.json ] && [ "${CLOUDIFY_FORCE:-}" != 1 ]; then
+  CUR=$(cloudifyd version 2>/dev/null | awk '{print $2}')
+  printf '\n%sCloudify %s is already installed on this server.%s\n' "$B" "${CUR:-?}" "$R"
+  printf '  Update it from the console (Settings -> Updates) or with: cloudify system update\n'
+  printf '  Reinstall binaries anyway: CLOUDIFY_FORCE=1 (keeps all data)\n\n'
+  exit 0
+fi
 
-printf '\n%s  Cloudify%s  %sdeployment platform for your own servers%s\n\n' "$B" "$R" "$D" "$R"
-if [ -n "${CLOUDIFY_JOIN_TOKEN:-}" ]; then info "Joining the cluster at ${CLOUDIFY_URL:-?}"; fi
-
-export DEBIAN_FRONTEND=noninteractive
+# ---------------------------------------------------------------- packages
 step "Installing system packages"
-apt-get update -qq >/dev/null
-apt-get install -y -qq ca-certificates curl gnupg iproute2 nftables iptables containerd runc \
-  "$QEMU" qemu-utils genisoimage >/dev/null || fail "apt-get install failed"
-
-step "Installing gVisor (sandboxed pods)"
+export DEBIAN_FRONTEND=noninteractive
+info "containerd, runc, QEMU/KVM, nftables (details in $LOG)"
+run apt-get update -q || fail "apt-get update failed"
+run apt-get install -y -q ca-certificates curl gnupg openssl iproute2 nftables iptables containerd runc \
+  "$QEMU" qemu-utils genisoimage || fail "installing packages failed"
+ok "base packages"
 if ! command -v runsc >/dev/null 2>&1; then
-  if curl -fsSL https://gvisor.dev/archive.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg 2>/dev/null; then
-    echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list
-    apt-get update -qq >/dev/null && apt-get install -y -qq runsc >/dev/null || info "gVisor unavailable; sandboxed pods disabled"
-  else
-    info "gVisor unavailable; sandboxed pods disabled"
-  fi
-fi
-
-step "Installing cloudflared (Cloudflare Tunnel)"
+  if curl -fsSL https://gvisor.dev/archive.key 2>>"$LOG" | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg 2>>"$LOG" \
+     && echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list \
+     && run apt-get update -q && run apt-get install -y -q runsc; then ok "gVisor (sandboxed pods)"
+  else warn "gVisor unavailable: sandboxed pods disabled (containers and VMs still work)"; fi
+else ok "gVisor (sandboxed pods)"; fi
 if ! command -v cloudflared >/dev/null 2>&1; then
-  curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$ARCH" -o "$BIN/cloudflared" \
-    && chmod 0755 "$BIN/cloudflared" || fail "could not download cloudflared"
-fi
+  curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$ARCH" -o "$BIN/cloudflared" 2>>"$LOG" \
+    && chmod 0755 "$BIN/cloudflared" && ok "cloudflared (Cloudflare Tunnel)" || warn "cloudflared download failed: Cloudify will retry later"
+else ok "cloudflared (Cloudflare Tunnel)"; fi
 
+# ---------------------------------------------------------------- host
 step "Preparing the host"
-systemctl enable --now containerd >/dev/null 2>&1 || true
+run systemctl enable --now containerd || fail "could not start containerd"
 modprobe kvm_intel 2>/dev/null || modprobe kvm_amd 2>/dev/null || true
 modprobe tun 2>/dev/null || true
 printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-cloudify.conf
-sysctl -q -p /etc/sysctl.d/90-cloudify.conf >/dev/null 2>&1 || true
-mkdir -p "$LIB/dist" /etc/cloudify /var/lib/cloudify
-chmod 0700 /var/lib/cloudify
+run sysctl -p /etc/sysctl.d/90-cloudify.conf || true
+mkdir -p "$LIB/dist" /etc/cloudify "$DATA"
+chmod 0700 "$DATA"
+ok "containerd running, IP forwarding on"
 
+# ---------------------------------------------------------------- download
+step "Downloading Cloudify"
+TMP=$(mktemp -d)
+VERSION_WANTED="${CLOUDIFY_VERSION:-$CFY_RELEASE_VERSION}"
+VERSION_WANTED="${VERSION_WANTED#v}"
+if [ -z "${CLOUDIFY_URL:-}" ] && [ -z "${CLOUDIFY_LOCAL_DIR:-}" ] && [ -z "$VERSION_WANTED" ]; then
+  # Unstamped script (e.g. from the repository): resolve the latest release.
+  TAGURL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>>"$LOG") || fail "cannot reach GitHub"
+  VERSION_WANTED="${TAGURL##*/v}"
+  case "$VERSION_WANTED" in ""|*/*) fail "no Cloudify release found at github.com/$REPO" ;; esac
+fi
 fetch() { # fetch <name> <dest>
   if [ -n "${CLOUDIFY_LOCAL_DIR:-}" ]; then cp "$CLOUDIFY_LOCAL_DIR/$1" "$2"
   elif [ -n "${CLOUDIFY_URL:-}" ]; then curl -fsSL "$CLOUDIFY_URL/dl/$1" -o "$2"
-  elif [ "$CFY_VERSION" = latest ]; then curl -fsSL "https://github.com/$REPO/releases/latest/download/$1" -o "$2"
-  else curl -fsSL "https://github.com/$REPO/releases/download/v${CFY_VERSION#v}/$1" -o "$2"; fi
+  else curl -fsSL "https://github.com/$REPO/releases/download/v$VERSION_WANTED/$1" -o "$2"; fi
 }
+fetch "cloudifyd-linux-$ARCH" "$TMP/cloudifyd" 2>>"$LOG" || fail "could not download cloudifyd${VERSION_WANTED:+ $VERSION_WANTED}"
+fetch "cloudify-linux-$ARCH" "$TMP/cloudify" 2>>"$LOG" || warn "CLI download failed (install it later with 'cloudify self-update')"
+chmod 0755 "$TMP/cloudifyd" "$TMP/cloudify" 2>/dev/null || true
+# Verify the signed manifest and every binary's checksum.
+VERIFIED=""
+if fetch manifest.json "$TMP/manifest.json" 2>>"$LOG" && fetch manifest.json.sig "$TMP/manifest.json.sig" 2>>"$LOG"; then
+  printf '%s\n' "$PUBKEY_PEM" > "$TMP/release.pem"
+  base64 -d "$TMP/manifest.json.sig" > "$TMP/sig.bin" 2>/dev/null || fail "malformed release signature"
+  # Trusted keys: the official key plus any extra keys the cluster trusts
+  # (CLOUDIFY_EXTRA_KEYS: base64 Ed25519 keys, set by join scripts of private channels).
+  # A raw Ed25519 key becomes PEM by prefixing the fixed SPKI header "MCowBQYDK2VwAyEA".
+  for k in ${CLOUDIFY_EXTRA_KEYS:-}; do
+    printf -- "-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA%s
+-----END PUBLIC KEY-----
+" "$k" > "$TMP/extra-$(printf %s "$k" | cksum | cut -d" " -f1).pem"
+  done
+  SIGOK=""
+  for pem in "$TMP"/release.pem "$TMP"/extra-*.pem; do
+    [ -f "$pem" ] || continue
+    # OpenSSL 3.0 exits 0 even when verification fails: check the message.
+    if openssl pkeyutl -verify -pubin -inkey "$pem" -rawin -in "$TMP/manifest.json" -sigfile "$TMP/sig.bin" 2>&1 | grep -q "Signature Verified Successfully"; then SIGOK=1; break; fi
+  done
+  if [ -n "$SIGOK" ]; then
+    for f in cloudifyd cloudify; do
+      [ -s "$TMP/$f" ] || continue
+      SUM=$(sha256sum "$TMP/$f" | awk '{print $1}')
+      grep -q "\"$SUM\"" "$TMP/manifest.json" || fail "checksum of $f does not match the signed release (download corrupted or tampered)"
+    done
+    VERIFIED=1
+    ok "signature and checksums verified"
+  else
+    fail "release signature is invalid: refusing to install"
+  fi
+elif [ -n "${CLOUDIFY_LOCAL_DIR:-}" ]; then
+  warn "local test install: signature not checked"
+else
+  fail "could not download the signed release manifest"
+fi
+GOT=$("$TMP/cloudifyd" version 2>/dev/null | awk '{print $2}')
+[ -n "$GOT" ] || fail "the downloaded cloudifyd does not run on this machine"
+ok "Cloudify $GOT"
 
-step "Installing Cloudify"
-fetch "cloudifyd-linux-$ARCH" "$BIN/cloudifyd.new" || fail "could not download cloudifyd"
-chmod 0755 "$BIN/cloudifyd.new" && mv "$BIN/cloudifyd.new" "$BIN/cloudifyd"
-fetch "cloudify-linux-$ARCH" "$BIN/cloudify.new" && chmod 0755 "$BIN/cloudify.new" && mv "$BIN/cloudify.new" "$BIN/cloudify" || info "CLI download skipped"
-# CLI builds for every platform, served by this node at /dl/ so laptops can install the CLI.
-for f in cloudify-linux-amd64 cloudify-linux-arm64 cloudify-darwin-amd64 cloudify-darwin-arm64 cloudify-windows-amd64.exe cloudify-windows-arm64.exe cloudifyd-linux-amd64 cloudifyd-linux-arm64; do
-  fetch "$f" "$LIB/dist/$f" 2>/dev/null || rm -f "$LIB/dist/$f"
-done
-cp "$BIN/cloudifyd" "$LIB/dist/cloudifyd-linux-$ARCH" 2>/dev/null || true
-
+# ---------------------------------------------------------------- install
+step "Installing Cloudify $GOT"
+case "$GOT" in
+  [0-9]*.[0-9]*.[0-9]*)
+    VDIR="$DATA/versions/$GOT"; mkdir -p "$VDIR"
+    mv "$TMP/cloudifyd" "$VDIR/cloudifyd"
+    [ -s "$TMP/cloudify" ] && mv "$TMP/cloudify" "$VDIR/cloudify"
+    [ -n "$VERIFIED" ] && cp "$TMP/manifest.json" "$TMP/manifest.json.sig" "$VDIR/"
+    ln -sfn "$VDIR/cloudifyd" "$BIN/cloudifyd"
+    [ -s "$VDIR/cloudify" ] && ln -sfn "$VDIR/cloudify" "$BIN/cloudify"
+    ok "installed to $VDIR (previous versions are kept for instant rollback)" ;;
+  *)
+    install -m 0755 "$TMP/cloudifyd" "$BIN/cloudifyd"; [ -s "$TMP/cloudify" ] && install -m 0755 "$TMP/cloudify" "$BIN/cloudify"
+    ok "installed development build" ;;
+esac
 cat > /etc/systemd/system/cloudifyd.service <<'UNIT'
 [Unit]
 Description=Cloudify node daemon
+Documentation=https://github.com/mathiassol/cloudify
 After=network-online.target containerd.service
 Wants=network-online.target containerd.service
 
@@ -104,25 +212,25 @@ KillMode=mixed
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload
+run systemctl daemon-reload
+ok "systemd service cloudifyd"
 
+# ---------------------------------------------------------------- configure
+step "Setting up"
 if [ -n "${CLOUDIFY_JOIN_TOKEN:-}" ]; then
-  step "Joining the cluster"
   "$BIN/cloudifyd" join --url "${CLOUDIFY_URL:-}" --token "$CLOUDIFY_JOIN_TOKEN" --ca-fp "${CLOUDIFY_CA_FP:-}" --peers "${CLOUDIFY_PEERS:-}" --listen "${CLOUDIFY_LISTEN:-}" || fail "join failed"
-  systemctl enable --now cloudifyd >/dev/null 2>&1
-  printf '\n%sThis server is now part of your Cloudify cluster.%s\n' "$B" "$R"
-  info "It is an equal peer: if any server goes offline, the rest keep running."
+  run systemctl enable --now cloudifyd || fail "could not start cloudifyd"
+  printf '\n%s✓ This server is now part of your Cloudify cluster.%s\n' "$B" "$R"
+  info "It is an equal peer: if any server goes offline, the others keep running."
   exit 0
 fi
-
 if [ "${CLOUDIFY_NO_SETUP:-}" = 1 ]; then
-  printf '\nInstalled. Run %scloudifyd setup%s to configure this server.\n' "$B" "$R"
+  printf '\n%s✓ Cloudify %s installed.%s Configure it with:  %ssudo cloudifyd setup%s\n\n' "$B" "$GOT" "$R" "$B" "$R"
   exit 0
 fi
-if [ -f /etc/cloudify/cloudifyd.json ]; then
-  step "Existing installation found — restarting"
-  systemctl enable --now cloudifyd >/dev/null 2>&1; systemctl restart cloudifyd
-  exit 0
+# Hand the terminal to the interactive wizard. stdin is the curl pipe, so
+# read from the controlling terminal.
+if [ -r /dev/tty ] && (exec </dev/tty) 2>/dev/null; then
+  exec "$BIN/cloudifyd" setup </dev/tty
 fi
-# Hand the terminal to the interactive setup wizard (stdin is the curl pipe).
-exec "$BIN/cloudifyd" setup </dev/tty
+printf '\n%s✓ Cloudify %s installed.%s No terminal is attached; finish with:  %ssudo cloudifyd setup%s\n\n' "$B" "$GOT" "$R" "$B" "$R"

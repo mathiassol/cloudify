@@ -25,7 +25,10 @@ type Release struct {
 	Manifest   *Manifest         `json:"manifest"`
 	Prerelease bool              `json:"prerelease"`
 	URLs       map[string]string `json:"-"`
-	PageURL    string            `json:"pageUrl,omitempty"`
+	// Raw and Sig are the exact signed manifest bytes and signature.
+	Raw     []byte `json:"-"`
+	Sig     string `json:"-"`
+	PageURL string `json:"pageUrl,omitempty"`
 }
 
 // Source lists releases.
@@ -60,7 +63,7 @@ type GitHubSource struct {
 	ExtraKeys []string
 
 	mu    sync.Mutex
-	cache map[string]*Manifest // tag -> verified manifest
+	cache map[string]*cached // tag -> verified manifest
 }
 
 type ghRelease struct {
@@ -89,7 +92,7 @@ func (g *GitHubSource) Releases(ctx context.Context) ([]Release, error) {
 	}
 	g.mu.Lock()
 	if g.cache == nil {
-		g.cache = map[string]*Manifest{}
+		g.cache = map[string]*cached{}
 	}
 	g.mu.Unlock()
 	var out []Release
@@ -105,9 +108,9 @@ func (g *GitHubSource) Releases(ctx context.Context) ([]Release, error) {
 			continue // not an updatable release
 		}
 		g.mu.Lock()
-		m := g.cache[r.TagName]
+		c := g.cache[r.TagName]
 		g.mu.Unlock()
-		if m == nil {
+		if c == nil {
 			data, err := get(ctx, urls["manifest.json"], 1<<20)
 			if err != nil {
 				continue
@@ -116,14 +119,16 @@ func (g *GitHubSource) Releases(ctx context.Context) ([]Release, error) {
 			if err != nil {
 				continue
 			}
-			if m, err = ParseSigned(data, string(sig), g.ExtraKeys...); err != nil {
+			m, err := ParseSigned(data, string(sig), g.ExtraKeys...)
+			if err != nil {
 				continue // unsigned or tampered: never offered
 			}
+			c = &cached{m: m, raw: data, sig: string(sig)}
 			g.mu.Lock()
-			g.cache[r.TagName] = m
+			g.cache[r.TagName] = c
 			g.mu.Unlock()
 		}
-		out = append(out, Release{Manifest: m, Prerelease: r.Prerelease, URLs: urls, PageURL: r.HTMLURL})
+		out = append(out, Release{Manifest: c.m, Raw: c.raw, Sig: c.sig, Prerelease: r.Prerelease, URLs: urls, PageURL: r.HTMLURL})
 	}
 	sortReleases(out)
 	return out, nil
@@ -168,7 +173,7 @@ func (s *StaticSource) Releases(ctx context.Context) ([]Release, error) {
 			urls[name] = dir + "/" + name
 		}
 		pv, _ := ParseVersion(m.Version)
-		out = append(out, Release{Manifest: m, Prerelease: pv.Pre != "", URLs: urls})
+		out = append(out, Release{Manifest: m, Raw: data, Sig: string(sig), Prerelease: pv.Pre != "", URLs: urls})
 	}
 	sortReleases(out)
 	return out, nil
@@ -225,4 +230,10 @@ func Download(ctx context.Context, rel Release, asset, dst string) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+type cached struct {
+	m   *Manifest
+	raw []byte
+	sig string
 }

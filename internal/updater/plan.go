@@ -220,8 +220,11 @@ func (m *Module) install(ctx context.Context, v string) error {
 	if _, ok := rel.Manifest.Assets["cloudify-linux-"+runtime.GOARCH]; ok {
 		_ = update.Download(ctx, rel, "cloudify-linux-"+runtime.GOARCH, filepath.Join(m.Layout.Dir(v), "cloudify"))
 	}
-	mb, _ := json.MarshalIndent(rel.Manifest, "", "  ")
-	_ = os.WriteFile(filepath.Join(m.Layout.Dir(v), "manifest.json"), mb, 0o644)
+	// Keep the exact signed manifest so this node can serve it to joining servers.
+	if len(rel.Raw) > 0 {
+		_ = os.WriteFile(filepath.Join(m.Layout.Dir(v), "manifest.json"), rel.Raw, 0o644)
+		_ = os.WriteFile(filepath.Join(m.Layout.Dir(v), "manifest.json.sig"), []byte(rel.Sig), 0o644)
+	}
 	// Refresh the CLI downloads served at /dl for this version's architecture.
 	return nil
 }

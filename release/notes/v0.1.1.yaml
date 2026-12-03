@@ -1,0 +1,19 @@
+priority: normal
+security: false
+summary: One-command install from every release and a redesigned setup wizard.
+notes: |
+  - **One command to install:** `curl -fsSL https://github.com/mathiassol/cloudify/releases/latest/download/install.sh | sudo bash`.
+    Every release now ships its own installer pinned to that release; it verifies the signed
+    manifest and every checksum before installing anything.
+  - **Redesigned setup wizard:** choose Cloudflare or local-network mode, a pre-filled Cloudflare
+    token link, a live permission check that names any missing permission, a searchable domain
+    list, a warning before replacing existing DNS records, a review screen and a clear summary
+    with CLI install commands. Safe to cancel or re-run.
+  - Only three Cloudflare permissions are needed now (Account Settings: Read was dropped).
+  - One-line CLI installers served by your cluster: `curl -fsSL https://<console>/cli.sh | sh`
+    and `irm https://<console>/cli.ps1 | iex` on Windows.
+  - Joining servers verify the release signature too.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

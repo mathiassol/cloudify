@@ -26,26 +26,34 @@ they become **equal peers**: unplug any server and the rest keep running.
 On a fresh Ubuntu 22.04+/Debian 12+ server (amd64 or arm64):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/mathiassol/cloudify/main/scripts/install.sh | sudo sh
+curl -fsSL https://github.com/mathiassol/cloudify/releases/latest/download/install.sh | sudo bash
 ```
 
-The wizard asks for a **Cloudflare API token** with these permissions
-(dash.cloudflare.com → My Profile → API Tokens → Create Custom Token):
+That one command checks the server, installs everything, verifies the release signature and
+checksums, and starts the setup wizard:
 
-| Scope   | Permission              | Access |
-|---------|-------------------------|--------|
-| Zone    | Zone                    | Read (all zones) |
-| Zone    | DNS                     | Edit (all zones) |
-| Account | Cloudflare Tunnel       | Edit   |
-| Account | Account Settings        | Read   |
+1. **Reachability** — your own domain over HTTPS through Cloudflare (recommended, no open
+   ports) or local network only.
+2. **Cloudflare token** — the wizard prints a link that opens Cloudflare's token form
+   pre-filled, then checks the token and tells you exactly which permission is missing, if any:
 
-Then it lets you pick the management domain and subdomain, and create the owner account.
+   | Scope   | Permission        | Access |
+   |---------|-------------------|--------|
+   | Zone    | Zone              | Read   |
+   | Zone    | DNS               | Edit   |
+   | Account | Cloudflare Tunnel | Edit   |
+
+3. **Domain and subdomain** for the console (warns before replacing an existing record).
+4. **Owner account**, a review screen, then setup runs and waits until the console is online.
+
 Open the console, sign in, and set up two-factor authentication (required for the owner).
+Pin a version with `…/releases/download/v0.1.1/install.sh`. Re-running the command on an
+installed server tells you how to update instead of reinstalling.
 
 Unattended / LAN-only install:
 
 ```sh
-curl -fsSL …/install.sh | sudo CLOUDIFY_NO_SETUP=1 sh
+curl -fsSL https://github.com/mathiassol/cloudify/releases/latest/download/install.sh | sudo CLOUDIFY_NO_SETUP=1 bash
 sudo cloudifyd setup --owner admin:'a long password' --cf-token "$TOKEN" --domain example.dev --subdomain console
 # or without Cloudflare, reachable on the LAN:
 sudo cloudifyd setup --owner admin:'a long password' --listen 0.0.0.0:7080

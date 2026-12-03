@@ -31,10 +31,13 @@ table ip cfye2e {
 }
 EOF
 
-log "artifacts"
+log "artifacts (signed test channel: bash test/e2e/build-test-releases.sh)"
+CH="$REPO/dist/test-channel"
+[ -f "$CH/dl/manifest.json" ] || fail "run test/e2e/build-test-releases.sh first"
 cp "$REPO/scripts/install.sh" "$WORK/www/install.sh"
-cp "$REPO/dist/cloudifyd-linux-amd64" "$REPO/dist/cloudify-linux-amd64" "$WORK/www/dl/"
-CLI="$REPO/dist/cloudify-linux-amd64"
+cp "$CH"/dl/* "$WORK/www/dl/"
+CLI="$CH/dl/cloudify-linux-amd64"; chmod +x "$CLI"
+TESTPUB=$(cat "$CH/test-key.pub")
 pkill -f "http.server 8000" 2>/dev/null || true
 (cd "$WORK/www" && setsid python3 -m http.server 8000 --bind "$NET.1" >/dev/null 2>&1 &)
 [ -f "$WORK/noble.img" ] || curl -fsSL -o "$WORK/noble.img" https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
@@ -82,7 +85,7 @@ $SSH root@$NET.11 'cloud-init status --wait >/dev/null 2>&1 || true'
 $SSH root@$NET.12 'cloud-init status --wait >/dev/null 2>&1 || true'
 
 log "server 1: one-line install"
-$SSH root@$NET.11 "curl -fsSL http://$NET.1:8000/install.sh | CLOUDIFY_URL=http://$NET.1:8000 CLOUDIFY_NO_SETUP=1 sh" || fail "install on server 1"
+$SSH root@$NET.11 "curl -fsSL http://$NET.1:8000/install.sh | CLOUDIFY_URL=http://$NET.1:8000 CLOUDIFY_EXTRA_KEYS=$TESTPUB CLOUDIFY_NO_SETUP=1 bash" || fail "install on server 1"
 $SSH root@$NET.11 "cloudifyd setup --owner admin:supersecret123 --listen 0.0.0.0:7080 --token-file /root/token" || fail "setup"
 TOKEN=$($SSH root@$NET.11 cat /root/token)
 export CLOUDIFY_CONFIG="$WORK/cli.json"; rm -f "$CLOUDIFY_CONFIG"

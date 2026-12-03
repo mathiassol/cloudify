@@ -32,7 +32,7 @@ EOF
   echo "built $v ${fault:+(fault: $fault)}"
 }
 build 0.1.0 "" normal "Baseline test release"
-cp "$OUT/releases/0.1.0/cloudifyd-linux-amd64" "$OUT/releases/0.1.0/cloudify-linux-amd64" "$OUT/dl/"
+cp "$OUT/releases/0.1.0/cloudifyd-linux-amd64" "$OUT/releases/0.1.0/cloudify-linux-amd64" "$OUT/releases/0.1.0/manifest.json" "$OUT/releases/0.1.0/manifest.json.sig" "$OUT/dl/"
 build 0.1.1 "" high "Healthy update"
 build 0.1.2 unhealthy normal "Broken: fails health checks"
 build 0.1.3 crash critical "Broken: crashes on start"

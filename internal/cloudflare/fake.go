@@ -22,6 +22,8 @@ type Fake struct {
 	srv     *httptest.Server
 	// FailDNSCreate makes the next DNS create fail (rollback tests).
 	FailDNSCreate int
+	// DenyTunnels simulates a token without the Cloudflare Tunnel permission.
+	DenyTunnels bool
 	// FailDNSAfter fails the create that follows this many successful creates (-1 = off).
 	FailDNSAfter int
 }
@@ -171,6 +173,16 @@ func (f *Fake) dns(w http.ResponseWriter, r *http.Request, p []string) {
 
 func (f *Fake) tunnel(w http.ResponseWriter, r *http.Request, p []string) {
 	switch {
+	case len(p) == 3 && r.Method == http.MethodGet:
+		if f.DenyTunnels {
+			f.reply(w, 403, nil, "Authentication error")
+			return
+		}
+		out := []Tunnel{}
+		for _, t := range f.Tunnels {
+			out = append(out, t)
+		}
+		f.reply(w, 200, out, "")
 	case len(p) == 3 && r.Method == http.MethodPost:
 		var in struct {
 			Name string `json:"name"`

@@ -20,11 +20,17 @@ const DefaultBase = "https://api.cloudflare.com/client/v4"
 
 // RequiredScopes are shown to the user when asking for a token.
 var RequiredScopes = []string{
-	"Zone → Zone → Read (All zones)",
-	"Zone → DNS → Edit (All zones)",
+	"Zone → Zone → Read",
+	"Zone → DNS → Edit",
 	"Account → Cloudflare Tunnel → Edit",
-	"Account → Account Settings → Read",
 }
+
+// TokenTemplateURL opens the Cloudflare dashboard with the token form
+// pre-filled (permissions Cloudflare does not recognise are dropped, so the
+// scopes are also listed for the user to check).
+const TokenTemplateURL = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" +
+	"%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22argotunnel%22%2C%22type%22%3A%22edit%22%7D%5D" +
+	"&accountId=*&zoneId=all&name=Cloudify"
 
 // Client talks to the Cloudflare API with an API token.
 type Client struct {
@@ -279,4 +285,29 @@ func ZoneFor(zones []Zone, host string) (Zone, bool) {
 		}
 	}
 	return best, found
+}
+
+// Access summarises what a token can do.
+type Access struct {
+	Zones      []Zone
+	ZonesErr   error
+	TunnelsErr error // nil when tunnels can be listed
+}
+
+// CheckAccess verifies the token and probes each required permission.
+func (c *Client) CheckAccess(ctx context.Context) (*Access, error) {
+	if err := c.Verify(ctx); err != nil {
+		return nil, err
+	}
+	a := &Access{}
+	a.Zones, a.ZonesErr = c.Zones(ctx)
+	if a.ZonesErr == nil && len(a.Zones) == 0 {
+		a.ZonesErr = fmt.Errorf("the token cannot see any domains")
+	}
+	if a.ZonesErr == nil {
+		acct := a.Zones[0].Account.ID
+		var out []Tunnel
+		_, a.TunnelsErr = c.do(ctx, http.MethodGet, "/accounts/"+acct+"/cfd_tunnel?per_page=1&is_deleted=false", nil, &out)
+	}
+	return a, nil
 }

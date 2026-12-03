@@ -78,7 +78,7 @@ wait_ssh "$NET.11"; wait_ssh "$NET.12"
 for ip in "$NET.11" "$NET.12"; do $SSH root@$ip 'cloud-init status --wait >/dev/null 2>&1 || true'; done
 
 log "install 0.1.0 on server 1"
-$SSH root@$NET.11 "curl -fsSL http://$NET.1:8001/install.sh | CLOUDIFY_URL=http://$NET.1:8001 CLOUDIFY_NO_SETUP=1 sh" >/dev/null || fail install
+$SSH root@$NET.11 "curl -fsSL http://$NET.1:8001/install.sh | CLOUDIFY_URL=http://$NET.1:8001 CLOUDIFY_EXTRA_KEYS=$TESTPUB CLOUDIFY_NO_SETUP=1 bash" || fail install
 $SSH root@$NET.11 "cloudifyd setup --owner admin:supersecret123 --listen 0.0.0.0:7080 --token-file /root/token" || fail setup
 use_channel "$NET.11"
 TOKEN=$($SSH root@$NET.11 cat /root/token)
