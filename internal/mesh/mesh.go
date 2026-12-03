@@ -404,9 +404,24 @@ func (m *Module) ipcPeer(ps *peerState) error {
 	if err != nil {
 		return err
 	}
-	return m.dev.IpcSet(fmt.Sprintf("public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\nallowed_ip=10.89.%d.0/24\nendpoint=peer:%s\npersistent_keepalive_interval=25\n",
-		h, ps.meshIP, ps.subnet, ps.id))
+	// Enabling the keepalive sends a handshake right away. When both sides do
+	// that at the same instant wireguard-go loses one exchange and recovers
+	// only on its 5 s retry, so the node with the higher id starts later and
+	// the other one initiates.
+	keepalive := "persistent_keepalive_interval=25\n"
+	if m.c.NodeID > ps.id {
+		keepalive = ""
+		dev := m.dev
+		time.AfterFunc(keepaliveDelay, func() {
+			_ = dev.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\npersistent_keepalive_interval=25\n", h))
+		})
+	}
+	return m.dev.IpcSet(fmt.Sprintf("public_key=%s\nreplace_allowed_ips=true\nallowed_ip=%s/32\nallowed_ip=10.89.%d.0/24\nendpoint=peer:%s\n%s",
+		h, ps.meshIP, ps.subnet, ps.id, keepalive))
 }
+
+// keepaliveDelay staggers the second side's keepalive (see ipcPeer).
+const keepaliveDelay = 3 * time.Second
 
 func (m *Module) ipcRemove(pub string) {
 	if h, err := keyHex(pub); err == nil && m.dev != nil {

@@ -23,6 +23,8 @@ notes: |
   - Deleting an endpoint also removes DNS records that were re-created later (dynamic DNS).
   - The endpoints list shows how each endpoint is reached: public IP, router (UPnP) or
     through another server.
+  - Mesh: servers connect up to 5 s faster. The two sides no longer start their WireGuard
+    handshake at the same moment.
 minUpgradeFrom: ""
 impact:
   pods: none

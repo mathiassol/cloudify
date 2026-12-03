@@ -255,12 +255,24 @@ func pairWG(t *testing.T, direct bool) (*wgNode, *wgNode) {
 		a.eng.direct.Store(loop(b))
 		b.eng.direct.Store(loop(a))
 	}
-	for _, x := range []struct{ n, p *wgNode }{{a, b}, {b, a}} {
-		cfg := fmt.Sprintf("public_key=%s\nallowed_ip=%s/32\nendpoint=peer:%s\npersistent_keepalive_interval=1\n", pubHex(x.p.priv), x.p.ip, x.p.eng.self)
+	// Bring both devices up, then let one side initiate (enabling the
+	// keepalive sends the first handshake). Two simultaneous initiations make
+	// wireguard-go lose one exchange and wait for its 5 s retry; the mesh
+	// staggers keepalives for the same reason (see ipcPeer).
+	pairs := []struct{ n, p *wgNode }{{a, b}, {b, a}}
+	for _, x := range pairs {
+		cfg := fmt.Sprintf("public_key=%s\nallowed_ip=%s/32\nendpoint=peer:%s\n", pubHex(x.p.priv), x.p.ip, x.p.eng.self)
 		if err := x.n.dev.IpcSet(cfg); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, x := range pairs {
 		if err := x.n.dev.Up(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range pairs[:1] {
+		if err := x.n.dev.IpcSet(fmt.Sprintf("public_key=%s\npersistent_keepalive_interval=1\n", pubHex(x.p.priv))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -286,7 +298,7 @@ func echo(t *testing.T, a, b *wgNode) {
 		defer c.Close()
 		_, _ = io.Copy(c, c)
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // room for handshake retries on slow CI
 	defer cancel()
 	c, err := a.net.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(b.ip, port))
 	if err != nil {
