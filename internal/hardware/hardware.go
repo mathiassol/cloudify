@@ -284,3 +284,23 @@ func PublicIP(ctx context.Context) string {
 	}
 	return ""
 }
+
+// IsLocalIP reports whether ip is assigned to one of this machine's
+// interfaces. A public IP that is local means there is no NAT router in front
+// (typical for VPS and dedicated servers): incoming ports need no forwarding.
+func IsLocalIP(ip string) bool {
+	want := net.ParseIP(ip)
+	if want == nil {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(want) {
+			return true
+		}
+	}
+	return false
+}

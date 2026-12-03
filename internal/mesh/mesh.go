@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -639,7 +640,7 @@ func (m *Module) candidates() []string {
 	}
 	m.mu.Unlock()
 	sort.Strings(out)
-	return out
+	return slices.Compact(out) // a public IP on the interface equals the STUN result
 }
 
 // publish writes this node's mesh identity to the replicated node record.

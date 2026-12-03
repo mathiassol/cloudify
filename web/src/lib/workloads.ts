@@ -223,8 +223,41 @@ export interface Endpoint {
   port: number
   publicPort?: number
   srv?: string
-  status?: { state: EndpointState; message?: string; forwardHint?: string }
+  status?: EndpointStatusInfo
   createdAt: string
+}
+
+export interface EndpointStatusInfo {
+  state: EndpointState
+  message?: string
+  forwardHint?: string
+  /** Where the DNS record points. */
+  publicIp?: string
+  /** The pod's server has its own public IP (no router to pass). */
+  direct?: boolean
+  /** Opened automatically on the router. */
+  upnp?: boolean
+  /** Another server accepts connections and forwards them over the mesh. */
+  via?: string
+  viaName?: string
+}
+
+// ---------- DNS ----------
+
+export type DNSOwner = 'console' | 'endpoint' | 'relay' | 'orphan' | ''
+
+export interface DNSRecordView {
+  id: string
+  type: string
+  name: string
+  content?: string
+  data?: Record<string, unknown>
+  proxied: boolean
+  ttl?: number
+  comment?: string
+  owner: DNSOwner
+  ownerRef?: string
+  label?: string
 }
 
 // ---------- Secrets ----------

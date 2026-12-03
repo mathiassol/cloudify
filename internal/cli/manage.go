@@ -266,6 +266,9 @@ func endpointsCmd() *cobra.Command {
 						State       string `json:"state"`
 						Message     string `json:"message"`
 						ForwardHint string `json:"forwardHint"`
+						Direct      bool   `json:"direct"`
+						UPnP        bool   `json:"upnp"`
+						ViaName     string `json:"viaName"`
 					} `json:"status"`
 				} `json:"endpoints"`
 				Configured bool `json:"configured"`
@@ -284,12 +287,27 @@ func endpointsCmd() *cobra.Command {
 					if e.Kind != "http" {
 						pub = strconv.Itoa(e.PublicPort)
 					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s:%d\t%s\t%s\n", e.ID, e.Host, e.Kind, e.Pod, e.Port, pub, e.Status.State)
+					state := e.Status.State
+					switch {
+					case e.Status.ViaName != "":
+						state += " (via " + e.Status.ViaName + ")"
+					case e.Status.Direct:
+						state += " (direct)"
+					case e.Status.UPnP:
+						state += " (upnp)"
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s:%d\t%s\t%s\n", e.ID, e.Host, e.Kind, e.Pod, e.Port, pub, state)
 				}
 				w.Flush()
 				for _, e := range res.Endpoints {
-					if e.Status.ForwardHint != "" {
-						fmt.Printf("\n%s: %s\n", e.Host, e.Status.ForwardHint)
+					if e.Status.State == "needs_forward" || e.Status.State == "error" {
+						fmt.Printf("\n%s: %s\n", e.Host, e.Status.Message)
+						if e.Status.ForwardHint != "" {
+							fmt.Printf("  %s\n", e.Status.ForwardHint)
+						}
+						if e.Kind == "tcp" {
+							fmt.Printf("  Private access meanwhile: cloudify forward %s %d\n", e.Pod, e.Port)
+						}
 					}
 				}
 			})
@@ -298,6 +316,7 @@ func endpointsCmd() *cobra.Command {
 	ls.Flags().StringVar(&pod, "pod", "", "filter by pod")
 	var addPod, kind, srv string
 	var port, publicPort int
+	var replaceDNS bool
 	add := &cobra.Command{
 		Use: "add <host>", Short: "Publish a pod port on a hostname", Args: cobra.ExactArgs(1),
 		Example: `  cloudify endpoints add app.example.dev --pod web --port 80
@@ -307,12 +326,12 @@ func endpointsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]any{"host": args[0], "pod": addPod, "port": port, "kind": kind, "publicPort": publicPort, "srv": srv}
+			body := map[string]any{"host": args[0], "pod": addPod, "port": port, "kind": kind, "publicPort": publicPort, "srv": srv, "replaceDns": replaceDNS}
 			var res struct {
 				Endpoint map[string]any `json:"endpoint"`
 			}
 			if err := c.Do(cmd.Context(), "POST", "/endpoints", body, &res); err != nil {
-				return err
+				return explainDNSConflict(err)
 			}
 			return output(res, func() {
 				if kind == "http" {
@@ -328,6 +347,7 @@ func endpointsCmd() *cobra.Command {
 	add.Flags().StringVar(&kind, "kind", "http", "http | tcp | udp")
 	add.Flags().IntVar(&publicPort, "public-port", 0, "public port for tcp/udp (default: same as --port)")
 	add.Flags().StringVar(&srv, "srv", "", "SRV service name, e.g. minecraft")
+	add.Flags().BoolVar(&replaceDNS, "replace-dns", false, "replace existing DNS records on the hostname that nothing in Cloudify uses")
 	_ = add.MarkFlagRequired("pod")
 	_ = add.MarkFlagRequired("port")
 	rm := &cobra.Command{
@@ -360,7 +380,7 @@ func endpointsCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.AddCommand(ls, add, rm, zones)
+	cmd.AddCommand(ls, add, rm, zones, endpointCheckCmd())
 	return cmd
 }
 

@@ -195,6 +195,23 @@ func (c *Client) ListDNS(ctx context.Context, zoneID, name, typ string) ([]DNSRe
 	return out, err
 }
 
+// ListZoneDNS returns every record in a zone (paginated).
+func (c *Client) ListZoneDNS(ctx context.Context, zoneID string) ([]DNSRecord, error) {
+	var all []DNSRecord
+	for page := 1; page < 100; page++ {
+		var out []DNSRecord
+		env, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/zones/%s/dns_records?per_page=500&page=%d", zoneID, page), nil, &out)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, out...)
+		if env.ResultInfo == nil || page >= env.ResultInfo.TotalPages {
+			break
+		}
+	}
+	return all, nil
+}
+
 // CreateDNS creates a record.
 func (c *Client) CreateDNS(ctx context.Context, zoneID string, r DNSRecord) (DNSRecord, error) {
 	var out DNSRecord

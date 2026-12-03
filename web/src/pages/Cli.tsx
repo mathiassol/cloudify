@@ -56,6 +56,8 @@ export function Cli() {
           <Example cmd="cloudify pods ls" text="List your pods" />
           <Example cmd="cloudify nodes ls" text="Servers, and how they reach each other" />
           <Example cmd="cloudify ssh <pod>" text="Open a shell in a pod" />
+          <Example cmd="cloudify forward <pod> <port>" text="Use a pod port on this computer, privately" />
+          <Example cmd="cloudify endpoints check <host>" text="Test an endpoint like a visitor would" />
           <Example cmd="cloudify system check" text="Look for Cloudify updates" />
           <Example cmd="cloudify --help" text="Every command" />
         </div>

@@ -1,0 +1,29 @@
+priority: normal
+security: false
+summary: Smoother networking. Endpoints are reached directly on VPS servers, routed through another server when a port can't be opened, plus private port forwarding and a DNS page.
+notes: |
+  - **No more false "needs port forward":** servers that have their public IP themselves
+    (VPS and dedicated servers, e.g. Scaleway or Hetzner) are recognised. Their TCP/UDP
+    endpoints show as active, with nothing to forward.
+  - **Automatic gateway:** when a home server can't open a port (no UPnP, CGNAT), a TCP
+    endpoint is routed through another server in the cluster that has a public IP. That
+    server accepts the connections and forwards them over the mesh. If the gateway goes
+    away, the endpoint switches back by itself.
+  - **`cloudify forward <pod> <port>`:** use any pod port on your own computer, privately,
+    without publishing anything. For example, `cloudify forward minecraft 25565` and then
+    connect Minecraft to `localhost`.
+  - **`cloudify endpoints check <host>`:** tests an endpoint from your computer like a
+    visitor would (DNS, SRV, TCP and a Minecraft status ping).
+  - **DNS page and `cloudify dns`:** shows every record in your Cloudflare domains and which
+    ones Cloudify owns. Records in use are protected. Leftovers from deleted endpoints can be
+    cleaned up in one click (`cloudify dns cleanup <zone>`).
+  - **DNS conflicts can be resolved:** adding an endpoint on a name that already has records
+    lists those records, and lets you replace them (`--replace-dns` in the CLI). If anything
+    fails afterwards, the original records are restored.
+  - Deleting an endpoint also removes DNS records that were re-created later (dynamic DNS).
+  - The endpoints list shows how each endpoint is reached: public IP, router (UPnP) or
+    through another server.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

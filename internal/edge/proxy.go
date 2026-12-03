@@ -369,22 +369,6 @@ func (m *Module) serveUDP(pc net.PacketConn, id string) {
 	}
 }
 
-// exposePort tries UPnP on the pod's node and records the outcome.
-func (m *Module) exposePort(e Endpoint) {
-	lan := hardware.PrimaryIPv4()
-	proto := strings.ToUpper(e.Kind)
-	ip := m.publicIPFor(m.c.NodeID)
-	if err := m.upnpClient().Map(proto, e.PublicPort, lan, "cloudify "+e.Host); err == nil {
-		m.setStatus(e.ID, EndpointStatus{State: StateActive, UPnP: true, PublicIP: ip, Message: "port opened automatically with UPnP"})
-		return
-	} else {
-		m.log.Info("UPnP unavailable; manual port forward needed", "endpoint", e.Host, "err", err)
-	}
-	hint := fmt.Sprintf("Forward %s port %d on your router to %s:%d", proto, e.PublicPort, lan, e.PublicPort)
-	m.setStatus(e.ID, EndpointStatus{State: StateNeedsForward, PublicIP: ip, ForwardHint: hint,
-		Message: "Your router did not accept an automatic port mapping."})
-}
-
 // dynDNSLoop keeps raw endpoint A records pointing at the current public IP
 // of the pod's node (home connections change IPs).
 func (m *Module) dynDNSLoop(ctx context.Context) {
@@ -404,16 +388,26 @@ func (m *Module) dynDNSLoop(ctx context.Context) {
 		if ip == "" {
 			continue
 		}
-		if n, ok := m.nodes.Get(m.c.NodeID); ok && n.PublicIP != ip {
-			_ = m.nodes.Collection().Patch(n.ID, map[string]any{"publicIp": ip})
+		direct := hardware.IsLocalIP(ip)
+		if n, ok := m.nodes.Get(m.c.NodeID); ok && (n.PublicIP != ip || n.PublicDirect != direct) {
+			_ = m.nodes.Collection().Patch(n.ID, map[string]any{"publicIp": ip, "publicDirect": direct})
 		}
 		l, _ := m.endpoints.List()
 		for _, e := range l {
-			if e.Kind == KindHTTP || e.Status.PublicIP == ip {
+			if e.Kind == KindHTTP {
 				continue
 			}
 			p, ok := m.pods.Get(e.Pod)
 			if !ok || p.Node != m.c.NodeID {
+				continue
+			}
+			// Endpoints without a direct way in (or routed through a gateway
+			// node) are re-evaluated: a gateway may have joined or gone away.
+			if e.Status.State == StateNeedsForward || e.Status.Via != "" {
+				go m.exposePort(e)
+				continue
+			}
+			if e.Status.PublicIP == ip {
 				continue
 			}
 			if err := m.updateA(ctx, e, ip); err != nil {
@@ -445,7 +439,8 @@ func (m *Module) updateA(ctx context.Context, e Endpoint, ip string) error {
 		}
 	}
 	if len(recs) == 0 {
-		_, err = cf.CreateDNS(ctx, e.ZoneID, cloudflare.DNSRecord{Type: "A", Name: e.Host, Content: ip, Proxied: &proxied, TTL: 300})
+		_, err = cf.CreateDNS(ctx, e.ZoneID, cloudflare.DNSRecord{Type: "A", Name: e.Host, Content: ip, Proxied: &proxied, TTL: 300,
+			Comment: "Cloudify endpoint " + e.ID + " (pod " + e.Pod + ")"})
 	}
 	return err
 }

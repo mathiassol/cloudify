@@ -7,6 +7,7 @@ import {
   IconAudit,
   IconCommand,
   IconDeploy,
+  IconDNS,
   IconEndpoints,
   IconInvites,
   IconNodes,
@@ -23,6 +24,7 @@ import { Pods } from './pages/Pods'
 import { PodDetail } from './pages/PodDetail'
 import { Deploy } from './pages/Deploy'
 import { Endpoints } from './pages/Endpoints'
+import { Dns } from './pages/Dns'
 import { Secrets } from './pages/Secrets'
 import { Nodes } from './pages/Nodes'
 import { Users } from './pages/Users'
@@ -58,6 +60,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: 'pods/:id', title: 'Pod', element: <PodDetail />, requires: (a) => a.canAny('pods.view') },
   { path: 'deploy', title: 'Deploy', element: <Deploy />, nav: { group: 'workloads', icon: IconDeploy }, requires: (a) => a.can('pods.create') },
   { path: 'endpoints', title: 'Endpoints', element: <Endpoints />, nav: { group: 'workloads', icon: IconEndpoints }, requires: (a) => a.canAny('endpoints.view') },
+  { path: 'dns', title: 'DNS', element: <Dns />, nav: { group: 'workloads', icon: IconDNS }, requires: (a) => a.canAny('settings.manage') },
   { path: 'secrets', title: 'Secrets', element: <Secrets />, nav: { group: 'workloads', icon: IconSecrets }, requires: (a) => a.canAny('secrets.view') },
   { path: 'nodes', title: 'Nodes', element: <Nodes />, nav: { group: 'workloads', icon: IconNodes }, requires: (a) => a.can('nodes.view') },
   { path: 'users', title: 'Users', element: <Users />, nav: { group: 'access', icon: IconUsers }, requires: (a) => a.canAny('users.view') },

@@ -35,17 +35,20 @@ const OfflineAfter = 50 * time.Second
 
 // Node is a cluster member.
 type Node struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Hardware    hardware.Info     `json:"hardware"`
-	SubnetIndex int               `json:"subnetIndex"`
-	Addresses   []string          `json:"addresses,omitempty"` // peer addrs host:port
-	LanIP       string            `json:"lanIp,omitempty"`
-	PublicIP    string            `json:"publicIp,omitempty"`
-	Version     string            `json:"version,omitempty"` // set by the node itself (omitted by the join record)
-	JoinedAt    time.Time         `json:"joinedAt"`
-	LastSeen    time.Time         `json:"lastSeen"`
-	Labels      map[string]string `json:"labels,omitempty"`
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Hardware    hardware.Info `json:"hardware"`
+	SubnetIndex int           `json:"subnetIndex"`
+	Addresses   []string      `json:"addresses,omitempty"` // peer addrs host:port
+	LanIP       string        `json:"lanIp,omitempty"`
+	PublicIP    string        `json:"publicIp,omitempty"`
+	// PublicDirect: the public IP is on this server itself (no NAT router),
+	// so it can accept incoming connections without port forwarding.
+	PublicDirect bool              `json:"publicDirect,omitempty"`
+	Version      string            `json:"version,omitempty"` // set by the node itself (omitted by the join record)
+	JoinedAt     time.Time         `json:"joinedAt"`
+	LastSeen     time.Time         `json:"lastSeen"`
+	Labels       map[string]string `json:"labels,omitempty"`
 	// Mesh (WireGuard) identity and how to reach this node.
 	WGPublicKey   string   `json:"wgPublicKey,omitempty"`
 	MeshEndpoints []string `json:"meshEndpoints,omitempty"` // UDP candidates ip:port
@@ -138,6 +141,7 @@ func (m *Module) register(ctx context.Context) error {
 	n.Version = version.Version
 	n.LanIP = hardware.PrimaryIPv4()
 	n.PublicIP = hw.PublicIP
+	n.PublicDirect = n.PublicIP != "" && hardware.IsLocalIP(n.PublicIP)
 	n.Addresses = m.c.Cfg.AdvertiseAddrs
 	if m.AddressHook != nil {
 		n.Addresses = append(m.AddressHook(), n.Addresses...)

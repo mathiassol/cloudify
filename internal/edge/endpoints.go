@@ -36,12 +36,18 @@ const (
 
 // EndpointStatus is maintained by the pod's node.
 type EndpointStatus struct {
-	State       string    `json:"state"`
-	Message     string    `json:"message,omitempty"`
-	ForwardHint string    `json:"forwardHint,omitempty"`
-	PublicIP    string    `json:"publicIp,omitempty"`
-	UPnP        bool      `json:"upnp,omitempty"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	State       string `json:"state"`
+	Message     string `json:"message,omitempty"`
+	ForwardHint string `json:"forwardHint,omitempty"`
+	PublicIP    string `json:"publicIp,omitempty"` // where DNS points
+	UPnP        bool   `json:"upnp,omitempty"`
+	// Direct: the pod's server has the public IP itself (no router to pass).
+	Direct bool `json:"direct,omitempty"`
+	// Via: the node that accepts connections for this endpoint when the pod's
+	// own server cannot (forwarded to the pod over the cluster mesh).
+	Via       string    `json:"via,omitempty"`
+	ViaName   string    `json:"viaName,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
 }
 
 // Endpoint publishes a pod port on a hostname.
@@ -71,6 +77,9 @@ type CreateInput struct {
 	Port       int    `json:"port"`
 	PublicPort int    `json:"publicPort,omitempty"`
 	SRV        string `json:"srv,omitempty"`
+	// ReplaceDNS removes existing records on the hostname that are not used
+	// by anything in Cloudify (instead of failing with dns_conflict).
+	ReplaceDNS bool `json:"replaceDns,omitempty"`
 }
 
 // reservedPorts cannot be used as public TCP/UDP ports.
@@ -122,7 +131,7 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 	ep := Endpoint{ID: ids.New(), Host: in.Host, Kind: in.Kind, Pod: pod.Name, Port: in.Port, PublicPort: in.PublicPort, SRV: in.SRV,
 		CreatedAt: time.Now().UTC(), CreatedBy: by, Status: EndpointStatus{State: StatePending, UpdatedAt: time.Now().UTC()}}
 	if m.Configured() {
-		if err := m.publishDNS(ctx, &ep, pod); err != nil {
+		if err := m.publishDNS(ctx, &ep, pod, in.ReplaceDNS); err != nil {
 			return nil, err
 		}
 	} else {
@@ -137,8 +146,10 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 }
 
 // publishDNS creates the records for ep; on any failure it deletes the
-// records it created so no partial state is left behind.
-func (m *Module) publishDNS(ctx context.Context, ep *Endpoint, pod pods.Pod) error {
+// records it created (and restores ones it replaced) so no partial state is
+// left behind. Existing records on the name fail with dns_conflict (listing
+// them) unless replace is set and none of them is in use by Cloudify.
+func (m *Module) publishDNS(ctx context.Context, ep *Endpoint, pod pods.Pod, replace bool) error {
 	cf, err := m.CF()
 	if err != nil {
 		return err
@@ -153,18 +164,42 @@ func (m *Module) publishDNS(ctx context.Context, ep *Endpoint, pod pods.Pod) err
 	}
 	ep.Zone, ep.ZoneID = zone.Name, zone.ID
 	var created []string
+	var replaced []cloudflare.DNSRecord
 	rollback := func() {
 		for _, id := range created {
 			_ = cf.DeleteDNS(context.Background(), zone.ID, id)
 		}
+		for _, r := range replaced {
+			r.ID = ""
+			_, _ = cf.CreateDNS(context.Background(), zone.ID, r)
+		}
 	}
-	existing, err := cf.ListDNS(ctx, zone.ID, ep.Host, "")
+	conflicts, err := m.dnsConflicts(ctx, cf, zone.ID, ep)
 	if err != nil {
 		return err
 	}
-	for _, r := range existing {
-		if r.Type == "CNAME" || r.Type == "A" || r.Type == "AAAA" {
-			return api.Conflict("%s already has a %s record in Cloudflare; remove it first", ep.Host, r.Type)
+	if len(conflicts) > 0 {
+		for _, c := range conflicts {
+			if c.protected() {
+				return api.E(http.StatusConflict, "dns_in_use", "%s already has a %s record used by %s", c.Name, c.Type, c.Label).
+					WithDetails(map[string]any{"records": conflicts})
+			}
+		}
+		if !replace {
+			return api.E(http.StatusConflict, "dns_conflict", "%s already has DNS records in Cloudflare", ep.Host).
+				WithDetails(map[string]any{"records": conflicts})
+		}
+		for _, c := range conflicts {
+			var proxied *bool
+			if c.Type != "SRV" {
+				p := c.Proxied
+				proxied = &p
+			}
+			if err := cf.DeleteDNS(ctx, zone.ID, c.ID); err != nil {
+				rollback()
+				return fmt.Errorf("remove existing %s record: %w", c.Type, err)
+			}
+			replaced = append(replaced, cloudflare.DNSRecord{Type: c.Type, Name: c.Name, Content: c.Content, Data: c.Data, Proxied: proxied, TTL: c.TTL, Comment: c.Comment})
 		}
 	}
 	comment := "Cloudify endpoint " + ep.ID + " (pod " + ep.Pod + ")"
@@ -174,6 +209,7 @@ func (m *Module) publishDNS(ctx context.Context, ep *Endpoint, pod pods.Pod) err
 		rec, err := cf.CreateDNS(ctx, zone.ID, cloudflare.DNSRecord{Type: "CNAME", Name: ep.Host, Content: cloudflare.TunnelTarget(m.Settings().TunnelID),
 			Proxied: &proxied, TTL: 1, Comment: comment})
 		if err != nil {
+			rollback()
 			return fmt.Errorf("create DNS: %w", err)
 		}
 		created = append(created, rec.ID)
@@ -181,16 +217,18 @@ func (m *Module) publishDNS(ctx context.Context, ep *Endpoint, pod pods.Pod) err
 	default:
 		ip := m.publicIPFor(pod.Node)
 		if ip == "" {
+			rollback()
 			return api.E(http.StatusConflict, "no_public_ip", "the pod's server has no known public IPv4 address")
 		}
 		proxied := false
 		rec, err := cf.CreateDNS(ctx, zone.ID, cloudflare.DNSRecord{Type: "A", Name: ep.Host, Content: ip, Proxied: &proxied, TTL: 300, Comment: comment})
 		if err != nil {
+			rollback()
 			return fmt.Errorf("create DNS: %w", err)
 		}
 		created = append(created, rec.ID)
 		if ep.SRV != "" && ep.Kind == KindTCP {
-			srv, err := cf.CreateDNS(ctx, zone.ID, cloudflare.DNSRecord{Type: "SRV", Name: "_" + ep.SRV + "._tcp." + ep.Host, TTL: 300, Comment: comment,
+			srv, err := cf.CreateDNS(ctx, zone.ID, cloudflare.DNSRecord{Type: "SRV", Name: srvName(ep), TTL: 300, Comment: comment,
 				Data: map[string]any{"priority": 0, "weight": 5, "port": ep.PublicPort, "target": ep.Host}})
 			if err != nil {
 				rollback()
@@ -205,16 +243,35 @@ func (m *Module) publishDNS(ctx context.Context, ep *Endpoint, pod pods.Pod) err
 }
 
 func (m *Module) unpublishDNS(ctx context.Context, ep Endpoint) {
-	if len(ep.DNSRecords) == 0 || ep.ZoneID == "" {
+	if ep.ZoneID == "" {
 		return
 	}
 	cf, err := m.CF()
 	if err != nil {
 		return
 	}
+	done := map[string]bool{}
 	for _, id := range ep.DNSRecords {
+		done[id] = true
 		if err := cf.DeleteDNS(ctx, ep.ZoneID, id); err != nil {
 			m.log.Warn("delete DNS record", "endpoint", ep.ID, "record", id, "err", err)
+		}
+	}
+	// Records re-created later (dynamic DNS, gateway changes) carry the
+	// endpoint id in their comment: remove those too.
+	names := []string{ep.Host}
+	if ep.SRV != "" {
+		names = append(names, srvName(&ep))
+	}
+	for _, name := range names {
+		recs, err := cf.ListDNS(ctx, ep.ZoneID, name, "")
+		if err != nil {
+			continue
+		}
+		for _, r := range recs {
+			if !done[r.ID] && strings.HasPrefix(r.Comment, "Cloudify endpoint "+ep.ID) {
+				_ = cf.DeleteDNS(ctx, ep.ZoneID, r.ID)
+			}
 		}
 	}
 }
@@ -328,7 +385,8 @@ func (m *Module) setStatus(id string, st EndpointStatus) {
 		return
 	}
 	old := ep.Status
-	if old.State == st.State && old.Message == st.Message && old.ForwardHint == st.ForwardHint && old.PublicIP == st.PublicIP && old.UPnP == st.UPnP {
+	st.UpdatedAt = old.UpdatedAt
+	if old == st {
 		return
 	}
 	st.UpdatedAt = time.Now().UTC()

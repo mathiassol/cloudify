@@ -63,6 +63,9 @@ type Module struct {
 	nodes     *nodes.Module
 	endpoints store.Collection[Endpoint]
 
+	// PortMapper and IsLocalIP override UPnP and interface checks (tests).
+	PortMapper func(proto string, port int, lan, desc string) error
+	IsLocalIP  func(ip string) bool
 	// RemoteDial reaches pods hosted on other nodes.
 	RemoteDial PodDialer
 	// CFBase overrides the Cloudflare API base URL (tests).
@@ -462,6 +465,7 @@ func (m *Module) Routes(r chi.Router) {
 		r.Delete("/{id}", api.Handler(m.handleDelete))
 	})
 	r.With(authz.Authenticated).Get("/zones", api.Handler(m.handleZones))
+	m.dnsRoutes(r)
 }
 
 func (m *Module) handleCluster(w http.ResponseWriter, r *http.Request) error {

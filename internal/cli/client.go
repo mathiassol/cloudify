@@ -85,6 +85,7 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+	Details json.RawMessage
 }
 
 func (e *APIError) Error() string {
@@ -119,13 +120,14 @@ func (c *Client) req(ctx context.Context, method, path string, body io.Reader, c
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		var e struct {
 			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
+				Code    string          `json:"code"`
+				Message string          `json:"message"`
+				Details json.RawMessage `json:"details"`
 			} `json:"error"`
 		}
 		ae := &APIError{Status: resp.StatusCode}
 		if json.Unmarshal(b, &e) == nil {
-			ae.Code, ae.Message = e.Error.Code, e.Error.Message
+			ae.Code, ae.Message, ae.Details = e.Error.Code, e.Error.Message, e.Error.Details
 		} else {
 			ae.Message = strings.TrimSpace(string(b))
 		}

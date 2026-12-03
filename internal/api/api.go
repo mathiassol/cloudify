@@ -21,6 +21,8 @@ type ErrorBody struct {
 type ErrorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Details is optional structured context (e.g. the conflicting DNS records).
+	Details any `json:"details,omitempty"`
 }
 
 // Err is a typed API error that handlers can return.
@@ -28,6 +30,14 @@ type Err struct {
 	Status  int
 	Code    string
 	Message string
+	Details any
+}
+
+// WithDetails returns a copy of e carrying structured details.
+func (e *Err) WithDetails(d any) *Err {
+	c := *e
+	c.Details = d
+	return &c
 }
 
 func (e *Err) Error() string { return e.Code + ": " + e.Message }
@@ -66,7 +76,7 @@ func Error(w http.ResponseWriter, status int, code, msg string) {
 func Fail(w http.ResponseWriter, err error) {
 	var e *Err
 	if errors.As(err, &e) {
-		Error(w, e.Status, e.Code, e.Message)
+		JSON(w, e.Status, ErrorBody{Error: ErrorDetail{Code: e.Code, Message: e.Message, Details: e.Details}})
 		return
 	}
 	Error(w, http.StatusInternalServerError, "internal", err.Error())

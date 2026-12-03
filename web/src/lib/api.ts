@@ -8,11 +8,14 @@ export const API_BASE = '/api/v1'
 export class ApiError extends Error {
   status: number
   code: string
-  constructor(status: number, code: string, message: string) {
+  /** Optional structured context from the server (error.details). */
+  details?: unknown
+  constructor(status: number, code: string, message: string, details?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -77,8 +80,8 @@ export async function api<T = unknown>(path: string, opts: RequestOptions = {}):
   }
 
   if (!res.ok) {
-    const e = (data as { error?: { code?: string; message?: string } } | undefined)?.error
-    const err = new ApiError(res.status, e?.code ?? `http_${res.status}`, e?.message ?? res.statusText ?? 'Request failed')
+    const e = (data as { error?: { code?: string; message?: string; details?: unknown } } | undefined)?.error
+    const err = new ApiError(res.status, e?.code ?? `http_${res.status}`, e?.message ?? res.statusText ?? 'Request failed', e?.details)
     if (!opts.quiet && (err.code === 'unauthorized' || err.code === 'enroll_2fa_required')) {
       handlers.forEach((h) => h(err))
     }

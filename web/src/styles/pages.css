@@ -359,3 +359,35 @@
     gap: 4px;
   }
 }
+
+/* DNS page */
+.dns-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+.dns-toolbar__zone {
+  flex: 0 1 240px;
+  min-width: 160px;
+}
+.dns-toolbar__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.dns-toolbar__search .input {
+  flex: 1;
+}
+.dns-conflicts {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}

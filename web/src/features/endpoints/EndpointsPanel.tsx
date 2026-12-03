@@ -6,6 +6,7 @@ import {
   Button,
   Callout,
   CopyButton,
+  CopyField,
   Dialog,
   EmptyState,
   Field,
@@ -21,11 +22,11 @@ import {
   type Tone,
 } from '../../components'
 import { IconAdd, IconCloud, IconEndpoints, IconExternal, IconInfo, IconMore, IconTrash, IconWarning } from '../../icons'
-import { api, errorMessage } from '../../lib/api'
+import { ApiError, api, errorMessage } from '../../lib/api'
 import { relativeTime } from '../../lib/format'
 import { podPath, useEndpoints, usePods, useZones, wk } from '../../lib/pods'
 import { useAuthz } from '../../lib/session'
-import type { Endpoint, EndpointHint, EndpointKind, Pod } from '../../lib/workloads'
+import type { DNSRecordView, Endpoint, EndpointHint, EndpointKind, Pod } from '../../lib/workloads'
 
 export function endpointAddress(e: Endpoint): string {
   if (e.kind === 'http') return e.host
@@ -42,12 +43,26 @@ const STATE: Record<string, { label: string; tone: Tone }> = {
 
 export function EndpointStatus({ e, compact }: { e: Endpoint; compact?: boolean }) {
   const s = STATE[e.status?.state ?? 'pending'] ?? STATE.pending
+  const how = reachLabel(e)
   return (
-    <span className={`phase phase--${s.tone}${compact ? '' : ''}`} title={e.status?.message || undefined}>
-      <span className="phase__dot" aria-hidden />
-      {s.label}
+    <span className="stack" style={{ ['--gap' as string]: '2px', alignItems: 'flex-start' }}>
+      <span className={`phase phase--${s.tone}`} title={e.status?.message || undefined}>
+        <span className="phase__dot" aria-hidden />
+        {s.label}
+      </span>
+      {!compact && how && <span className="muted" style={{ fontSize: 12 }}>{how}</span>}
     </span>
   )
+}
+
+/** How visitors get in, in a few words ('' for HTTP and unknown). */
+export function reachLabel(e: Endpoint): string {
+  const st = e.status
+  if (!st || e.kind === 'http' || st.state !== 'active') return ''
+  if (st.viaName) return `Through ${st.viaName}`
+  if (st.direct) return 'Public IP, no forwarding'
+  if (st.upnp) return 'Opened on router (UPnP)'
+  return ''
 }
 
 /** Calm explanation when the endpoints module isn't available yet. */
@@ -57,7 +72,7 @@ export function EndpointsUnavailable() {
     <EmptyState
       icon={IconCloud}
       title="Endpoints need Cloudflare to be configured"
-      description="Endpoints publish pods on your own domain through Cloudflare: websites over a tunnel, game servers through a port on your router. Once Cloudflare is connected you can add them here."
+      description="Endpoints publish pods on your own domain through Cloudflare: websites over a tunnel, game servers and other TCP/UDP services on their own port. Once Cloudflare is connected you can add them here."
       actions={
         authz.canAny('settings.manage') && (
           <Link to="/settings" className="btn">
@@ -158,15 +173,28 @@ export function EndpointsPanel({ pod, adding: addingProp, onAdding }: { pod?: Po
   return (
     <div className="stack">
       {forwards.map((e) => (
-        <Callout key={e.id} tone="warning" icon={IconInfo} title={`One step left for ${endpointAddress(e)}`}>
-          {e.status?.forwardHint ? (
-            <>
-              Your router didn’t accept an automatic port forward. Add this rule in its admin page:
-              <div className="forward-hint mono">{e.status.forwardHint}</div>
-            </>
-          ) : (
-            e.status?.message || 'Forward the port on your router to this server.'
-          )}
+        <Callout key={e.id} tone="warning" icon={IconInfo} title={`${endpointAddress(e)} is not reachable from the internet yet`}>
+          <div className="stack" style={{ ['--gap' as string]: '10px' }}>
+            <span>{e.status?.message || 'The pod’s server cannot accept incoming connections.'}</span>
+            {e.status?.forwardHint && (
+              <span>
+                <strong>Fix it on the router:</strong> add this port forward in its admin page.
+                <span className="forward-hint mono">{e.status.forwardHint}</span>
+              </span>
+            )}
+            {e.kind === 'tcp' && (
+              <span>
+                <strong>Or without touching the router:</strong> add a server with a public IP (any small VPS) to the cluster.
+                Cloudify routes this endpoint through it automatically.
+              </span>
+            )}
+            {e.kind === 'tcp' && (
+              <span>
+                <strong>Use it privately right now</strong> from any computer with the CLI:
+                <CopyField value={`cloudify forward ${e.pod} ${e.port}`} />
+              </span>
+            )}
+          </div>
         </Callout>
       ))}
       <Panel
@@ -285,8 +313,12 @@ export function EndpointDialog({
     port: !(portNum >= 1 && portNum <= 65535) ? 'Enter a port between 1 and 65535.' : null,
   }
 
+  // Records already on the name (dns_conflict / dns_in_use), shown in place.
+  const [conflict, setConflict] = useState<{ host: string; inUse: boolean; records: DNSRecordView[] } | null>(null)
+  useEffect(() => setConflict(null), [host, kind, srv])
+
   const create = useMutation({
-    mutationFn: () =>
+    mutationFn: (replaceDns: boolean) =>
       api<{ endpoint: Endpoint }>('/endpoints', {
         method: 'POST',
         body: {
@@ -296,15 +328,24 @@ export function EndpointDialog({
           port: portNum,
           ...(kind !== 'http' && publicPort ? { publicPort: Number(publicPort) } : {}),
           ...(kind !== 'http' && srv.trim() ? { srv: srv.trim() } : {}),
+          ...(replaceDns ? { replaceDns: true } : {}),
         },
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['endpoints'] })
       qc.invalidateQueries({ queryKey: wk.endpoints(podName) })
+      qc.invalidateQueries({ queryKey: ['dns'] })
       toast.success('Endpoint added', host)
       onClose()
     },
-    onError: (e) => toast.error(e, 'Could not add the endpoint'),
+    onError: (e) => {
+      if (e instanceof ApiError && (e.code === 'dns_conflict' || e.code === 'dns_in_use')) {
+        const records = (e.details as { records?: DNSRecordView[] } | undefined)?.records ?? []
+        setConflict({ host, inUse: e.code === 'dns_in_use', records })
+        return
+      }
+      toast.error(e, 'Could not add the endpoint')
+    },
   })
 
   return (
@@ -316,20 +357,51 @@ export function EndpointDialog({
       wide
       onSubmit={() => {
         setSubmitted(true)
-        if (!errs.pod && !errs.host && !errs.port) create.mutate()
+        if (!errs.pod && !errs.host && !errs.port) create.mutate(false)
       }}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" loading={create.isPending}>
-            Add endpoint
-          </Button>
+          {conflict && !conflict.inUse ? (
+            <Button variant="primary" loading={create.isPending} onClick={() => create.mutate(true)}>
+              Replace and add
+            </Button>
+          ) : (
+            <Button type="submit" variant="primary" loading={create.isPending} disabled={!!conflict}>
+              Add endpoint
+            </Button>
+          )}
         </>
       }
     >
       <div className="stack">
+        {conflict && (
+          <Callout
+            tone={conflict.inUse ? 'danger' : 'warning'}
+            icon={IconWarning}
+            title={conflict.inUse ? `${conflict.host} is already used by Cloudify` : `${conflict.host} already has DNS records`}
+          >
+            <div className="stack" style={{ ['--gap' as string]: '8px' }}>
+              <ul className="dns-conflicts">
+                {conflict.records.map((r) => (
+                  <li key={r.id}>
+                    <span className="mono">
+                      {r.type} {r.name} → {dnsValue(r)}
+                    </span>
+                    <span className="muted"> · {r.label || 'not created by Cloudify'}</span>
+                  </li>
+                ))}
+              </ul>
+              <span>
+                {conflict.inUse
+                  ? 'Pick another address, or remove what uses this one first.'
+                  : 'Replace them to publish here. The old records are deleted from Cloudflare, so anything that relied on them stops resolving.'}
+              </span>
+            </div>
+          </Callout>
+        )}
         {!pod && (
           <Field label="Pod" error={submitted ? errs.pod : null}>
             <Select value={podName} onChange={(e) => setPodName(e.target.value)}>
@@ -435,4 +507,10 @@ export function EndpointDialog({
 function defaultSub(podName?: string, hint?: EndpointHint): string {
   if (hint?.srv === 'minecraft') return 'mc'
   return podName ?? ''
+}
+
+/** Value of a DNS record for display (SRV shows target:port). */
+export function dnsValue(r: DNSRecordView): string {
+  if (r.type === 'SRV' && r.data) return `${String(r.data.target ?? '')}:${String(r.data.port ?? '')}`
+  return r.content ?? ''
 }

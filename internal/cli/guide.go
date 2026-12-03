@@ -52,8 +52,14 @@ inside the pod (e.g. nohup … &) and poll with exec.
 ## Publish
   cloudify endpoints add app.example.dev --pod api --port 3000            # HTTPS via Cloudflare
   cloudify endpoints add mc.example.dev --pod mc --port 25565 --kind tcp --srv minecraft
-TCP/UDP endpoints need the port forwarded on the user's router; Cloudify tries
-UPnP automatically and reports a forwardHint in ` + "`cloudify endpoints ls`" + ` if not.
+TCP/UDP endpoints are reached directly when the server has its own public IP
+(VPS), via UPnP on home routers, or through another cluster server with a public
+IP (automatic). Otherwise ` + "`cloudify endpoints ls`" + ` shows a forwardHint for the router.
+  cloudify endpoints check mc.example.dev       # test from this machine (DNS, TCP, Minecraft ping)
+  cloudify forward <pod> 25565                  # private access on localhost, nothing public
+  cloudify endpoints add … --replace-dns        # replace stale records on the name
+  cloudify dns ls example.dev                   # records and which ones Cloudify owns
+  cloudify dns cleanup example.dev              # remove leftovers of deleted endpoints
 
 ## Secrets
   cloudify secrets set DB_PASSWORD --scope pod --target api --value '…'

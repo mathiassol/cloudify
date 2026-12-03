@@ -8,8 +8,10 @@ they become **equal peers**: unplug any server and the rest keep running.
 - **Pods** with the isolation you choose: containers (runc), sandboxes (gVisor) or full
   KVM virtual machines — each with a terminal, file manager, logs, SSH and SFTP.
 - **Public endpoints** on any of your Cloudflare domains: HTTPS through Cloudflare Tunnel
-  (no port forwarding), raw TCP/UDP for game servers via DNS + UPnP, dynamic DNS for
-  home IPs.
+  (no port forwarding), raw TCP/UDP for game servers: direct on servers with a public IP,
+  UPnP on home routers, or routed through another server of the cluster that has a public
+  IP. Dynamic DNS for home IPs, a DNS page that shows which records Cloudify owns and
+  cleans up leftovers, and `cloudify forward` for private access to any pod port.
 - **App catalog**: Minecraft Java (Vanilla/Paper/Fabric/Forge/NeoForge/Quilt/Purpur with
   Modrinth mods), static sites, Node.js and Python apps from git, PostgreSQL, Redis,
   Ubuntu dev boxes and VMs — or any image.
@@ -102,6 +104,8 @@ cloudify deploy minecraft-java --name mc \
 cloudify exec mc -- rcon-cli list
 cloudify cp ./mods/extra.jar mc:/data/mods/
 cloudify ssh mc
+cloudify endpoints check mc.example.dev          # test it like a player would
+cloudify forward mc 25565                        # or play privately via localhost:25565
 cloudify invites create --note "Alex" --grant 'pods.*@pod:mc'   # one-time link for a friend
 ```
 

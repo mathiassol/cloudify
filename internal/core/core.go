@@ -99,6 +99,18 @@ func (c *Core) Modules() []Module { return c.modules }
 // SetAuthenticator installs the request authenticator (auth module).
 func (c *Core) SetAuthenticator(a Authenticator) { c.auth = a }
 
+// Auditor records security-relevant actions (implemented by the auth module).
+type Auditor interface {
+	Audit(r *http.Request, action, target string, details map[string]any)
+}
+
+// Audit records an action in the audit log when an auditor is installed.
+func (c *Core) Audit(r *http.Request, action, target string, details map[string]any) {
+	if a, ok := c.auth.(Auditor); ok {
+		a.Audit(r, action, target, details)
+	}
+}
+
 // WrapFront adds a middleware around the whole HTTP handler (applied in order).
 func (c *Core) WrapFront(mw func(http.Handler) http.Handler) { c.front = append(c.front, mw) }
 

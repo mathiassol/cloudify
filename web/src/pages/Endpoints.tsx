@@ -14,7 +14,7 @@ export function Endpoints() {
     <>
       <PageHeader
         title="Endpoints"
-        description="Public addresses on your domain that route to pods: websites through the Cloudflare tunnel, game servers through a port on your router."
+        description="Public addresses on your domain that route to pods: websites through the Cloudflare tunnel, game servers and other TCP/UDP services on their own port."
         actions={
           canManage &&
           !q.data?.unavailable &&
