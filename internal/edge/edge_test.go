@@ -226,3 +226,45 @@ func TestTCPRelay(t *testing.T) {
 		t.Fatalf("relay: %q %v", line, err)
 	}
 }
+
+func TestNodeRelayTunnelResumes(t *testing.T) {
+	e := newEnv(t)
+	e.configure(t)
+	ctx := context.Background()
+	before := len(e.fake.Tunnels)
+	// A failure part-way (tunnel created, config failed) must resume later
+	// without creating a second tunnel.
+	e.fake.FailTunnelConfig = 1
+	if _, _, ok := e.m.provisionNodeTunnel(ctx, e.m.Settings()); ok {
+		t.Fatal("expected the first attempt to fail")
+	}
+	if len(e.fake.Tunnels) != before+1 {
+		t.Fatalf("tunnels = %d, want %d", len(e.fake.Tunnels), before+1)
+	}
+	st, host, ok := e.m.provisionNodeTunnel(ctx, e.m.Settings())
+	if !ok || host != "cfy-n1.example.dev" || st.Token == "" {
+		t.Fatalf("resume failed: %+v %q %v", st, host, ok)
+	}
+	if len(e.fake.Tunnels) != before+1 {
+		t.Fatal("a second tunnel was created on retry")
+	}
+	if cfg := e.fake.Configs[st.TunnelID]; len(cfg) != 1 || cfg[0].Service != "http://127.0.0.1:7080" {
+		t.Fatalf("relay ingress %+v", cfg)
+	}
+	if rec, ok := e.fake.FindRecord("cfy-n1.example.dev", "CNAME"); !ok || rec.Content != st.TunnelID+".cfargotunnel.com" {
+		t.Fatalf("relay DNS %+v", rec)
+	}
+	// Steady state: nothing new is created.
+	if st2, _, ok := e.m.provisionNodeTunnel(ctx, e.m.Settings()); !ok || st2.TunnelID != st.TunnelID || len(e.fake.Tunnels) != before+1 {
+		t.Fatal("relay tunnel not reused")
+	}
+	// Deleted in Cloudflare: a fresh one is made.
+	delete(e.fake.Tunnels, st.TunnelID)
+	st3, _, ok := e.m.provisionNodeTunnel(ctx, e.m.Settings())
+	if !ok || st3.TunnelID == st.TunnelID {
+		t.Fatalf("deleted tunnel not replaced: %+v", st3)
+	}
+	if rec, _ := e.fake.FindRecord("cfy-n1.example.dev", "CNAME"); rec.Content != st3.TunnelID+".cfargotunnel.com" {
+		t.Fatal("relay DNS not repointed")
+	}
+}

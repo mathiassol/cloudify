@@ -22,6 +22,8 @@ type Fake struct {
 	srv     *httptest.Server
 	// FailDNSCreate makes the next DNS create fail (rollback tests).
 	FailDNSCreate int
+	// FailTunnelConfig makes the next tunnel configuration update fail.
+	FailTunnelConfig int
 	// DenyTunnels simulates a token without the Cloudflare Tunnel permission.
 	DenyTunnels bool
 	// FailDNSAfter fails the create that follows this many successful creates (-1 = off).
@@ -202,6 +204,11 @@ func (f *Fake) tunnel(w http.ResponseWriter, r *http.Request, p []string) {
 	case len(p) == 5 && p[4] == "token":
 		f.reply(w, 200, "token-for-"+p[3], "")
 	case len(p) == 5 && p[4] == "configurations" && r.Method == http.MethodPut:
+		if f.FailTunnelConfig > 0 {
+			f.FailTunnelConfig--
+			f.reply(w, 500, nil, "internal error")
+			return
+		}
 		var in struct {
 			Config struct {
 				Ingress []IngressRule `json:"ingress"`

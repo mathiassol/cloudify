@@ -15,6 +15,12 @@ notes: |
   - The LINK column in `cloudify nodes ls` and the Nodes page show each path (direct LAN,
     direct internet or relay) and its latency. `GET /api/v1/mesh` gives the details.
   - Pods are firewalled off from the mesh.
+  - After updating, each server creates its relay tunnel and a `cfy-<node-id>` DNS record in
+    your Cloudflare zone. It also asks your router for a UPnP forward of UDP 51820, if the
+    router supports that.
+  - Setup wizard: the "is the console online" check now asks Cloudflare's DNS directly, so it
+    no longer reports "not reachable" while the console already opens in your browser.
+  - Fixed: join scripts on private release channels failed the signature check.
 minUpgradeFrom: ""
 impact:
   pods: none
