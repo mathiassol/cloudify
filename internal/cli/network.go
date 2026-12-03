@@ -233,6 +233,16 @@ func checkEndpoint(ctx context.Context, ep *endpointInfo) error {
 	}
 	ok("DNS: %s → %s", ep.Host, strings.Join(ips, ", "))
 	failed := false
+	// This computer may still hold an old answer (e.g. right after an
+	// existing record was replaced): that is what games and browsers use.
+	rctx, cancel = context.WithTimeout(ctx, 6*time.Second)
+	local, lerr := net.DefaultResolver.LookupHost(rctx, ep.Host)
+	cancel()
+	if lerr == nil && len(local) > 0 && !sameSet(local, ips) {
+		bad("This computer still resolves %s to %s (an old, cached answer)", ep.Host, strings.Join(local, ", "))
+		fmt.Println("    Clear it: Windows `ipconfig /flushdns`, macOS `sudo dscacheutil -flushcache`, then restart the game/browser.")
+		failed = true
+	}
 	switch ep.Kind {
 	case "http":
 		hc := &http.Client{Timeout: 10 * time.Second}
@@ -264,7 +274,7 @@ func checkEndpoint(ctx context.Context, ep *endpointInfo) error {
 			break
 		}
 		ok("TCP %s: connected in %s", addr, time.Since(start).Round(time.Millisecond))
-		if ep.SRV == "minecraft" {
+		if ep.SRV == "minecraft" || ep.Port == 25565 {
 			if motd, err := minecraftStatus(conn, ep.Host, ep.PublicPort); err != nil {
 				bad("Minecraft: no status reply (%v)", err)
 				failed = true
@@ -437,4 +447,17 @@ func dnsCmd() *cobra.Command {
 	}
 	cmd.AddCommand(ls, rm, cleanup)
 	return cmd
+}
+
+func sameSet(a, b []string) bool {
+	seen := map[string]bool{}
+	for _, x := range a {
+		seen[x] = true
+	}
+	for _, x := range b {
+		if !seen[x] {
+			return false
+		}
+	}
+	return len(a) > 0 && len(b) > 0 && len(seen) == len(b)
 }
