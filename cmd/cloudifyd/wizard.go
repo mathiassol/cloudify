@@ -495,6 +495,7 @@ func (w *wizard) apply() error {
 		cfg.Listen = "0.0.0.0:7080"
 	}
 	cfg.Defaults()
+	cfg.UpdateKeys = append(cfg.UpdateKeys, extraKeysFromEnv()...)
 	var node *daemon.Node
 	var e *edge.Module
 	steps := []struct {

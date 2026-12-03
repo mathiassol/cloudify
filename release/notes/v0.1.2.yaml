@@ -1,0 +1,21 @@
+priority: normal
+security: false
+summary: Built-in WireGuard mesh so servers in different places form one cluster, with a Cloudflare relay fallback.
+notes: |
+  - **Servers anywhere:** a built-in WireGuard mesh (`cfymesh`, UDP 51820) connects servers
+    across homes, offices and VPSs without Tailscale or port forwarding.
+  - **Direct paths first:** the LAN when servers share a network; otherwise STUN plus NAT hole
+    punching across both routers, and a UPnP port mapping where the router allows it.
+  - **Cloudflare relay fallback:** each server gets its own small tunnel
+    (`cfy-<node>.<your-domain>`). When no direct path works (strict NAT, CGNAT), the
+    already-encrypted WireGuard packets travel through it. The mesh moves back to a direct
+    path when one becomes available. Without Cloudflare, `meshRelayHost` can point at your
+    own HTTPS reverse proxy.
+  - Joining works from behind NAT using only the console URL.
+  - The LINK column in `cloudify nodes ls` and the Nodes page show each path (direct LAN,
+    direct internet or relay) and its latency. `GET /api/v1/mesh` gives the details.
+  - Pods are firewalled off from the mesh.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

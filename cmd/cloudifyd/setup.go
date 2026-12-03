@@ -65,6 +65,7 @@ func runSetupNonInteractive(ctx context.Context, cfgPath, dataDir string, start 
 	}
 	cfg := core.Config{NodeID: ids.New(), DataDir: dataDir, PeerListen: ":7443", Listen: ni.listen}
 	cfg.Defaults()
+	cfg.UpdateKeys = append(cfg.UpdateKeys, extraKeysFromEnv()...)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	node, err := daemon.Build(cfg, log)
 	if err != nil {

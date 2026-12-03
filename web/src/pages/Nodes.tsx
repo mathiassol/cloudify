@@ -106,7 +106,10 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
               </Badge>
             )}
           </div>
-          <div className="node-card__meta">{osLine || hw.hostname}</div>
+          <div className="node-card__meta">
+            {osLine || hw.hostname}
+            {meshLabel(n) && <span className="muted"> · {meshLabel(n)}</span>}
+          </div>
         </div>
         <StatusDot tone={n.online ? 'success' : 'danger'} label={n.online ? 'Online' : `Offline, seen ${relativeTime(n.lastSeen).toLowerCase()}`} />
         {canManage && (
@@ -324,4 +327,19 @@ function AddServerDialog({ onClose }: { onClose: () => void }) {
       )}
     </Dialog>
   )
+}
+
+const meshPaths: Record<string, string> = {
+  'direct-lan': 'Direct over LAN',
+  'direct-internet': 'Direct over the internet',
+  relay: 'Relayed through Cloudflare',
+  connecting: 'Mesh connecting',
+}
+
+/** Short description of the mesh link to another server ('' for self or no mesh). */
+function meshLabel(n: NodeView): string {
+  const p = n.peer?.path
+  if (n.self || !p) return ''
+  const label = meshPaths[p] ?? p
+  return n.peer?.rttMs ? `${label}, ${Math.round(n.peer.rttMs)} ms` : label
 }

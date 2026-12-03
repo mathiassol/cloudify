@@ -69,6 +69,9 @@ type JoinRequest struct {
 	BoxKey    string        `json:"boxKey"`    // base64 X25519 for the sealed reply
 	Addresses []string      `json:"addresses"`
 	Hardware  hardware.Info `json:"hardware"`
+	// Mesh identity (optional; older joiners omit it).
+	WGPublicKey   string   `json:"wgPublicKey,omitempty"`
+	MeshEndpoints []string `json:"meshEndpoints,omitempty"`
 }
 
 // JoinBundle is the sealed reply.
@@ -85,9 +88,13 @@ type JoinBundle struct {
 
 // PeerInfo lists an existing node.
 type PeerInfo struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Addresses []string `json:"addresses"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Addresses     []string `json:"addresses"`
+	SubnetIndex   int      `json:"subnetIndex,omitempty"`
+	WGPublicKey   string   `json:"wgPublicKey,omitempty"`
+	MeshEndpoints []string `json:"meshEndpoints,omitempty"`
+	RelayHost     string   `json:"relayHost,omitempty"`
 }
 
 // Routes mounts the authenticated cluster API.
@@ -224,7 +231,8 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 	}
 	subnet := m.nodes.FreeSubnet()
 	n := nodes.Node{ID: req.NodeID, Name: strings.TrimSpace(req.Name), Hardware: req.Hardware, SubnetIndex: subnet,
-		Addresses: req.Addresses, Version: "", JoinedAt: now, LastSeen: now}
+		Addresses: req.Addresses, Version: "", JoinedAt: now, LastSeen: now,
+		WGPublicKey: req.WGPublicKey, MeshEndpoints: req.MeshEndpoints}
 	if n.Name == "" {
 		n.Name = req.NodeID
 	}
@@ -249,7 +257,8 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 		MasterKey: base64.StdEncoding.EncodeToString(m.c.Keys.Master()), SubnetIndex: subnet}
 	for _, p := range m.nodes.List() {
 		if p.ID != req.NodeID {
-			bundle.Peers = append(bundle.Peers, PeerInfo{ID: p.ID, Name: p.Name, Addresses: p.Addresses})
+			bundle.Peers = append(bundle.Peers, PeerInfo{ID: p.ID, Name: p.Name, Addresses: p.Addresses,
+				SubnetIndex: p.SubnetIndex, WGPublicKey: p.WGPublicKey, MeshEndpoints: p.MeshEndpoints, RelayHost: p.RelayHost})
 		}
 	}
 	if m.edge != nil {
@@ -326,6 +335,9 @@ type JoinOptions struct {
 	NodeID    string
 	Name      string
 	Addresses []string
+	// Mesh identity sent to the cluster (optional).
+	WGPublicKey   string
+	MeshEndpoints []string
 }
 
 // JoinResult is what a joining node needs to persist.
@@ -346,7 +358,8 @@ func Join(ctx context.Context, o JoinOptions) (*JoinResult, error) {
 		return nil, err
 	}
 	req := JoinRequest{Token: o.Token, NodeID: o.NodeID, Name: o.Name, PublicKey: base64.StdEncoding.EncodeToString(pub),
-		BoxKey: base64.StdEncoding.EncodeToString(boxPub[:]), Addresses: o.Addresses, Hardware: hardware.Detect(ctx)}
+		BoxKey: base64.StdEncoding.EncodeToString(boxPub[:]), Addresses: o.Addresses, Hardware: hardware.Detect(ctx),
+		WGPublicKey: o.WGPublicKey, MeshEndpoints: o.MeshEndpoints}
 	body, _ := json.Marshal(req)
 	var lastErr error
 	try := func(url string, client *http.Client) (*JoinResult, error) {
@@ -518,4 +531,15 @@ func (m *Module) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	fmt.Fprintf(w, "#!/bin/sh\nCLOUDIFY_URL=%s\nexport CLOUDIFY_URL\n", shellQuote(m.baseURL(r)))
 	_, _ = w.Write(InstallScript)
+}
+
+// MeshPeers returns the peers that have a mesh identity.
+func (b JoinBundle) MeshPeers() []PeerInfo {
+	var out []PeerInfo
+	for _, p := range b.Peers {
+		if p.WGPublicKey != "" && p.SubnetIndex > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
 }

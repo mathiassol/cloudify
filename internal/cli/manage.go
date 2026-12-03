@@ -492,6 +492,10 @@ func nodesCmd() *cobra.Command {
 					} `json:"hardware"`
 					LanIP    string `json:"lanIp"`
 					PublicIP string `json:"publicIp"`
+					Peer     *struct {
+						Path  string  `json:"path"`
+						RTTMs float64 `json:"rttMs"`
+					} `json:"peer"`
 				} `json:"nodes"`
 			}
 			if err := c.Do(cmd.Context(), "GET", "/nodes", nil, &res); err != nil {

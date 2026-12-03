@@ -276,6 +276,16 @@ export interface NodeView {
   cordoned?: boolean
   online: boolean
   self: boolean
+  peer?: PeerLink
+}
+
+/** How this server reaches another one. */
+export interface PeerLink {
+  connected: boolean
+  lastSync?: string
+  /** Mesh path: direct-lan | direct-internet | relay | connecting; absent without the mesh. */
+  path?: string
+  rttMs?: number
 }
 
 export interface JoinToken {

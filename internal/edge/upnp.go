@@ -84,3 +84,20 @@ func (u *upnpClient) Map(proto string, port int, lanIP, desc string) error {
 	}
 	return last
 }
+
+var upnpInit sync.Mutex
+
+func (m *Module) upnpClient() *upnpClient {
+	upnpInit.Lock()
+	defer upnpInit.Unlock()
+	if m.upnp == nil {
+		m.upnp = newUPnP()
+	}
+	return m.upnp
+}
+
+// MapUDP asks the router (UPnP) to forward a UDP port to this server; the
+// mesh uses it so other sites can reach this node directly.
+func (m *Module) MapUDP(port int, lanIP, desc string) error {
+	return m.upnpClient().Map("UDP", port, lanIP, desc)
+}

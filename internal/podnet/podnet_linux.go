@@ -96,6 +96,8 @@ table inet cloudify {
   chain forward {
     type filter hook forward priority filter - 5; policy accept;
     iifname "%[3]s" oifname "%[3]s" drop
+    iifname "%[3]s" oifname "cfymesh" drop
+    iifname "cfymesh" oifname "%[3]s" drop
     iifname "%[3]s" accept
     oifname "%[3]s" ct state established,related accept
   }

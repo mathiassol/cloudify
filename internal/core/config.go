@@ -24,6 +24,12 @@ type Config struct {
 	AdvertiseAddrs []string `json:"advertiseAddrs,omitempty"`
 	// SubnetIndex is the node pod subnet (10.89.N.0/24) assigned at join.
 	SubnetIndex int `json:"subnetIndex,omitempty"`
+	// MeshPort is the WireGuard mesh UDP port (default 51820).
+	MeshPort int `json:"meshPort,omitempty"`
+	// MeshRelayHost is a public HTTPS hostname that reaches this node's HTTP
+	// port (your own reverse proxy). It serves as this node's mesh relay when
+	// Cloudflare is not configured; otherwise Cloudify creates one itself.
+	MeshRelayHost string `json:"meshRelayHost,omitempty"`
 	// UpdateURL overrides the release source (static mirror: <url>/index.json).
 	UpdateURL string `json:"updateUrl,omitempty"`
 	// UpdateKeys are extra trusted release signing keys (base64 Ed25519).

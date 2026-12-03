@@ -34,6 +34,15 @@ func (m *Module) hostRouter(next http.Handler) http.Handler {
 			return
 		}
 		s := m.Settings()
+		if rh := m.NodeRelayHost(); rh != "" && host == rh {
+			// The node relay hostname only serves the mesh relay.
+			if r.URL.Path == "/api/v1/mesh/relay" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
 		if s.ConsoleHost == "" || host == s.ConsoleHost || m.c.Cfg.Dev || host == "localhost" || host == "127.0.0.1" {
 			next.ServeHTTP(w, r)
 			return
@@ -365,10 +374,7 @@ func (m *Module) exposePort(e Endpoint) {
 	lan := hardware.PrimaryIPv4()
 	proto := strings.ToUpper(e.Kind)
 	ip := m.publicIPFor(m.c.NodeID)
-	if m.upnp == nil {
-		m.upnp = newUPnP()
-	}
-	if err := m.upnp.Map(proto, e.PublicPort, lan, "cloudify "+e.Host); err == nil {
+	if err := m.upnpClient().Map(proto, e.PublicPort, lan, "cloudify "+e.Host); err == nil {
 		m.setStatus(e.ID, EndpointStatus{State: StateActive, UPnP: true, PublicIP: ip, Message: "port opened automatically with UPnP"})
 		return
 	} else {

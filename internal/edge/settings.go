@@ -82,6 +82,8 @@ type Module struct {
 	tunnelMu    sync.Mutex
 	statusMu    sync.Mutex
 	tunnelErr   string
+	nodeTunnel  connector
+	relayHost   string
 	runCtx      context.Context
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
@@ -125,6 +127,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.watch(ctx)
 	go m.dynDNSLoop(ctx)
 	go m.ensureTunnel(ctx)
+	go m.nodeTunnelLoop(ctx)
 	return nil
 }
 
@@ -134,6 +137,9 @@ func (m *Module) Stop(ctx context.Context) error {
 	}
 	if m.tunnel != nil {
 		m.tunnel.detach() // a systemd-managed connector keeps running across restarts
+	}
+	if m.nodeTunnel != nil {
+		m.nodeTunnel.detach()
 	}
 	m.mu.Lock()
 	for k, l := range m.listeners {
@@ -295,7 +301,7 @@ func (m *Module) ensureTunnel(ctx context.Context) {
 		return
 	}
 	m.setTunnelErr("")
-	m.tunnel = newConnector(m.log, bin, string(tok), m.c.Cfg.DataPath("tunnel.sha256"))
+	m.tunnel = newConnector(m.log, bin, string(tok), m.c.Cfg.DataPath("tunnel.sha256"), tunnelUnit)
 	m.tunnel.start(ctx)
 	m.log.Info("cloudflare tunnel connector started", "tunnel", s.TunnelID)
 }

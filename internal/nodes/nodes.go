@@ -46,8 +46,12 @@ type Node struct {
 	JoinedAt    time.Time         `json:"joinedAt"`
 	LastSeen    time.Time         `json:"lastSeen"`
 	Labels      map[string]string `json:"labels,omitempty"`
-	Cordoned    bool              `json:"cordoned,omitempty"`
-	Removed     bool              `json:"removed,omitempty"`
+	// Mesh (WireGuard) identity and how to reach this node.
+	WGPublicKey   string   `json:"wgPublicKey,omitempty"`
+	MeshEndpoints []string `json:"meshEndpoints,omitempty"` // UDP candidates ip:port
+	RelayHost     string   `json:"relayHost,omitempty"`     // Cloudflare relay hostname
+	Cordoned      bool     `json:"cordoned,omitempty"`
+	Removed       bool     `json:"removed,omitempty"`
 }
 
 // Online reports heartbeat freshness.
@@ -72,6 +76,10 @@ type Module struct {
 	mu     sync.Mutex
 	hw     hardware.Info
 
+	// AddressHook returns extra peer addresses to advertise first (mesh module).
+	AddressHook func() []string
+	// MeshStatus reports the mesh path to a node (mesh module).
+	MeshStatus func(id string) (path string, rtt time.Duration)
 	// PeerStatus reports peer link state (set by the cluster module).
 	PeerStatus func(id string) (bool, time.Time)
 }
@@ -131,6 +139,9 @@ func (m *Module) register(ctx context.Context) error {
 	n.LanIP = hardware.PrimaryIPv4()
 	n.PublicIP = hw.PublicIP
 	n.Addresses = m.c.Cfg.AdvertiseAddrs
+	if m.AddressHook != nil {
+		n.Addresses = append(m.AddressHook(), n.Addresses...)
+	}
 	n.LastSeen = time.Now().UTC()
 	n.Removed = false
 	if m.c.Cfg.SubnetIndex > 0 {
@@ -224,6 +235,13 @@ func (m *Module) view(n Node) View {
 		if !ls.IsZero() {
 			v.Peer.LastSync = &ls
 		}
+		if m.MeshStatus != nil {
+			path, rtt := m.MeshStatus(n.ID)
+			v.Peer.Path = path
+			if rtt > 0 {
+				v.Peer.RTTMs = float64(rtt.Microseconds()) / 1000
+			}
+		}
 	}
 	return v
 }
@@ -285,6 +303,9 @@ func (m *Module) handlePatch(w http.ResponseWriter, r *http.Request) error {
 type PeerLink struct {
 	Connected bool       `json:"connected"`
 	LastSync  *time.Time `json:"lastSync,omitempty"`
+	// Path is how the mesh reaches the node: direct-lan, direct-internet, relay, connecting or "" (no mesh).
+	Path  string  `json:"path,omitempty"`
+	RTTMs float64 `json:"rttMs,omitempty"`
 }
 
 // IsOnline reports liveness as seen from this node: a live peer link means
@@ -305,4 +326,12 @@ func (m *Module) IsOnline(id string) bool {
 		return time.Since(n.LastSeen) < 20*time.Second
 	}
 	return n.Online(time.Now())
+}
+
+// MeshIP is the node's address on the WireGuard mesh (10.88.0.<subnet>).
+func (n *Node) MeshIP() string {
+	if n.SubnetIndex <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("10.88.0.%d", n.SubnetIndex)
 }

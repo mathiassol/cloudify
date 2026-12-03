@@ -68,7 +68,25 @@ curl -fsSL https://console.example.dev/join/cfy_join_… | sudo bash
 ```
 
 The new server receives the cluster keys end-to-end encrypted (pinned to the cluster CA)
-and starts replicating immediately.
+and starts replicating immediately. Servers do not need to share a network: see below.
+
+### Servers in different places
+
+Servers find each other over a built-in WireGuard mesh (`cfymesh`, 10.88.0.0/16, UDP 51820),
+so a server at home and one at a friend's place or in a VPS form one cluster without
+Tailscale or port forwarding:
+
+1. **Direct LAN** when servers share a network.
+2. **Direct over the internet**: each server learns its public address with STUN and both
+   sides punch through their NATs (and ask the router for a UPnP port mapping).
+3. **Cloudflare relay** when no direct path works (strict/CGNAT): every server gets its own
+   small tunnel (`cfy-<node>.<your-domain>`) and the already-encrypted WireGuard packets ride
+   a WebSocket through it. Without Cloudflare you can point `meshRelayHost` in
+   `/etc/cloudify/cloudifyd.json` at your own HTTPS reverse proxy instead.
+
+The mesh switches paths automatically and upgrades back to direct when it can.
+`cloudify nodes ls` (LINK column) and the console's Nodes page show the current path and
+latency; `GET /api/v1/mesh` has the details. Pods cannot reach the mesh.
 
 ## CLI
 
@@ -118,6 +136,9 @@ with two or more servers have no console downtime at all. See [docs/RELEASING.md
 - State: SQLite per node; every top-level field is a last-writer-wins register ordered
   by hybrid logical clocks, replicated peer-to-peer with version-vector deltas.
 - Public HTTP: one Cloudflare Tunnel per cluster, every node runs a connector (HA).
+- Node-to-node: userspace WireGuard (wireguard-go) with a custom bind that multiplexes
+  WireGuard, STUN and authenticated disco probes on one UDP socket and falls back to a
+  per-node Cloudflare tunnel relay; peer links prefer the mesh address.
 
 See `docs/superpowers/specs/2026-12-02-cloudify-design.md` for the full design.
 

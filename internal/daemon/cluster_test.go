@@ -20,6 +20,8 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/keyring"
+	"github.com/mathiassol/cloudify/internal/mesh"
+	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/pods/rt"
 	"github.com/mathiassol/cloudify/internal/snapshots"
@@ -92,8 +94,12 @@ func joinNode(t *testing.T, via *testNode, id string) *testNode {
 	t.Helper()
 	cfg := nodeCfg(t, id)
 	cm := via.n.Core.Module("cluster").(*cluster.Module)
+	wgPub, err := mesh.PrepareJoin(cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := cluster.Join(context.Background(), cluster.JoinOptions{Token: joinToken(t, via.n), CAFP: cm.PKI().CAFingerprint(),
-		Peers: []string{via.cfg.PeerListen}, NodeID: id, Name: id, Addresses: cfg.AdvertiseAddrs})
+		Peers: []string{via.cfg.PeerListen}, NodeID: id, Name: id, Addresses: cfg.AdvertiseAddrs, WGPublicKey: wgPub})
 	if err != nil {
 		t.Fatalf("join %s: %v", id, err)
 	}
@@ -105,6 +111,9 @@ func joinNode(t *testing.T, via *testNode, id string) *testNode {
 	mk, _ := base64.StdEncoding.DecodeString(b.MasterKey)
 	if err := keyring.Save(filepath.Join(keys, "master.key"), mk); err != nil {
 		t.Fatal(err)
+	}
+	if n, ok := via.n.Core.Module("nodes").(*nodes.Module).Get(id); !ok || n.WGPublicKey != wgPub {
+		t.Fatalf("join did not record the mesh key: %+v", n)
 	}
 	cfg.SubnetIndex = b.SubnetIndex
 	return startNode(t, cfg)

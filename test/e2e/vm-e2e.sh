@@ -86,7 +86,7 @@ $SSH root@$NET.12 'cloud-init status --wait >/dev/null 2>&1 || true'
 
 log "server 1: one-line install"
 $SSH root@$NET.11 "curl -fsSL http://$NET.1:8000/install.sh | CLOUDIFY_URL=http://$NET.1:8000 CLOUDIFY_EXTRA_KEYS=$TESTPUB CLOUDIFY_NO_SETUP=1 bash" || fail "install on server 1"
-$SSH root@$NET.11 "cloudifyd setup --owner admin:supersecret123 --listen 0.0.0.0:7080 --token-file /root/token" || fail "setup"
+$SSH root@$NET.11 "CLOUDIFY_EXTRA_KEYS=$TESTPUB cloudifyd setup --owner admin:supersecret123 --listen 0.0.0.0:7080 --token-file /root/token" || fail "setup"
 TOKEN=$($SSH root@$NET.11 cat /root/token)
 export CLOUDIFY_CONFIG="$WORK/cli.json"; rm -f "$CLOUDIFY_CONFIG"
 for i in $(seq 1 30); do $CLI login "http://$NET.11:7080" --token "$TOKEN" --name n1 >/dev/null 2>&1 && break; sleep 2; done

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -248,6 +249,25 @@ func (m *Module) addresses(id string) []string {
 	last := m.lastAddr[id]
 	m.mu.Unlock()
 	addrs := append([]string{}, n.Addresses...)
+	// A node with a mesh identity is reachable on its (deterministic) mesh IP
+	// even before it has advertised it, e.g. right after joining from behind
+	// a NAT. Try it first when the mesh has a path, last while connecting.
+	if n.WGPublicKey != "" && n.MeshIP() != "" && m.nodes.MeshStatus != nil {
+		if path, _ := m.nodes.MeshStatus(id); path != "" {
+			mesh := net.JoinHostPort(n.MeshIP(), strconv.Itoa(DefaultPeerPort))
+			rest := addrs[:0:0]
+			for _, a := range addrs {
+				if hostPort(a) != mesh {
+					rest = append(rest, a)
+				}
+			}
+			if path == "connecting" {
+				addrs = append(rest, mesh)
+			} else {
+				addrs = append([]string{mesh}, rest...)
+			}
+		}
+	}
 	sort.SliceStable(addrs, func(i, j int) bool { return addrs[i] == last })
 	return addrs
 }
