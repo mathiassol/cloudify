@@ -250,10 +250,11 @@ func parseU16(s string) uint16 {
 	return uint16(n)
 }
 
-// ExecLocal runs a shell command inside a pod on this server and returns its
-// combined output (capped) and exit code. Used by backup hooks (database
-// dumps, flushing game worlds).
-func (m *Module) ExecLocal(ctx context.Context, podName, shell string, timeout time.Duration) (string, int, error) {
+// ExecLocal runs a shell command inside a pod on this server. stdin may be
+// nil; stdout, if nil, is captured together with stderr. It returns the tail
+// of the captured output and the exit code. Used by backup hooks (database
+// dumps and imports, flushing game worlds).
+func (m *Module) ExecLocal(ctx context.Context, podName, shell string, stdin io.Reader, stdout io.Writer, timeout time.Duration) (string, int, error) {
 	p, ok := m.Get(podName)
 	if !ok {
 		return "", -1, api.ErrNotFound
@@ -267,13 +268,20 @@ func (m *Module) ExecLocal(ctx context.Context, podName, shell string, timeout t
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out := &capWriter{limit: 64 << 10}
-	proc, err := rtm.Exec(ctx, p.Name, rt.ExecRequest{Cmd: []string{"/bin/sh", "-c", shell}, Stdout: out, Stderr: out})
+	out := &capWriter{limit: 16 << 10}
+	req := rt.ExecRequest{Cmd: []string{"/bin/sh", "-c", shell}, Stdout: out, Stderr: out}
+	if stdin != nil {
+		req.Stdin = stdin
+	}
+	if stdout != nil {
+		req.Stdout = stdout
+	}
+	proc, err := rtm.Exec(ctx, p.Name, req)
 	if err != nil {
 		return "", -1, err
 	}
 	code, err := proc.Wait(ctx)
-	if errors.Is(err, context.DeadlineExceeded) {
+	if ctx.Err() == context.DeadlineExceeded {
 		_ = proc.Kill(context.Background())
 		return out.String(), -1, fmt.Errorf("timed out after %s", timeout)
 	}

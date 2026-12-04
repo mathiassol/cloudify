@@ -1,0 +1,40 @@
+priority: normal
+security: false
+summary: Off-site backups. Encrypted, incremental backups of pods to S3-compatible storage, SFTP or a folder, with database dumps, restores onto any server and weekly test restores.
+notes: |
+  - **Backup destinations** in Settings → Backups (or `cloudify backups destinations add`):
+    - S3-compatible storage: AWS, Backblaze B2, Cloudflare R2, Wasabi, Scaleway, Hetzner, MinIO.
+    - SFTP, such as a Hetzner Storage Box or a NAS. Cloudify makes the SSH key for you.
+    - A folder on each server, such as a mounted disk or network share.
+  - **Encrypted before upload, and only changes are sent:** backups use restic. Each
+    destination has a recovery key; keep a copy outside Cloudify. With it, a new cluster can
+    reconnect to the backups.
+  - **Per-pod plans** in the pod's new Backups tab (or `cloudify backups enable <pod>`):
+    - Run hourly, every few hours, daily or weekly.
+    - Keep the latest backups plus daily, weekly and monthly ones.
+    - The first backup starts right away.
+  - **Database-aware:**
+    - PostgreSQL, MySQL/MariaDB and MongoDB are dumped while they keep running. On restore,
+      the dump is imported into a fresh database.
+    - Redis and Minecraft (itzg) servers are flushed to disk before the copy.
+    - Other apps can run their own commands before and after, or be stopped briefly.
+  - **Restore anywhere:**
+    - Restore a pod in place, onto another server, or as a new pod.
+    - Volumes, settings and pod secrets come back.
+    - Pods that were deleted, or that belonged to a lost cluster, can be restored from the
+      destination.
+  - **Verified:**
+    - An optional weekly test restore checks that every file comes back.
+    - Each week one server checks the stored data and cleans up old backups.
+    - Failed backups trigger a notification.
+  - **Fix: images that run as a non-root user can use their volumes.** A new volume now starts
+    with what the image has at that path, including its owner and permissions, the same as
+    Docker. Before, the volume was an empty folder owned by root, and apps such as RustFS
+    stopped with "access denied". Existing volumes are not changed.
+  - **Fix: commands that read their input to the end no longer hang.** For example
+    `cloudify exec db -- psql < dump.sql` now finishes when the input runs out.
+  - `cloudify backups restore` uses `--node` to pick a server, the same as `cloudify pods create`.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

@@ -42,6 +42,10 @@ breaks. This is what people trust a platform with.
 Done when: a pod's data survives losing its server and disk, and you get a Discord message
 before a full disk takes it down.
 
+Progress: 1.5 shipped in 0.1.8. 1.1, 1.3 and most of 1.2 shipped in 0.1.10: dumps for
+PostgreSQL, MySQL/MariaDB and MongoDB, and flushes for Redis and Minecraft. Point-in-time
+restore is still open.
+
 ## Phase 2: Run anything in minutes (adoption)
 
 Why: most self-hosted apps ship as a Docker Compose file, and people pick a platform by its

@@ -3,6 +3,7 @@ package snapshots
 import (
 	"bufio"
 	"net"
+	"path/filepath"
 	"time"
 )
 
@@ -27,4 +28,14 @@ func qmp(sock, command string) error {
 		}
 	}
 	return nil
+}
+
+// PauseVM freezes a running VM pod (its disk stops changing) and returns the
+// function that resumes it. It is a no-op for VMs that are not running.
+func PauseVM(podDir, pod string) func() {
+	sock := filepath.Join(podDir, pod, "vm", "qmp.sock")
+	if qmp(sock, "stop") != nil {
+		return func() {}
+	}
+	return func() { _ = qmp(sock, "cont") }
 }

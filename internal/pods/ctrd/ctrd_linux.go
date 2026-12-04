@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -300,12 +302,20 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 		{Destination: "/etc/resolv.conf", Type: "bind", Source: resolv, Options: []string{"rbind", "ro"}},
 		{Destination: "/etc/hosts", Type: "bind", Source: hosts, Options: []string{"rbind", "ro"}},
 	}
+	fresh := map[string]string{} // mount path -> new volume folder
 	for _, v := range s.Volumes {
 		src := filepath.Join(podDir, "volumes", v.Name)
+		if _, err := os.Stat(src); os.IsNotExist(err) {
+			fresh[v.Path] = src
+		}
 		if err := os.MkdirAll(src, 0o755); err != nil {
 			return nil, err
 		}
 		mounts = append(mounts, specs.Mount{Destination: v.Path, Type: "bind", Source: src, Options: []string{"rbind", "rw"}})
+	}
+	if err := seedVolumes(ctx, c, img, s.Name, fresh); err != nil {
+		// Not fatal: the volumes stay empty, root-owned folders.
+		slog.Warn("could not copy the image's files into new volumes", "pod", s.Name, "err", err)
 	}
 	if len(in.SecretFiles) > 0 {
 		sdir := filepath.Join(podDir, "secrets")
@@ -535,6 +545,21 @@ func (r *Runtime) Exec(ctx context.Context, name string, req rt.ExecRequest) (rt
 	}
 	var copts []cio.Opt
 	stdin := req.Stdin
+	// Without a terminal, the process only sees the end of its input when
+	// containerd closes its stdin; otherwise programs that read to the end
+	// (psql < dump.sql) wait forever.
+	started := make(chan containerd.Process, 1)
+	if stdin != nil && !req.TTY {
+		stdin = &eofReader{r: stdin, onEOF: func() {
+			go func() {
+				select {
+				case p := <-started:
+					_ = p.CloseIO(context.WithoutCancel(ctx), containerd.WithStdinCloser)
+				case <-ctx.Done():
+				}
+			}()
+		}}
+	}
 	if req.TTY {
 		copts = append(copts, cio.WithStreams(stdin, req.Stdout, nil), cio.WithTerminal)
 	} else {
@@ -558,6 +583,7 @@ func (r *Runtime) Exec(ctx context.Context, name string, req rt.ExecRequest) (rt
 		_, _ = p.Delete(ctx)
 		return nil, err
 	}
+	started <- p
 	if req.TTY && req.Cols > 0 {
 		_ = p.Resize(ctx, uint32(req.Cols), uint32(req.Rows))
 	}
@@ -619,4 +645,19 @@ func (r *Runtime) runtimeOptions() any {
 		return nil
 	}
 	return &runtimeoptions.Options{ConfigPath: RunscConfig}
+}
+
+// eofReader calls onEOF once, when the wrapped reader is exhausted.
+type eofReader struct {
+	r     io.Reader
+	once  sync.Once
+	onEOF func()
+}
+
+func (e *eofReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil {
+		e.once.Do(e.onEOF)
+	}
+	return n, err
 }
