@@ -16,6 +16,7 @@ import {
   Panel,
   Skeleton,
   StatusDot,
+  Tabs,
   useToast,
 } from '../components'
 import { IconAdd, IconEdit, IconLock, IconMore, IconNodes, IconUnlock, IconWarning } from '../icons'
@@ -25,6 +26,7 @@ import { formatMB, isMissingRoute, podPath, usePods, useNodes, wk } from '../lib
 import { useAuthz } from '../lib/session'
 import type { JoinToken, NodeView, Pod } from '../lib/workloads'
 import { PhaseBadge } from '../features/pods/bits'
+import { PendingJoins, SetupScriptForm, SetupScripts } from '../features/nodes/Provisioning'
 
 export function Nodes() {
   const authz = useAuthz()
@@ -52,6 +54,7 @@ export function Nodes() {
           )
         }
       />
+      {canManage && <PendingJoins />}
       {nodes.isError && (
         <Callout tone="danger" icon={IconWarning} className="mb-16">
           {errorMessage(nodes.error)}
@@ -75,6 +78,7 @@ export function Nodes() {
           <EmptyState icon={IconNodes} title="No servers yet" />
         </Panel>
       )}
+      {canManage && <SetupScripts />}
       {adding && <AddServerDialog onClose={() => setAdding(false)} />}
     </>
   )
@@ -243,6 +247,37 @@ function RenameDialog({ node, onClose, onSave }: { node: NodeView; onClose: () =
 }
 
 function AddServerDialog({ onClose }: { onClose: () => void }) {
+  const [tab, setTab] = useState<'command' | 'script'>('command')
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      wide
+      title="Add a server"
+      description="Any fresh Ubuntu 22.04+ or Debian 12+ machine. It installs Cloudify and joins this cluster as an equal peer: it can serve the console and run pods."
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      }
+    >
+      <Tabs<'command' | 'script'>
+        label="How to add the server"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { key: 'command', label: 'Run a command' },
+          { key: 'script', label: 'Provider setup script' },
+        ]}
+      />
+      <div className="tab-panel" style={{ paddingTop: 16 }}>
+        {tab === 'command' ? <JoinCommand /> : <SetupScriptForm />}
+      </div>
+    </Dialog>
+  )
+}
+
+function JoinCommand() {
   const [token, setToken] = useState<JoinToken | null>(null)
   const [missing, setMissing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -277,18 +312,7 @@ function AddServerDialog({ onClose }: { onClose: () => void }) {
   const secs = Math.floor((left % 60000) / 1000)
 
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      wide
-      title="Add a server"
-      description="Run this command on a fresh Ubuntu 22.04+ or Debian 12+ machine. It installs Cloudify and joins this cluster as an equal peer: it can serve the console and run pods."
-      footer={
-        <Button variant="primary" onClick={onClose}>
-          Done
-        </Button>
-      }
-    >
+    <>
       {missing ? (
         <Callout icon={IconWarning} tone="warning" title="Adding servers isn’t available on this version yet">
           Update Cloudify on this server to get join commands.
@@ -322,10 +346,13 @@ function AddServerDialog({ onClose }: { onClose: () => void }) {
               New command
             </Button>
           </div>
-          <Callout>The new server shows up on this page within a minute of finishing. Keep the command private; anyone with it can join a machine to your cluster.</Callout>
+          <Callout>
+            Run it on the new server as root. It shows up on this page within a minute of finishing. The command works once and expires in an hour;
+            keep it private.
+          </Callout>
         </div>
       )}
-    </Dialog>
+    </>
   )
 }
 

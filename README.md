@@ -72,6 +72,17 @@ curl -fsSL https://console.example.dev/join/cfy_join_… | sudo bash
 The new server receives the cluster keys end-to-end encrypted (pinned to the cluster CA)
 and starts replicating immediately. Servers do not need to share a network: see below.
 
+### Servers from a hosting provider (setup script)
+
+Many providers run a script while installing a server ("custom script", "post-install
+script", cloud-init "user data"). Console → **Nodes → Add server → Provider setup script**
+(or `cloudify nodes add --script`) gives a short script to paste there: every server
+ordered with it installs Cloudify and joins on its first boot, whether the provider runs
+the script inside its installer or after booting. Scripts are reusable (choose how many
+servers and for how long), revocable, and can require your approval for each server
+(`cloudify nodes pending` / `approve`). Progress on a new server:
+`/var/log/cloudify-setup.log`.
+
 ### Servers in different places
 
 Servers find each other over a built-in WireGuard mesh (`cfymesh`, 10.88.0.0/16, UDP 51820),

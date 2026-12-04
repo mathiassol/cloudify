@@ -68,7 +68,10 @@ func joinCmd() *cobra.Command {
 			fmt.Println("  Contacting the cluster…")
 			res, err := cluster.Join(ctx, cluster.JoinOptions{URL: url, Token: token, CAFP: caFP, Peers: peerList,
 				NodeID: cfg.NodeID, Name: name, Addresses: cfg.AdvertiseAddrs,
-				WGPublicKey: wgPub, MeshEndpoints: meshEPs})
+				WGPublicKey: wgPub, MeshEndpoints: meshEPs, WaitApproval: 7 * 24 * time.Hour,
+				OnPending: func() {
+					fmt.Println("  Waiting for approval: approve this server in the console under Nodes.")
+				}})
 			if err != nil {
 				return err
 			}

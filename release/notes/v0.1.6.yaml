@@ -1,0 +1,25 @@
+priority: normal
+security: false
+summary: Provider setup scripts. Paste one script into your hosting provider and every server you order joins your cluster by itself.
+notes: |
+  - **Provider setup scripts:** go to Nodes → Add server → *Provider setup script* (or run
+    `cloudify nodes add --script`). You get a short script (about 2.4 KB, well under the usual
+    10,000-character limit) for your provider's "custom script", "post-install script" or
+    cloud-init "user data" field.
+  - **Works wherever the provider runs it:** inside the installer, at first boot or through
+    cloud-init. The script only installs a first-boot service, which waits for the network,
+    installs Cloudify and joins, retrying until it succeeds. Progress is in
+    `/var/log/cloudify-setup.log`.
+  - **Reusable and revocable:** choose how many servers may use a script and for how long (up
+    to 90 days). Nodes lists your scripts with the servers that used them, and you can revoke
+    one at any time.
+  - **Optional approval:** each new server waits until you approve it on the Nodes page (or
+    with `cloudify nodes pending` / `approve` / `deny`). The request shows its name, IP, OS,
+    CPU and memory first.
+  - A denied, revoked or expired script stops retrying instead of looping.
+  - `cloudify system update` now checks for new releases first, so updating right after a
+    release works without running `cloudify system check`.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

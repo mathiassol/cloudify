@@ -533,25 +533,7 @@ func nodesCmd() *cobra.Command {
 				w.Flush()
 			})
 		},
-	}, &cobra.Command{
-		Use: "add", Short: "Print a one-line command that adds a new server",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := client()
-			if err != nil {
-				return err
-			}
-			var res struct {
-				Command   string    `json:"command"`
-				ExpiresAt time.Time `json:"expiresAt"`
-			}
-			if err := c.Do(cmd.Context(), "POST", "/cluster/join-tokens", map[string]int{"expiresInMinutes": 60}, &res); err != nil {
-				return err
-			}
-			return output(res, func() {
-				fmt.Printf("Run this on the new server (valid until %s, single use):\n\n  %s\n\n", res.ExpiresAt.Local().Format("15:04"), res.Command)
-			})
-		},
-	})
+	}, nodesAddCmd(), nodesPendingCmd(), nodesDecideCmd("approve"), nodesDecideCmd("deny"), nodesScriptsCmd())
 	return cmd
 }
 

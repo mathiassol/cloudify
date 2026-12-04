@@ -30,7 +30,6 @@ import (
 	"github.com/mathiassol/cloudify/internal/auth"
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/hardware"
-	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/update"
 	"github.com/mathiassol/cloudify/internal/version"
@@ -53,6 +52,14 @@ type JoinToken struct {
 	ExpiresAt time.Time  `json:"expiresAt"`
 	UsedAt    *time.Time `json:"usedAt,omitempty"`
 	UsedBy    string     `json:"usedBy,omitempty"`
+	// Reusable setup-script tokens (see provision.go).
+	Name            string   `json:"name,omitempty"`
+	Script          bool     `json:"script,omitempty"`
+	MaxUses         int      `json:"maxUses,omitempty"` // 0 = single use, -1 = unlimited
+	Uses            int      `json:"uses,omitempty"`
+	Nodes           []string `json:"nodes,omitempty"`
+	RequireApproval bool     `json:"requireApproval,omitempty"`
+	Revoked         bool     `json:"revoked,omitempty"`
 }
 
 func tokenID(tok string) string {
@@ -104,6 +111,11 @@ func (m *Module) Routes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(authz.Authenticated)
 			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Post("/join-tokens", api.Handler(m.handleCreateToken))
+			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Get("/join-tokens", api.Handler(m.handleListTokens))
+			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Delete("/join-tokens/{id}", api.Handler(m.handleRevokeToken))
+			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Get("/join-requests", api.Handler(m.handleListJoinRequests))
+			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Post("/join-requests/{id}/approve", api.Handler(m.handleDecideJoin(true)))
+			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Post("/join-requests/{id}/deny", api.Handler(m.handleDecideJoin(false)))
 			r.With(authz.Require(nodes.ActNodesView, authz.Any)).Get("/peers", api.Handler(m.handlePeers))
 			if m.edge != nil {
 				r.Get("/", api.Handler(m.edge.HandleCluster))
@@ -123,29 +135,6 @@ func (m *Module) PublicRoutes(r chi.Router) {
 	r.Get("/cli.ps1", m.handleCLIPowerShell)
 }
 
-func (m *Module) handleCreateToken(w http.ResponseWriter, r *http.Request) error {
-	var in struct {
-		ExpiresInMinutes int `json:"expiresInMinutes"`
-	}
-	_ = api.Decode(r, &in)
-	if in.ExpiresInMinutes <= 0 {
-		in.ExpiresInMinutes = 60
-	}
-	if in.ExpiresInMinutes > 24*60 {
-		return api.BadRequest("join tokens can last at most 24 hours")
-	}
-	tok := ids.Secret(JoinTokenPrefix, 20)
-	jt := JoinToken{ID: tokenID(tok), CreatedBy: authz.From(r.Context()).UserID, CreatedAt: time.Now().UTC(),
-		ExpiresAt: time.Now().UTC().Add(time.Duration(in.ExpiresInMinutes) * time.Minute)}
-	if err := m.tokens.Put(jt.ID, jt); err != nil {
-		return err
-	}
-	base := m.baseURL(r)
-	cmd := fmt.Sprintf("curl -fsSL %s/join/%s | sudo bash", base, tok)
-	api.JSON(w, http.StatusCreated, map[string]any{"token": tok, "command": cmd, "expiresAt": jt.ExpiresAt})
-	return nil
-}
-
 func (m *Module) baseURL(r *http.Request) string {
 	if m.edge != nil {
 		if h := m.edge.Settings().ConsoleHost; h != "" {
@@ -157,7 +146,7 @@ func (m *Module) baseURL(r *http.Request) string {
 
 func (m *Module) validToken(tok string) (*JoinToken, error) {
 	jt, ok, _ := m.tokens.Get(tokenID(tok))
-	if !ok || jt.UsedAt != nil || time.Now().After(jt.ExpiresAt) {
+	if !ok || !jt.active(time.Now()) {
 		return nil, api.E(http.StatusGone, "join_token_invalid", "this join command is invalid, used or expired; generate a new one in the console")
 	}
 	return &jt, nil
@@ -224,10 +213,20 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 		joinMu.Unlock()
 		return err
 	}
+	if jt.RequireApproval {
+		if err := m.approvalGate(r, jt, req); err != nil {
+			joinMu.Unlock()
+			return err
+		}
+	}
 	now := time.Now().UTC()
-	if err := m.tokens.Patch(jt.ID, map[string]any{"usedAt": now, "usedBy": req.NodeID}); err != nil {
+	if err := m.tokens.Patch(jt.ID, map[string]any{"usedAt": now, "usedBy": req.NodeID, "uses": jt.Uses + 1,
+		"nodes": append(append([]string{}, jt.Nodes...), req.NodeID)}); err != nil {
 		joinMu.Unlock()
 		return err
+	}
+	if jt.RequireApproval {
+		_ = m.joinRequests().Delete(req.NodeID)
 	}
 	subnet := m.nodes.FreeSubnet()
 	n := nodes.Node{ID: req.NodeID, Name: strings.TrimSpace(req.Name), Hardware: req.Hardware, SubnetIndex: subnet,
@@ -338,6 +337,11 @@ type JoinOptions struct {
 	// Mesh identity sent to the cluster (optional).
 	WGPublicKey   string
 	MeshEndpoints []string
+	// WaitApproval is how long to wait when the token requires approval
+	// (OnPending is called once when waiting starts).
+	WaitApproval time.Duration
+	OnPending    func()
+	PollEvery    time.Duration
 }
 
 // JoinResult is what a joining node needs to persist.
@@ -371,6 +375,9 @@ func Join(ctx context.Context, o JoinOptions) (*JoinResult, error) {
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if resp.StatusCode == http.StatusAccepted {
+			return nil, ErrApprovalPending
+		}
 		if resp.StatusCode != 200 {
 			var e api.ErrorBody
 			if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
@@ -403,34 +410,69 @@ func Join(ctx context.Context, o JoinOptions) (*JoinResult, error) {
 		}
 		return &JoinResult{Bundle: bundle, NodeKey: keyPEM}, nil
 	}
-	for _, p := range o.Peers {
-		hp := hostPort(p)
-		if hp == "" {
-			continue
+	attempt := func() (*JoinResult, error) {
+		lastErr = nil
+		for _, p := range o.Peers {
+			hp := hostPort(p)
+			if hp == "" {
+				continue
+			}
+			c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: PinnedTLS(o.CAFP),
+				DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}}
+			res, err := try("https://"+hp+"/peer/join", c)
+			if err == nil {
+				return res, nil
+			}
+			var pe *permanentErr
+			if errors.As(err, &pe) || errors.Is(err, ErrApprovalPending) {
+				return nil, err
+			}
+			lastErr = err
 		}
-		c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: PinnedTLS(o.CAFP),
-			DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}}
-		res, err := try("https://"+hp+"/peer/join", c)
-		if err == nil {
-			return res, nil
+		if o.URL != "" {
+			res, err := try(strings.TrimRight(o.URL, "/")+"/api/v1/cluster/join", &http.Client{Timeout: 30 * time.Second})
+			if err == nil {
+				return res, nil
+			}
+			lastErr = err
 		}
-		var pe *permanentErr
-		if errors.As(err, &pe) {
+		if lastErr == nil {
+			lastErr = errors.New("no peers or URL to join")
+		}
+		return nil, lastErr
+	}
+	// With an approval-required token the cluster answers "pending" until
+	// someone approves the server in the console: keep asking (same keys).
+	deadline := time.Now().Add(o.WaitApproval)
+	notified := false
+	for {
+		res, err := attempt()
+		if !errors.Is(err, ErrApprovalPending) {
+			return res, err
+		}
+		if !notified && o.OnPending != nil {
+			o.OnPending()
+			notified = true
+		}
+		if time.Now().After(deadline) {
 			return nil, err
 		}
-		lastErr = err
-	}
-	if o.URL != "" {
-		res, err := try(strings.TrimRight(o.URL, "/")+"/api/v1/cluster/join", &http.Client{Timeout: 30 * time.Second})
-		if err == nil {
-			return res, nil
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(o.pollEvery()):
 		}
-		lastErr = err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("no peers or URL to join")
+}
+
+// ErrApprovalPending: the server waits for approval in the console.
+var ErrApprovalPending = errors.New("waiting for approval in the console (Nodes)")
+
+func (o JoinOptions) pollEvery() time.Duration {
+	if o.PollEvery > 0 {
+		return o.PollEvery
 	}
-	return nil, lastErr
+	return 10 * time.Second
 }
 
 type permanentErr struct {

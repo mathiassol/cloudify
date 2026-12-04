@@ -417,3 +417,17 @@
   margin: 0;
   text-align: right;
 }
+
+/* Provisioning */
+.mt-24 {
+  margin-top: 24px;
+}
+.setup-script {
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+}
+.pending-join {
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+}
