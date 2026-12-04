@@ -17,7 +17,8 @@ export interface Destination {
   ready: boolean
   location: string
   pods: number
-  status: { checkedAt?: string; error?: string; size?: number; maintainedAt?: string }
+  clusterState?: boolean
+  status: { checkedAt?: string; error?: string; size?: number; maintainedAt?: string; clusterStateAt?: string; clusterStateError?: string }
   createdAt: string
 }
 

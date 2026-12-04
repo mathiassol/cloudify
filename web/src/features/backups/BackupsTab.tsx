@@ -36,6 +36,7 @@ import {
   type PlanView,
 } from '../../lib/backups'
 import { RunsTable, RunStatusBadge } from './bits'
+import { RecoveryPanel } from './RecoveryPanel'
 
 /** Settings → Backups: destinations, every pod's plan, and recent activity. */
 export function BackupsTab() {
@@ -63,6 +64,19 @@ export function BackupsTab() {
       else toast.error(new Error(r.error ?? 'Check failed'), `${d.name} has a problem`)
     },
     onError: (e) => toast.error(e, 'Check failed'),
+  })
+  const storeState = useMutation({
+    mutationFn: (d: Destination) => api(`/backups/destinations/${encodeURIComponent(d.id)}/cluster-state`, { method: 'POST' }),
+    onSuccess: (_, d) => {
+      refresh()
+      toast.success('Recovery file stored', `The cluster can be rebuilt from ${d.name}.`)
+    },
+    onError: (e) => toast.error(e, 'Could not store the recovery file'),
+  })
+  const toggleState = useMutation({
+    mutationFn: (d: Destination) => api(`/backups/destinations/${encodeURIComponent(d.id)}`, { method: 'PATCH', body: { clusterState: d.clusterState === false } }),
+    onSuccess: refresh,
+    onError: (e) => toast.error(e, 'Could not change the setting'),
   })
   const remove = (d: Destination) =>
     confirm({
@@ -137,6 +151,12 @@ export function BackupsTab() {
             trigger={(t) => <Button {...t} variant="ghost" size="sm" iconOnly icon={IconMore} aria-label={`Actions for ${d.name}`} />}
             items={[
               { label: 'Recovery key…', icon: IconKeySquare, onSelect: () => setKeyFor(d) },
+              ...(d.clusterState !== false
+                ? [
+                    { label: 'Store recovery file now', icon: IconCloud, onSelect: () => storeState.mutate(d) },
+                    { label: 'Stop storing recovery files here', icon: IconCloud, onSelect: () => toggleState.mutate(d) },
+                  ]
+                : [{ label: 'Store daily recovery files here', icon: IconCloud, onSelect: () => toggleState.mutate(d) }]),
               { label: 'Restore from here…', icon: IconRestart, onSelect: () => setRestoreFrom(d) },
               { label: 'Remove', icon: IconTrash, danger: true, onSelect: () => remove(d) },
             ]}
@@ -268,6 +288,7 @@ export function BackupsTab() {
           }
         />
       </Panel>
+      {q.data && <RecoveryPanel destinations={dests} />}
       <Panel flush title="Recent activity" description="Backups, restores and test restores across the cluster.">
         <RunsTable runs={q.data?.runs} loading={q.isPending} showPod />
       </Panel>

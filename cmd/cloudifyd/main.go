@@ -2,6 +2,8 @@
 package main
 
 import (
+	_ "time/tzdata" // time zones for quiet hours, also on minimal systems
+
 	"fmt"
 	"os"
 
@@ -21,7 +23,7 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(runCmd(), setupCmd(), joinCmd(), versionCmd(), selftestCmd(), updateCmd())
+	root.AddCommand(runCmd(), setupCmd(), joinCmd(), recoverCmd(), versionCmd(), selftestCmd(), updateCmd())
 	if err := root.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)

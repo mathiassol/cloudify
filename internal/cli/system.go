@@ -76,7 +76,7 @@ type planView struct {
 
 func systemCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "system", Aliases: []string{"sys"}, Short: "Cloudify version, updates and rollbacks"}
-	cmd.AddCommand(sysStatus(), sysCheck(), sysReleases(), sysUpdate(), sysRollback(), sysCancel())
+	cmd.AddCommand(sysStatus(), sysCheck(), sysReleases(), sysUpdate(), sysRollback(), sysCancel(), sysRecoveryFile())
 	return cmd
 }
 

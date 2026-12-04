@@ -61,6 +61,9 @@ type Destination struct {
 	PublicKey string            `json:"publicKey,omitempty"`
 	Secret    string            `json:"secret,omitempty"`
 	Ready     bool              `json:"ready"` // the repository was opened at least once
+	// ClusterState stores a daily recovery file of the cluster here
+	// (encrypted with this destination's recovery key). Default on.
+	ClusterState *bool `json:"clusterState,omitempty"`
 	Status    DestinationStatus `json:"status"`
 	CreatedAt time.Time         `json:"createdAt"`
 	CreatedBy string            `json:"createdBy,omitempty"`
@@ -72,6 +75,9 @@ type DestinationStatus struct {
 	Error        string    `json:"error,omitempty"`
 	Size         int64     `json:"size,omitempty"` // stored bytes, after dedup and compression
 	MaintainedAt time.Time `json:"maintainedAt,omitempty"`
+	// The daily copy of the cluster recovery file.
+	ClusterStateAt    time.Time `json:"clusterStateAt,omitempty"`
+	ClusterStateError string    `json:"clusterStateError,omitempty"`
 }
 
 type destSecret struct {
@@ -585,12 +591,18 @@ func (m *Module) maintain(ctx context.Context) {
 	}
 	dests, _ := m.dests.List()
 	for _, d := range dests {
+		if d.Ready && d.ClusterStateOn() && m.Now().Sub(d.Status.ClusterStateAt) >= 24*time.Hour {
+			m.storeClusterState(ctx, d)
+		}
 		if !d.Ready || d.Type == TypeLocal || m.Now().Sub(d.Status.MaintainedAt) < 7*24*time.Hour {
 			continue
 		}
 		m.maintainOne(ctx, d)
 	}
 }
+
+// ClusterStateOn reports whether daily recovery files go to d.
+func (d Destination) ClusterStateOn() bool { return d.ClusterState == nil || *d.ClusterState }
 
 func (m *Module) maintainOne(ctx context.Context, d Destination) error {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)

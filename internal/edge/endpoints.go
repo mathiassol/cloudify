@@ -397,3 +397,9 @@ func (m *Module) setStatus(id string, st EndpointStatus) {
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+// List returns every endpoint.
+func (m *Module) List() []Endpoint {
+	l, _ := m.endpoints.List()
+	return l
+}

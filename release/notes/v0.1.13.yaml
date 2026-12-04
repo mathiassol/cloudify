@@ -1,0 +1,32 @@
+priority: normal
+security: false
+summary: Cluster disaster recovery, endpoint monitoring, quiet hours and SSH login alerts.
+notes: |
+  - **Rebuild a cluster even if every server is lost:**
+    - Every day, Cloudify stores a recovery file at each backup destination. It holds the
+      cluster's keys, accounts, settings, pods and backup plans, encrypted with that
+      destination's recovery key.
+    - On a fresh server, install Cloudify and run `cloudifyd recover` with the destination's
+      details and recovery key. The cluster comes back with the same accounts, passwords and
+      access tokens. Then restore each pod's data with `cloudify backups restore <pod>`.
+    - Owners can also download a recovery file with their own passphrase (Settings → Backups,
+      or `cloudify system recovery-file`). Rebuild from it with
+      `cloudifyd setup --restore <file>`. Downloads are recorded in the audit log.
+    - You can turn the daily copy off for each destination.
+  - **Endpoint monitoring:**
+    - One server checks every active website and TCP endpoint every 2 minutes, the way a
+      visitor reaches it.
+    - After 3 failures in a row you are notified ("mc.example.com is unreachable"), and again
+      when it answers.
+    - A check that can't be done reliably from inside the cluster, such as your own home
+      router's port forward, is skipped.
+  - **Quiet hours per notification channel:** only critical alerts are sent during the
+    window. Everything else is listed as held in the notification history.
+    Use `cloudify notify add … --quiet 22:00-07:00 --tz Europe/Oslo`.
+  - **SSH login alerts:**
+    - Logins with a key that belongs to a Cloudify user are informational.
+    - Password logins and logins with unknown keys are warnings.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

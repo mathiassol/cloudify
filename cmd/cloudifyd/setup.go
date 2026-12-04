@@ -26,13 +26,18 @@ func setupCmd() *cobra.Command {
 	var cfgPath, dataDir string
 	var noStart bool
 	var ni nonInteractive
+	var restoreFile, passFile string
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "First-time setup of this server (interactive unless --owner is given)",
 		Example: `  cloudifyd setup                                   # interactive wizard
   cloudifyd setup --owner admin:'long password' --cf-token "$TOKEN" --domain example.dev --subdomain console
-  cloudifyd setup --owner admin:'long password' --listen 0.0.0.0:7080   # LAN only, no Cloudflare`,
+  cloudifyd setup --owner admin:'long password' --listen 0.0.0.0:7080   # LAN only, no Cloudflare
+  cloudifyd setup --restore cloudify-recovery.cfy                       # rebuild a lost cluster`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if restoreFile != "" {
+				return restoreFromFile(cmd.Context(), cfgPath, dataDir, ni.listen, !noStart, restoreFile, passFile)
+			}
 			if ni.owner != "" {
 				return runSetupNonInteractive(cmd.Context(), cfgPath, dataDir, !noStart, ni)
 			}
@@ -48,6 +53,8 @@ func setupCmd() *cobra.Command {
 	cmd.Flags().StringVar(&ni.sub, "subdomain", "console", "non-interactive: console subdomain")
 	cmd.Flags().StringVar(&ni.listen, "listen", "", "HTTP listen address (default 127.0.0.1:7080; use 0.0.0.0:7080 for LAN access without Cloudflare)")
 	cmd.Flags().StringVar(&ni.tokenFile, "token-file", "", "write an owner access token (24h) to this file, for automation")
+	cmd.Flags().StringVar(&restoreFile, "restore", "", "rebuild a lost cluster from a recovery file (cloudify system recovery-file)")
+	cmd.Flags().StringVar(&passFile, "passphrase-file", "", "with --restore: file holding the recovery file's passphrase")
 	return cmd
 }
 

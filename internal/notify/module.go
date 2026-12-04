@@ -40,7 +40,7 @@ type Kind struct {
 }
 
 // Categories people subscribe channels to.
-var Categories = []string{"pods", "servers", "disk", "backups", "updates", "security"}
+var Categories = []string{"pods", "endpoints", "servers", "disk", "backups", "updates", "security"}
 
 // Catalog lists every alert kind.
 var Catalog = []Kind{
@@ -50,6 +50,8 @@ var Catalog = []Kind{
 	{"pod.recovered", "pods", "A pod is running normally again"},
 	{"pod.unhealthy", "pods", "A pod fails its health check"},
 	{"pod.healthy", "pods", "A pod passes its health check again"},
+	{"endpoint.unreachable", "endpoints", "A website or game endpoint stops answering"},
+	{"endpoint.reachable", "endpoints", "An endpoint answers again"},
 	{"node.offline", "servers", "A server went offline"},
 	{"node.online", "servers", "A server is back online"},
 	{"disk.low", "disk", "A server is running out of disk space"},
@@ -60,6 +62,7 @@ var Catalog = []Kind{
 	{"update.done", "updates", "A Cloudify update finished"},
 	{"update.failed", "updates", "A Cloudify update was rolled back"},
 	{"ssh.unknown_key", "security", "An unknown SSH key appeared on a server"},
+	{"ssh.login", "security", "Someone logged in to a server over SSH"},
 	{"test", "", "Test message"},
 }
 
@@ -92,6 +95,7 @@ type Channel struct {
 	CreatedBy   string            `json:"createdBy,omitempty"`
 	LastSentAt  *time.Time        `json:"lastSentAt,omitempty"`
 	LastError   string            `json:"lastError,omitempty"`
+	Quiet       *QuietHours       `json:"quiet,omitempty"`
 }
 
 type secrets struct {
@@ -107,6 +111,64 @@ type Delivery struct {
 	Name    string `json:"name"`
 	OK      bool   `json:"ok"`
 	Error   string `json:"error,omitempty"`
+	// Held: not sent because of the channel's quiet hours.
+	Held bool `json:"held,omitempty"`
+}
+
+// QuietHours hold back everything but critical alerts during a daily window.
+type QuietHours struct {
+	Start    string `json:"start"`    // "22:00"
+	End      string `json:"end"`      // "07:00"
+	TimeZone string `json:"timeZone"` // IANA, e.g. Europe/Oslo
+}
+
+func parseClock(s string) (int, error) {
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return 0, fmt.Errorf("time %q: use HH:MM", s)
+	}
+	return t.Hour()*60 + t.Minute(), nil
+}
+
+func (q *QuietHours) validate() error {
+	if _, err := parseClock(q.Start); err != nil {
+		return err
+	}
+	if _, err := parseClock(q.End); err != nil {
+		return err
+	}
+	if q.Start == q.End {
+		return errors.New("quiet hours need different start and end times")
+	}
+	if q.TimeZone == "" {
+		q.TimeZone = "UTC"
+	}
+	if _, err := time.LoadLocation(q.TimeZone); err != nil {
+		return fmt.Errorf("unknown time zone %q", q.TimeZone)
+	}
+	return nil
+}
+
+// Active reports whether t falls inside the window (which may cross midnight).
+func (q *QuietHours) Active(t time.Time) bool {
+	if q == nil {
+		return false
+	}
+	loc, err := time.LoadLocation(q.TimeZone)
+	if err != nil {
+		loc = time.UTC
+	}
+	start, err1 := parseClock(q.Start)
+	end, err2 := parseClock(q.End)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	lt := t.In(loc)
+	now := lt.Hour()*60 + lt.Minute()
+	if start < end {
+		return now >= start && now < end
+	}
+	return now >= start || now < end
 }
 
 // Entry is a delivered (or attempted) alert in the history (replicated).
@@ -187,6 +249,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.watchNodes(ctx)
 	go m.watchDisk(ctx)
 	go m.watchUpdates(ctx)
+	go m.watchEndpoints(ctx)
 	go m.prune(ctx)
 	return nil
 }
@@ -247,6 +310,11 @@ func (m *Module) deliver(ctx context.Context, a core.Alert, only *Channel) []Del
 		go func() {
 			defer wg.Done()
 			d := Delivery{Channel: ch.ID, Name: ch.Name}
+			if only == nil && a.Severity != core.SeverityCritical && ch.Quiet.Active(time.Now()) {
+				d.Held = true
+				out[i] = d
+				return
+			}
 			err := m.sendWithRetry(ctx, ch, msg, only != nil)
 			if err != nil {
 				d.Error = err.Error()
@@ -469,6 +537,8 @@ type ChannelInput struct {
 	MinSeverity *string           `json:"minSeverity"`
 	Recoveries  *bool             `json:"recoveries"`
 	Enabled     *bool             `json:"enabled"`
+	// Quiet sets quiet hours; an empty start clears them.
+	Quiet *QuietHours `json:"quiet"`
 }
 
 var allowedSettings = map[string]bool{"chatId": true, "smtpHost": true, "smtpPort": true, "smtpUser": true, "smtpTls": true, "from": true, "to": true}
@@ -517,6 +587,17 @@ func (m *Module) apply(ch *Channel, in ChannelInput, isNew bool) error {
 	}
 	if in.Recoveries != nil {
 		ch.Recoveries = *in.Recoveries
+	}
+	if in.Quiet != nil {
+		if in.Quiet.Start == "" {
+			ch.Quiet = nil
+		} else {
+			q := *in.Quiet
+			if err := q.validate(); err != nil {
+				return api.BadRequest("quiet hours: %s", err.Error())
+			}
+			ch.Quiet = &q
+		}
 	}
 	if in.Enabled != nil {
 		ch.Enabled = *in.Enabled

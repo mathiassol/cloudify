@@ -103,3 +103,36 @@ export function errorMessage(e: unknown): string {
 function capitalise(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s
 }
+
+/** POSTs JSON and saves the binary response as a file download. */
+export async function downloadPost(path: string, body: unknown, fallbackName: string): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch(API_BASE + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Cloudify': '1' },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+    })
+  } catch {
+    throw new ApiError(0, 'network', 'Cannot reach the Cloudify server. Check your connection.')
+  }
+  if (!res.ok) {
+    let e: { code?: string; message?: string } | undefined
+    try {
+      e = ((await res.json()) as { error?: { code?: string; message?: string } }).error
+    } catch {
+      e = undefined
+    }
+    throw new ApiError(res.status, e?.code ?? `http_${res.status}`, e?.message ?? res.statusText ?? 'Request failed')
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? fallbackName
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}

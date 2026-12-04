@@ -89,7 +89,7 @@ func notifyCmd() *cobra.Command {
 			})
 		},
 	}
-	var name, url, token, chatID, signing, smtpHost, smtpPort, smtpUser, smtpPass, smtpTLS, from, to, minSev string
+	var name, url, token, chatID, signing, smtpHost, smtpPort, smtpUser, smtpPass, smtpTLS, from, to, minSev, quiet, quietTZ string
 	var categories []string
 	var noRecoveries bool
 	add := &cobra.Command{
@@ -109,6 +109,13 @@ func notifyCmd() *cobra.Command {
 				"type": args[0], "name": name, "minSeverity": minSev, "recoveries": !noRecoveries, "categories": categories,
 				"settings": map[string]string{"chatId": chatID, "smtpHost": smtpHost, "smtpPort": smtpPort, "smtpUser": smtpUser, "smtpTls": smtpTLS, "from": from, "to": to},
 				"secrets":  map[string]string{"url": url, "token": token, "password": smtpPass, "signing": signing},
+			}
+			if quiet != "" {
+				start, end, ok := strings.Cut(quiet, "-")
+				if !ok {
+					return fmt.Errorf("--quiet takes HH:MM-HH:MM, e.g. 22:00-07:00")
+				}
+				body["quiet"] = map[string]string{"start": start, "end": end, "timeZone": quietTZ}
 			}
 			if err := c.Do(cmd.Context(), "POST", "/notifications/test", body, nil); err != nil {
 				return fmt.Errorf("test message failed, channel not added: %w", err)
@@ -136,8 +143,10 @@ func notifyCmd() *cobra.Command {
 	f.StringVar(&from, "from", "", "sender address")
 	f.StringVar(&to, "to", "", "recipients, comma separated")
 	f.StringVar(&minSev, "min", "warning", "minimum importance: info | warning | critical")
-	f.StringSliceVar(&categories, "categories", nil, "only these: pods,servers,disk,backups,updates,security (default: everything)")
+	f.StringSliceVar(&categories, "categories", nil, "only these: pods,endpoints,servers,disk,backups,updates,security (default: everything)")
 	f.BoolVar(&noRecoveries, "no-recoveries", false, "do not send 'back to normal' messages")
+	f.StringVar(&quiet, "quiet", "", "quiet hours, e.g. 22:00-07:00: only critical alerts are sent then")
+	f.StringVar(&quietTZ, "tz", "UTC", "time zone for --quiet, e.g. Europe/Oslo")
 
 	test := &cobra.Command{
 		Use: "test <channel>", Short: "Send a test message", Args: cobra.ExactArgs(1),

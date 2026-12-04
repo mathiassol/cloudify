@@ -29,6 +29,7 @@ func (m *Module) Routes(r chi.Router) {
 		r.Delete("/destinations/{dest}", api.Handler(m.handleDeleteDest))
 		r.Post("/destinations/{dest}/check", api.Handler(m.handleCheckDest))
 		r.Post("/destinations/{dest}/recovery-key", api.Handler(m.handleRecoveryKey))
+		r.Post("/destinations/{dest}/cluster-state", api.Handler(m.handleClusterState))
 		r.Get("/destinations/{dest}/snapshots", api.Handler(m.handleDestSnapshots))
 		r.Post("/restore", api.Handler(m.handleRestoreAny))
 		r.Get("/runs/{run}", api.Handler(m.handleRun))
@@ -155,6 +156,8 @@ type DestinationInput struct {
 	// Password is the recovery key of an existing repository (to reconnect
 	// to backups made before, e.g. by a cluster that was lost).
 	Password string `json:"password,omitempty"`
+	// ClusterState stores the daily cluster recovery file here (default on).
+	ClusterState *bool `json:"clusterState,omitempty"`
 }
 
 func (in *DestinationInput) validate() error {
@@ -211,7 +214,7 @@ func (m *Module) handleCreateDest(w http.ResponseWriter, r *http.Request) error 
 	}
 	d := Destination{ID: ids.New(), Name: in.Name, Type: in.Type, Endpoint: strings.TrimSuffix(in.Endpoint, "/"), Bucket: in.Bucket,
 		Region: in.Region, Host: in.Host, Port: in.Port, User: in.User, Path: in.Path,
-		CreatedAt: m.Now().UTC(), CreatedBy: authz.From(r.Context()).UserID}
+		CreatedAt: m.Now().UTC(), CreatedBy: authz.From(r.Context()).UserID, ClusterState: in.ClusterState}
 	sec := destSecret{AccessKey: in.AccessKey, SecretKey: in.SecretKey, Password: in.Password}
 	if sec.Password == "" {
 		sec.Password = newPassword()
@@ -251,9 +254,10 @@ func (m *Module) handleUpdateDest(w http.ResponseWriter, r *http.Request) error 
 		return api.ErrNotFound
 	}
 	var in struct {
-		Name      *string `json:"name"`
-		AccessKey string  `json:"accessKey"`
-		SecretKey string  `json:"secretKey"`
+		Name         *string `json:"name"`
+		AccessKey    string  `json:"accessKey"`
+		SecretKey    string  `json:"secretKey"`
+		ClusterState *bool   `json:"clusterState"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return err
@@ -264,6 +268,9 @@ func (m *Module) handleUpdateDest(w http.ResponseWriter, r *http.Request) error 
 			return api.BadRequest("name is required (at most 60 characters)")
 		}
 		d.Name = n
+	}
+	if in.ClusterState != nil {
+		d.ClusterState = in.ClusterState
 	}
 	if in.AccessKey != "" || in.SecretKey != "" {
 		if d.Type != TypeS3 || in.AccessKey == "" || in.SecretKey == "" {
@@ -340,6 +347,24 @@ func (m *Module) handleCheckDest(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// handleClusterState stores the cluster recovery file at a destination now.
+func (m *Module) handleClusterState(w http.ResponseWriter, r *http.Request) error {
+	d, ok, _ := m.dests.Get(chi.URLParam(r, "dest"))
+	if !ok {
+		return api.ErrNotFound
+	}
+	if !d.Ready {
+		return api.BadRequest("%s is not connected yet", d.Name)
+	}
+	m.storeClusterState(r.Context(), d)
+	d, _, _ = m.dests.Get(d.ID)
+	if d.Status.ClusterStateError != "" {
+		return api.E(http.StatusBadGateway, "cluster_state_failed", "%s", d.Status.ClusterStateError)
+	}
+	api.OK(w, map[string]any{"destination": m.view(d)})
+	return nil
+}
+
 func (m *Module) handleRecoveryKey(w http.ResponseWriter, r *http.Request) error {
 	d, ok, _ := m.dests.Get(chi.URLParam(r, "dest"))
 	if !ok {
@@ -396,6 +421,9 @@ func (m *Module) listSnapshots(w http.ResponseWriter, r *http.Request, d Destina
 			if strings.HasPrefix(t, "pod:") {
 				v.Pod = strings.TrimPrefix(t, "pod:")
 			}
+		}
+		if v.Pod == "" {
+			continue // cluster recovery files, not pod backups
 		}
 		out = append(out, v)
 	}

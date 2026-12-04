@@ -390,3 +390,36 @@ func TestResponsibleServer(t *testing.T) {
 		t.Fatal("offline lower id must not block")
 	}
 }
+
+func TestQuietHours(t *testing.T) {
+	q := &QuietHours{Start: "22:00", End: "07:00", TimeZone: "Europe/Oslo"}
+	if err := q.validate(); err != nil {
+		t.Fatal(err)
+	}
+	at := func(s string) time.Time { v, _ := time.Parse(time.RFC3339, s); return v }
+	// Oslo is UTC+1 in December.
+	for ts, want := range map[string]bool{
+		"2026-12-04T20:59:00Z": false, // 21:59 local
+		"2026-12-04T21:00:00Z": true,  // 22:00
+		"2026-12-05T02:00:00Z": true,  // 03:00
+		"2026-12-05T05:59:00Z": true,  // 06:59
+		"2026-12-05T06:00:00Z": false, // 07:00
+	} {
+		if got := q.Active(at(ts)); got != want {
+			t.Errorf("%s: active = %v", ts, got)
+		}
+	}
+	day := &QuietHours{Start: "09:00", End: "17:00", TimeZone: "UTC"}
+	if !day.Active(at("2026-12-04T12:00:00Z")) || day.Active(at("2026-12-04T18:00:00Z")) {
+		t.Error("same-day window")
+	}
+	var none *QuietHours
+	if none.Active(time.Now()) {
+		t.Error("nil window active")
+	}
+	for _, bad := range []QuietHours{{Start: "25:00", End: "07:00"}, {Start: "22:00", End: "22:00"}, {Start: "22:00", End: "07:00", TimeZone: "Mars/Base"}} {
+		if bad.validate() == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

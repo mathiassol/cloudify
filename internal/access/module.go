@@ -304,6 +304,7 @@ func (m *Module) reconcile() {
 		}
 	}
 	m.alertNewKeys(prev, rep)
+	m.alertLogins(prev, rep)
 	_ = m.reports.Put(m.c.NodeID, rep)
 }
 
@@ -337,6 +338,52 @@ func (m *Module) alertNewKeys(prev, rep HostReport) {
 			Key: "ssh:" + m.c.NodeID + ":" + f.Account + ":" + f.Fingerprint, Link: "/ssh?tab=servers", Resource: "node:" + m.c.NodeID,
 			Title:   fmt.Sprintf("New SSH key for %s on %s", f.Account, name),
 			Message: fmt.Sprintf("%s (%s) was added outside Cloudify and is not linked to any user. If you did not add it, remove it in SSH → Server access.", label, f.Fingerprint)})
+	}
+}
+
+// alertLogins reports SSH logins since the previous scan. Logins with a key
+// that belongs to a Cloudify user are informational; password logins and
+// unknown keys are warnings.
+func (m *Module) alertLogins(prev, rep HostReport) {
+	if prev.ScannedAt.IsZero() {
+		return
+	}
+	var last time.Time
+	for _, l := range prev.Logins {
+		if l.Time.After(last) {
+			last = l.Time
+		}
+	}
+	if last.IsZero() {
+		last = prev.ScannedAt
+	}
+	name := m.c.Cfg.NodeName
+	if self, err := m.nodes.Self(); err == nil {
+		name = self.Name
+	}
+	for _, l := range rep.Logins {
+		if !l.Time.After(last) {
+			continue
+		}
+		who, sev := "", core.SeverityWarning
+		if l.Fingerprint != "" {
+			if ks, _ := m.keys.FindBy("fingerprint", l.Fingerprint); len(ks) > 0 {
+				who, sev = m.auth.UserName(ks[0].UserID), core.SeverityInfo
+			}
+		}
+		how := l.Method
+		switch {
+		case who != "":
+			how = who + "'s key"
+		case l.Method == "publickey":
+			how = "a key not linked to any Cloudify user"
+		case l.Method == "password":
+			how = "a password"
+		}
+		m.c.RaiseAlert(core.Alert{Kind: "ssh.login", Severity: sev, Link: "/ssh?tab=servers", Resource: "node:" + m.c.NodeID,
+			Key:     "ssh-login:" + m.c.NodeID + ":" + l.Time.UTC().Format(time.RFC3339Nano) + ":" + l.From,
+			Title:   fmt.Sprintf("SSH login to %s as %s", name, l.Account),
+			Message: fmt.Sprintf("From %s at %s with %s.", l.From, l.Time.UTC().Format("15:04 MST"), how)})
 	}
 }
 

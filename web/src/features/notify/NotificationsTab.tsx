@@ -36,6 +36,7 @@ interface Channel {
   categories?: string[]
   minSeverity: Severity
   recoveries: boolean
+  quiet?: { start: string; end: string; timeZone: string }
   enabled: boolean
   target: string
   lastSentAt?: string
@@ -53,7 +54,7 @@ interface Entry {
   resolved?: boolean
   node: string
   link?: string
-  deliveries: { channel: string; name: string; ok: boolean; error?: string }[]
+  deliveries: { channel: string; name: string; ok: boolean; error?: string; held?: boolean }[]
 }
 
 interface Overview {
@@ -73,12 +74,13 @@ const TYPES: { key: ChannelType; label: string; hint: string }[] = [
 const typeLabel = (t: string) => TYPES.find((x) => x.key === t)?.label ?? t
 
 const CATEGORY_LABELS: Record<string, string> = {
-  pods: 'Pods (crashes, cannot start)',
+  pods: 'Pods (crashes, failed health checks)',
+  endpoints: 'Endpoints (website or game address unreachable)',
   servers: 'Servers (offline, back online)',
   disk: 'Disk space',
   backups: 'Backups',
   updates: 'Cloudify updates',
-  security: 'Security (unknown SSH keys)',
+  security: 'Security (SSH logins, unknown SSH keys)',
 }
 
 const SEV_TONE: Record<Severity, Tone> = { info: 'accent', warning: 'warning', critical: 'danger' }
@@ -210,10 +212,10 @@ export function NotificationsTab() {
         e.deliveries?.length ? (
           <span style={{ fontSize: 13 }}>
             {e.deliveries.map((d, i) => (
-              <span key={d.channel} title={d.error} className={d.ok ? undefined : 'field__error'}>
+              <span key={d.channel} title={d.held ? "Held back by the channel's quiet hours" : d.error} className={d.ok || d.held ? (d.held ? 'muted' : undefined) : 'field__error'}>
                 {i > 0 && ', '}
                 {d.name}
-                {!d.ok && ' (failed)'}
+                {d.held ? ' (quiet hours)' : !d.ok && ' (failed)'}
               </span>
             ))}
           </span>
@@ -289,6 +291,10 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
   const [cats, setCats] = useState<string[]>(channel?.categories ?? [])
   const [minSev, setMinSev] = useState<Severity>(channel?.minSeverity ?? 'warning')
   const [recoveries, setRecoveries] = useState(channel?.recoveries ?? true)
+  const [quiet, setQuiet] = useState(!!channel?.quiet)
+  const [quietStart, setQuietStart] = useState(channel?.quiet?.start ?? '22:00')
+  const [quietEnd, setQuietEnd] = useState(channel?.quiet?.end ?? '07:00')
+  const [quietTZ, setQuietTZ] = useState(channel?.quiet?.timeZone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'))
   const setS = (k: string, v: string) => setSettings((s) => ({ ...s, [k]: v }))
   const setX = (k: string, v: string) => setSecrets((s) => ({ ...s, [k]: v }))
   const body = () => ({
@@ -299,6 +305,7 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
     categories: cats,
     minSeverity: minSev,
     recoveries,
+    quiet: quiet ? { start: quietStart, end: quietEnd, timeZone: quietTZ } : { start: '', end: '', timeZone: '' },
   })
 
   const save = useMutation({
@@ -466,6 +473,25 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
           />
         </div>
         <Switch checked={recoveries} onChange={setRecoveries} label="Also say when things are back to normal" />
+        <Switch
+          checked={quiet}
+          onChange={setQuiet}
+          label="Quiet hours"
+          description="Only critical alerts (a server offline, a pod that keeps failing) are sent during this time. The rest is listed under Recent notifications."
+        />
+        {quiet && (
+          <div className="form-grid">
+            <Field label="From">
+              <Input type="time" value={quietStart} onChange={(e) => setQuietStart(e.target.value)} className="input--narrow" />
+            </Field>
+            <Field label="Until">
+              <Input type="time" value={quietEnd} onChange={(e) => setQuietEnd(e.target.value)} className="input--narrow" />
+            </Field>
+            <Field label="Time zone">
+              <Input mono value={quietTZ} onChange={(e) => setQuietTZ(e.target.value)} placeholder="Europe/Oslo" />
+            </Field>
+          </div>
+        )}
       </div>
     </Dialog>
   )
