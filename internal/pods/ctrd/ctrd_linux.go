@@ -460,6 +460,9 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 		period := uint64(100000)
 		opts = append(opts, oci.WithCPUCFS(int64(s.CPU*float64(period)), period))
 	}
+	// Like Docker: up to 1048576 open files (containerd's default of 1024
+	// breaks apps such as n8n). A pod's own ulimits below still win.
+	opts = append(opts, withNoFile(1<<20))
 	if adv != nil {
 		more, err := advancedOpts(adv)
 		if err != nil {

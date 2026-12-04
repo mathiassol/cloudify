@@ -501,13 +501,23 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 			}
 			spec.HealthCheck = check
 		}
-		// Labels (only small ones, as pod labels).
+		// Labels (only small ones, as pod labels; Cloudify's own may be longer).
 		if len(s.Labels) > 0 {
 			spec.Labels = map[string]string{}
 			for k, v := range s.Labels {
-				if len(k) <= 100 && len(v) <= 200 {
+				if len(k) <= 100 && (len(v) <= 200 || (strings.HasPrefix(k, "cloudify.") && len(v) <= 2000)) {
 					spec.Labels[k] = v
 				}
+			}
+		}
+		// A health check the app declares for Cloudify (checked from the server,
+		// so the image needs no tools): label cloudify.health.
+		if v := s.Labels[LabelHealth]; v != "" {
+			hc, err := ParseHealthLabel(v)
+			if err != nil {
+				warn("%s: %s: %v", n, LabelHealth, err)
+			} else {
+				spec.HealthCheck = hc
 			}
 		}
 		// Start order.
@@ -829,4 +839,68 @@ func sortedNames(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// LabelHealth declares a health check: "http:PORT/PATH", "tcp:PORT" or
+// "cmd:COMMAND", optionally followed by grace=SECONDS, interval=SECONDS,
+// failures=N (e.g. "http:3000/api/health grace=120").
+const LabelHealth = "cloudify.health"
+
+// ParseHealthLabel reads a cloudify.health label.
+func ParseHealthLabel(v string) (*pods.HealthCheck, error) {
+	v = strings.TrimSpace(v)
+	var opts []string
+	spec := v
+	if !strings.HasPrefix(v, "cmd:") {
+		f := strings.Fields(v)
+		if len(f) == 0 {
+			return nil, fmt.Errorf("empty")
+		}
+		spec, opts = f[0], f[1:]
+	}
+	kind, rest, ok := strings.Cut(spec, ":")
+	if !ok {
+		return nil, fmt.Errorf("%q: use http:PORT/PATH, tcp:PORT or cmd:COMMAND", v)
+	}
+	hc := &pods.HealthCheck{}
+	switch kind {
+	case "http":
+		port, path, _ := strings.Cut(rest, "/")
+		n, err := strconv.Atoi(port)
+		if err != nil {
+			return nil, fmt.Errorf("%q: bad port", v)
+		}
+		hc.Type, hc.Port, hc.Path = pods.CheckHTTP, n, "/"+path
+	case "tcp":
+		n, err := strconv.Atoi(rest)
+		if err != nil {
+			return nil, fmt.Errorf("%q: bad port", v)
+		}
+		hc.Type, hc.Port = pods.CheckTCP, n
+	case "cmd":
+		hc.Type, hc.Command = pods.CheckCommand, rest
+	default:
+		return nil, fmt.Errorf("%q: unknown check %q", v, kind)
+	}
+	for _, o := range opts {
+		k, val, _ := strings.Cut(o, "=")
+		n, err := strconv.Atoi(val)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("%q: bad option %q", v, o)
+		}
+		switch k {
+		case "grace":
+			hc.Grace = &n
+		case "interval":
+			hc.Interval = n
+		case "failures":
+			hc.Failures = n
+		default:
+			return nil, fmt.Errorf("%q: unknown option %q", v, k)
+		}
+	}
+	if err := hc.Normalize(); err != nil {
+		return nil, err
+	}
+	return hc, nil
 }

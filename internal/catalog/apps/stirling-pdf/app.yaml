@@ -1,0 +1,24 @@
+id: stirling-pdf
+name: Stirling PDF
+description: Merge, split, convert, compress and sign PDFs in your browser, without uploading them anywhere else.
+category: Productivity
+tags: [pdf, documents]
+website: https://www.stirlingpdf.com
+icon: "📑"
+resources: {cpu: 0.5, memoryMB: 1024, diskGB: 2}
+compose: |
+  services:
+    stirling-pdf:
+      image: stirlingtools/stirling-pdf:latest
+      environment:
+        DOCKER_ENABLE_SECURITY: "false"
+      volumes:
+        - configs:/configs
+        - tessdata:/usr/share/tessdata
+      ports:
+        - "8080:8080"
+      labels:
+        cloudify.health: "tcp:8080 grace=180"
+  volumes:
+    configs:
+    tessdata:

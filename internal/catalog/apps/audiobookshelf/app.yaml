@@ -1,0 +1,26 @@
+id: audiobookshelf
+name: Audiobookshelf
+description: Audiobook and podcast server with progress sync and mobile apps.
+category: Media
+tags: [audiobooks, podcasts]
+website: https://www.audiobookshelf.org
+icon: "🎧"
+resources: {cpu: 0.25, memoryMB: 256, diskGB: 5}
+compose: |
+  services:
+    audiobookshelf:
+      image: ghcr.io/advplyr/audiobookshelf:latest
+      volumes:
+        - config:/config
+        - metadata:/metadata
+        - audiobooks:/audiobooks
+        - podcasts:/podcasts
+      ports:
+        - "13378:80"
+      labels:
+        cloudify.health: "http:80/healthcheck grace=90"
+  volumes:
+    config:
+    metadata:
+    audiobooks:
+    podcasts:

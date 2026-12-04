@@ -1,0 +1,21 @@
+id: actual
+name: Actual Budget
+description: Personal finance and envelope budgeting, local-first and fast.
+category: Finance
+tags: [budget, money]
+website: https://actualbudget.org
+icon: "💰"
+resources: {cpu: 0.1, memoryMB: 256, diskGB: 1}
+notes: Publish port 5006 as an HTTPS endpoint (the app needs HTTPS) and set a server password on the first visit.
+compose: |
+  services:
+    actual:
+      image: docker.io/actualbudget/actual-server:latest
+      volumes:
+        - data:/data
+      ports:
+        - "5006:5006"
+      labels:
+        cloudify.health: "tcp:5006"
+  volumes:
+    data:

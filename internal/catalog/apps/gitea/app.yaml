@@ -1,0 +1,46 @@
+id: gitea
+name: Gitea
+description: Self-hosted Git service with pull requests, issues, packages and CI (Gitea Actions).
+category: Development
+tags: [git, code, ci]
+website: https://about.gitea.com
+icon: "🍵"
+resources: {cpu: 0.5, memoryMB: 512, diskGB: 5}
+variables:
+  - name: DB_PASSWORD
+    label: Database password
+    secret: true
+    generate: 24
+notes: Open the web address to finish the installer; the database settings are filled in already.
+compose: |
+  services:
+    server:
+      image: docker.gitea.com/gitea:1
+      environment:
+        - USER_UID=1000
+        - USER_GID=1000
+        - GITEA__database__DB_TYPE=postgres
+        - GITEA__database__HOST=db:5432
+        - GITEA__database__NAME=gitea
+        - GITEA__database__USER=gitea
+        - GITEA__database__PASSWD=${DB_PASSWORD}
+      volumes:
+        - data:/data
+      ports:
+        - "3000:3000"
+        - "2222:22"
+      depends_on:
+        - db
+      labels:
+        cloudify.health: "http:3000/api/healthz grace=120"
+    db:
+      image: postgres:16
+      environment:
+        - POSTGRES_USER=gitea
+        - POSTGRES_PASSWORD=${DB_PASSWORD}
+        - POSTGRES_DB=gitea
+      volumes:
+        - postgres:/var/lib/postgresql/data
+  volumes:
+    data:
+    postgres:

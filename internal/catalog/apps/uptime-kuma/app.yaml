@@ -1,0 +1,21 @@
+id: uptime-kuma
+name: Uptime Kuma
+description: Monitors websites and services and alerts you when they go down, with status pages.
+category: Monitoring
+tags: [uptime, status page, alerts]
+website: https://github.com/louislam/uptime-kuma
+icon: "📈"
+resources: {cpu: 0.25, memoryMB: 256, diskGB: 1}
+notes: Open the web address and create the admin account on the first visit.
+compose: |
+  services:
+    uptime-kuma:
+      image: louislam/uptime-kuma:1
+      volumes:
+        - data:/app/data
+      ports:
+        - "3001:3001"
+      labels:
+        cloudify.health: "tcp:3001"
+  volumes:
+    data:

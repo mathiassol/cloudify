@@ -118,7 +118,11 @@ export function ProjectDetail() {
     <>
       <PageHeader
         title={p.name}
-        description={p.description || `Pods in an environment reach each other by name, for example db or db.${p.id}.internal.`}
+        description={
+          st?.app
+            ? `Deployed from the app catalog (${st.app.replace(/^builtin\//, '')}). ${p.description ?? ''}`.trim()
+            : p.description || `Pods in an environment reach each other by name, for example db or db.${p.id}.internal.`
+        }
         back={{ to: '/projects', label: 'Projects' }}
         actions={
           canManage && (

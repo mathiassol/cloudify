@@ -261,7 +261,7 @@ func (m *Module) Update(spec Spec) (*Pod, bool, error) {
 	}
 	p := &cur
 	if spec.Node != "" && spec.Node != p.Node {
-		if n, ok := m.nodes.Get(spec.Node); !ok || (n.ID != p.Node && n.Name != spec.Node) {
+		if m.nodeID(spec.Node) != p.Node {
 			return nil, false, api.BadRequest("moving pods between nodes is done with snapshots/restore")
 		}
 	}
@@ -482,6 +482,19 @@ func runtimeChanged(old, new *Pod) bool {
 
 // volumeOwnerNode returns the server of the pods whose volumes a spec
 // borrows (they must all be on one server).
+// nodeID resolves a server name or id to its id ("" if unknown).
+func (m *Module) nodeID(ref string) string {
+	if n, ok := m.nodes.Get(ref); ok {
+		return n.ID
+	}
+	for _, n := range m.nodes.List() {
+		if strings.EqualFold(n.Name, ref) {
+			return n.ID
+		}
+	}
+	return ""
+}
+
 func (m *Module) volumeOwnerNode(spec Spec) (string, error) {
 	node := ""
 	for _, v := range spec.Volumes {
@@ -501,7 +514,7 @@ func (m *Module) volumeOwnerNode(spec Spec) (string, error) {
 		node = owner.Node
 	}
 	if node != "" && spec.Node != "" && spec.Node != node {
-		if n, ok := m.nodes.Get(spec.Node); !ok || (n.ID != node && n.Name != node) {
+		if m.nodeID(spec.Node) != node {
 			return "", api.BadRequest("this pod shares a volume and must run on the same server as its owner")
 		}
 	}

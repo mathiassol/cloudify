@@ -1,0 +1,28 @@
+id: gotify
+name: Gotify
+description: Send push notifications to your phone from scripts and apps with a simple REST API.
+category: Communication
+tags: [notifications, push]
+website: https://gotify.net
+icon: "🔔"
+resources: {cpu: 0.1, memoryMB: 64, diskGB: 1}
+variables:
+  - name: ADMIN_PASSWORD
+    label: Admin password
+    secret: true
+    generate: 20
+notes: Log in as admin with the password you chose.
+compose: |
+  services:
+    gotify:
+      image: gotify/server:latest
+      environment:
+        GOTIFY_DEFAULTUSER_PASS: ${ADMIN_PASSWORD}
+      volumes:
+        - data:/app/data
+      ports:
+        - "8080:80"
+      labels:
+        cloudify.health: "http:80/health"
+  volumes:
+    data:

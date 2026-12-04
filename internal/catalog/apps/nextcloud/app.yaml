@@ -1,0 +1,77 @@
+id: nextcloud
+name: Nextcloud
+description: Files, calendars, contacts and office documents in your own cloud.
+category: Productivity
+tags: [files, sync, calendar, office]
+website: https://nextcloud.com
+icon: "☁️"
+resources: {cpu: 1, memoryMB: 1024, diskGB: 20}
+variables:
+  - name: NEXTCLOUD_ADMIN_USER
+    label: Admin user
+    default: admin
+  - name: NEXTCLOUD_ADMIN_PASSWORD
+    label: Admin password
+    secret: true
+    generate: 20
+  - name: TRUSTED_DOMAINS
+    label: Public address
+    help: The host name people use, e.g. cloud.example.com (without https://).
+  - name: MYSQL_PASSWORD
+    label: Database password
+    secret: true
+    generate: 24
+  - name: MYSQL_ROOT_PASSWORD
+    label: Database root password
+    secret: true
+    generate: 24
+notes: |
+  The first start installs Nextcloud, which takes a few minutes. Log in with the admin user and password you chose.
+  Background jobs run in the cron service; choose "Cron" under Administration settings → Basic settings.
+compose: |
+  services:
+    db:
+      image: mariadb:lts
+      command: --transaction-isolation=READ-COMMITTED
+      environment:
+        - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
+        - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+        - MYSQL_DATABASE=nextcloud
+        - MYSQL_USER=nextcloud
+        - MARIADB_AUTO_UPGRADE=1
+      volumes:
+        - db:/var/lib/mysql
+    redis:
+      image: redis:alpine
+    app:
+      image: nextcloud:apache
+      environment:
+        - MYSQL_HOST=db
+        - MYSQL_DATABASE=nextcloud
+        - MYSQL_USER=nextcloud
+        - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+        - REDIS_HOST=redis
+        - NEXTCLOUD_ADMIN_USER=${NEXTCLOUD_ADMIN_USER:-admin}
+        - NEXTCLOUD_ADMIN_PASSWORD=${NEXTCLOUD_ADMIN_PASSWORD}
+        - NEXTCLOUD_TRUSTED_DOMAINS=${TRUSTED_DOMAINS:-}
+        - OVERWRITEPROTOCOL=https
+      volumes:
+        - nextcloud:/var/www/html
+      ports:
+        - "8080:80"
+      depends_on:
+        - db
+        - redis
+      labels:
+        cloudify.health: "http:80/status.php grace=600"
+    cron:
+      image: nextcloud:apache
+      entrypoint: /cron.sh
+      volumes:
+        - nextcloud:/var/www/html
+      depends_on:
+        - db
+        - redis
+  volumes:
+    db:
+    nextcloud:

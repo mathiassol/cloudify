@@ -1,0 +1,28 @@
+id: grafana
+name: Grafana
+description: Dashboards and alerts for metrics and logs from Prometheus, Loki, databases and more.
+category: Monitoring
+tags: [dashboards, metrics]
+website: https://grafana.com/oss/grafana
+icon: "📊"
+resources: {cpu: 0.25, memoryMB: 256, diskGB: 1}
+variables:
+  - name: ADMIN_PASSWORD
+    label: Admin password
+    secret: true
+    generate: 20
+notes: Log in as admin with the password you chose.
+compose: |
+  services:
+    grafana:
+      image: grafana/grafana-oss:latest
+      environment:
+        GF_SECURITY_ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      volumes:
+        - data:/var/lib/grafana
+      ports:
+        - "3000:3000"
+      labels:
+        cloudify.health: "http:3000/api/health grace=90"
+  volumes:
+    data:

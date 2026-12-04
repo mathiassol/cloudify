@@ -91,6 +91,12 @@ Progress:
   - They are behind a new permission, and compose import maps them.
   - NVIDIA GPU pass-through is built on containerd's NVIDIA support but still needs a test on a server with an NVIDIA GPU. The lab has none; do this when one is available.
   - Not covered: `security_opt`, host PID/IPC namespaces and sharing another service's network namespace. Compose import says so. Add them when an app in the catalog (2.3) needs them.
+- The app catalog (2.3) shipped in 0.1.20, completing Phase 2.
+  - 23 built-in apps, each a compose file plus metadata: category, needs, variables with generated secrets, notes.
+  - Apps declare their health (`cloudify.health` label) and how they are backed up (`cloudify.backup.kind/skip/pre/post` labels), instead of Cloudify guessing from image names. Any compose file can use the same labels.
+  - Community catalogs come from a Git URL (`apps/<id>/app.yaml`) and are fetched again daily.
+  - Verified on lab servers (test/e2e/catalog-e2e.sh): every built-in app except Immich deploys and turns healthy. Immich needs about 6 GB of memory, more than the lab VMs have; verify it on a bigger server.
+  - Still ongoing, as planned ("M, ongoing"): growing the built-in catalog toward hundreds of apps (adding ones that are verified to run), and app icons as images instead of emoji.
 
 Placed elsewhere, each where it fits better:
 - Compose from a Git repo, and services that use `build:` → 3.1.

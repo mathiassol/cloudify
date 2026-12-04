@@ -88,8 +88,60 @@ func imageName(image string) string {
 	return strings.TrimPrefix(s, "library/")
 }
 
-// detect returns the app kind of a pod, or nil for plain files.
+// Labels with which an app (a catalog entry, a compose file) says how it is
+// backed up, instead of Cloudify guessing from the image name.
+const (
+	// LabelKind is postgres, mysql, mongo, redis, minecraft or files.
+	LabelKind = "cloudify.backup.kind"
+	// LabelSkip lists volumes to leave out (caches, thumbnails), comma-separated.
+	LabelSkip = "cloudify.backup.skip"
+	// LabelPre and LabelPost are commands run in the pod around the file backup.
+	LabelPre  = "cloudify.backup.pre"
+	LabelPost = "cloudify.backup.post"
+)
+
+var kinds = map[string]appKind{"postgres": kindPostgres, "mysql": kindMySQL, "mariadb": kindMySQL, "mongo": kindMongo,
+	"redis": kindRedis, "minecraft": kindMinecraft}
+
+// detect returns the app kind of a pod, or nil for plain files. Labels the
+// app declares win over the guess from the image name.
 func detect(p pods.Pod) *appKind {
+	k := detectImage(p)
+	if v := strings.ToLower(strings.TrimSpace(p.Labels[LabelKind])); v != "" {
+		if known, ok := kinds[v]; ok {
+			k = &known
+		} else if v == "files" {
+			k = nil
+		}
+	}
+	pre, post := strings.TrimSpace(p.Labels[LabelPre]), strings.TrimSpace(p.Labels[LabelPost])
+	if pre != "" || post != "" {
+		if k == nil {
+			k = &appKind{Name: "app flush"}
+		}
+		if pre != "" {
+			k.Pre = pre
+		}
+		if post != "" {
+			k.Post = post
+		}
+	}
+	return k
+}
+
+// skipped returns the volumes the app asks to leave out of backups.
+func skipped(p pods.Pod) []string {
+	var out []string
+	for _, s := range strings.Split(p.Labels[LabelSkip], ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// detectImage guesses the app kind from the image name.
+func detectImage(p pods.Pod) *appKind {
 	name := imageName(p.Image)
 	base := name[strings.LastIndexByte(name, '/')+1:]
 	switch {

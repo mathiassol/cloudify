@@ -150,32 +150,7 @@ func composeCmd() *cobra.Command {
 		return map[string]any{"project": project, "environment": env, "compose": string(b), "dotenv": dotenv, "files": files,
 			"variables": kv, "removeMissing": removeMissing, "node": node}, nil
 	}
-	printPlan := func(p composePlan) {
-		fmt.Printf("Project %s, environment %s:\n", p.Project, p.Environment)
-		w := table("  SERVICE", "POD", "IMAGE", "WAITS FOR")
-		for _, pp := range p.Pods {
-			var deps []string
-			for _, d := range pp.DependsOn {
-				deps = append(deps, d.Pod+" ("+d.Condition+")")
-			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", pp.Service, pp.Spec.Name, truncate(pp.Spec.Image, 50), strings.Join(deps, ", "))
-		}
-		w.Flush()
-		for _, pp := range p.Pods {
-			for _, n := range pp.Notes {
-				fmt.Printf("  · %s: %s\n", pp.Service, n)
-			}
-		}
-		for _, wmsg := range p.Warnings {
-			fmt.Printf("  ! %s\n", wmsg)
-		}
-		if len(p.Endpoints) > 0 {
-			fmt.Println("\nPublished ports (expose them with cloudify endpoints add):")
-			for _, e := range p.Endpoints {
-				fmt.Printf("  %s port %d (%s)  e.g. cloudify endpoints add <host> --pod %s --port %d --kind %s\n", e.Service, e.Port, e.Kind, e.Pod, e.Port, e.Kind)
-			}
-		}
-	}
+	printPlan := printComposePlan
 	askVariables := func(body map[string]any, p composePlan) bool {
 		missing := []composeVariable{}
 		for _, v := range p.Variables {
@@ -397,3 +372,31 @@ func randomSecret() string {
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+// printComposePlan shows what applying a compose file does.
+func printComposePlan(p composePlan) {
+	fmt.Printf("Project %s, environment %s:\n", p.Project, p.Environment)
+	w := table("  SERVICE", "POD", "IMAGE", "WAITS FOR")
+	for _, pp := range p.Pods {
+		var deps []string
+		for _, d := range pp.DependsOn {
+			deps = append(deps, d.Pod+" ("+d.Condition+")")
+		}
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", pp.Service, pp.Spec.Name, truncate(pp.Spec.Image, 50), strings.Join(deps, ", "))
+	}
+	w.Flush()
+	for _, pp := range p.Pods {
+		for _, n := range pp.Notes {
+			fmt.Printf("  · %s: %s\n", pp.Service, n)
+		}
+	}
+	for _, wmsg := range p.Warnings {
+		fmt.Printf("  ! %s\n", wmsg)
+	}
+	if len(p.Endpoints) > 0 {
+		fmt.Println("\nPublished ports (expose them with cloudify endpoints add):")
+		for _, e := range p.Endpoints {
+			fmt.Printf("  %s port %d (%s)  e.g. cloudify endpoints add <host> --pod %s --port %d --kind %s\n", e.Service, e.Port, e.Kind, e.Pod, e.Port, e.Kind)
+		}
+	}
+}

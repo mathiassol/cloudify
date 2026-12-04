@@ -2,6 +2,7 @@
 // To add a page: append an entry. `nav` puts it in the sidebar, `requires`
 // hides it (and guards the route) for users without the grant.
 import { Projects } from './pages/Projects'
+import { Apps } from './pages/Apps'
 import { ProjectDetail } from './pages/ProjectDetail'
 import type { ReactNode } from 'react'
 import type { Authz } from './lib/authz'
@@ -13,6 +14,7 @@ import {
   IconEndpoints,
   IconInvites,
   IconKeySquare,
+  IconApps,
   IconLayer,
   IconNodes,
   IconOverview,
@@ -63,6 +65,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: '', title: 'Overview', element: <Overview />, nav: { group: 'workloads', icon: IconOverview, end: true } },
   { path: 'pods', title: 'Pods', element: <Pods />, nav: { group: 'workloads', icon: IconPods }, requires: (a) => a.canAny('pods.view') },
   { path: 'pods/:id', title: 'Pod', element: <PodDetail />, requires: (a) => a.canAny('pods.view') },
+  { path: 'apps', title: 'Apps', element: <Apps />, nav: { group: 'workloads', icon: IconApps }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects', title: 'Projects', element: <Projects />, nav: { group: 'workloads', icon: IconLayer }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects/:id', title: 'Project', element: <ProjectDetail />, requires: (a) => a.canAny('pods.view') },
   { path: 'deploy', title: 'Deploy', element: <Deploy />, nav: { group: 'workloads', icon: IconDeploy }, requires: (a) => a.can('pods.create') },

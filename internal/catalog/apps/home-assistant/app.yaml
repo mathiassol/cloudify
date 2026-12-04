@@ -1,0 +1,23 @@
+id: home-assistant
+name: Home Assistant
+description: Home automation that ties your lights, sensors and devices together, locally.
+category: Home
+tags: [smart home, automation, iot]
+website: https://www.home-assistant.io
+icon: "🏠"
+resources: {cpu: 1, memoryMB: 1024, diskGB: 5}
+notes: |
+  Runs on the server's network so it can discover devices, which needs the "Advanced container options"
+  permission. It answers on port 8123 of the server's address. For Zigbee or Z-Wave sticks, add the device
+  (e.g. /dev/ttyUSB0) under Advanced container options.
+compose: |
+  services:
+    homeassistant:
+      image: ghcr.io/home-assistant/home-assistant:stable
+      network_mode: host
+      volumes:
+        - config:/config
+      labels:
+        cloudify.health: "tcp:8123 grace=300"
+  volumes:
+    config:

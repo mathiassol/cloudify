@@ -1,0 +1,30 @@
+id: freshrss
+name: FreshRSS
+description: Feed reader for news, blogs and podcasts that syncs with mobile RSS apps.
+category: Productivity
+tags: [rss, news, reader]
+website: https://freshrss.org
+icon: "📰"
+resources: {cpu: 0.1, memoryMB: 128, diskGB: 1}
+variables:
+  - name: TZ
+    label: Time zone
+    default: UTC
+notes: Open the address to run the installer (choose SQLite).
+compose: |
+  services:
+    freshrss:
+      image: freshrss/freshrss:latest
+      environment:
+        TZ: ${TZ:-UTC}
+        CRON_MIN: "3,33"
+      volumes:
+        - data:/var/www/FreshRSS/data
+        - extensions:/var/www/FreshRSS/extensions
+      ports:
+        - "8080:80"
+      labels:
+        cloudify.health: "tcp:80"
+  volumes:
+    data:
+    extensions:

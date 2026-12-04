@@ -1,0 +1,28 @@
+id: jellyfin
+name: Jellyfin
+description: Streams your films, series and music to TVs, phones and browsers.
+category: Media
+tags: [media, movies, tv, music, streaming]
+website: https://jellyfin.org
+icon: "🎬"
+resources: {cpu: 2, memoryMB: 1024, diskGB: 10}
+notes: |
+  Put media in the media volume (the pod's Files tab, or an SFTP client). For hardware transcoding with an Intel
+  or AMD GPU, add the device /dev/dri under Advanced container options.
+compose: |
+  services:
+    jellyfin:
+      image: jellyfin/jellyfin:latest
+      volumes:
+        - config:/config
+        - cache:/cache
+        - media:/media
+      ports:
+        - "8096:8096"
+      labels:
+        cloudify.health: "http:8096/health grace=120"
+        cloudify.backup.skip: cache
+  volumes:
+    config:
+    cache:
+    media:

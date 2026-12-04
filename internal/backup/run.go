@@ -212,6 +212,11 @@ func (m *Module) backup(ctx context.Context, r *Run, pl Plan) (err error) {
 			}
 		}()
 	}
+	for _, v := range skipped(p) {
+		if !contains(md.Excluded, v) {
+			md.Excluded = append(md.Excluded, v)
+		}
+	}
 	if err := writeJSON(filepath.Join(stage, "meta.json"), md); err != nil {
 		return err
 	}

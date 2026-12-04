@@ -28,6 +28,7 @@ type Stack struct {
 	Project     string              `json:"project"`
 	Environment string              `json:"environment"`
 	Source      string              `json:"source,omitempty"` // sealed JSON of Source
+	App         string              `json:"app,omitempty"`    // catalog app (source/id) it came from
 	Services    map[string]string   `json:"services"`         // service -> pod
 	Order       []string            `json:"order"`            // pods in start order
 	DependsOn   map[string][]Depend `json:"dependsOn,omitempty"`
@@ -134,6 +135,8 @@ type ApplyInput struct {
 	RemoveMissing bool `json:"removeMissing,omitempty"`
 	// Node places new pods on a server (default: automatic).
 	Node string `json:"node,omitempty"`
+	// App is the catalog app (source/id) the file came from, for display.
+	App string `json:"app,omitempty"`
 }
 
 func (in *ApplyInput) normalize() error {
@@ -167,7 +170,8 @@ func (m *Module) plan(r *http.Request, in ApplyInput) (*Plan, error) {
 		return nil, api.BadRequest("%s", err.Error())
 	}
 	for i := range p.Pods {
-		if in.Node != "" {
+		if in.Node != "" && !borrows(p.Pods[i].Spec) {
+			// A pod that borrows a volume always runs with its owner.
 			p.Pods[i].Spec.Node = in.Node
 		}
 		if err := p.Pods[i].Spec.Normalize(); err != nil {
@@ -281,7 +285,10 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	stack := Stack{ID: id, Project: in.Project, Environment: in.Environment, Services: map[string]string{}, DependsOn: map[string][]Depend{},
-		State: StateStarting, Warnings: p.Warnings, Endpoints: p.Endpoints, AppliedAt: time.Now().UTC(), AppliedBy: principal.UserID}
+		State: StateStarting, Warnings: p.Warnings, Endpoints: p.Endpoints, AppliedAt: time.Now().UTC(), AppliedBy: principal.UserID, App: in.App}
+	if in.App == "" && existing != nil {
+		stack.App = existing.App // re-applying an edited file keeps where it came from
+	}
 	sealed, err := m.sealSource(id, in.Source)
 	if err != nil {
 		return err
@@ -556,4 +563,14 @@ func (m *Module) finish(id string) {
 		patch = map[string]any{"state": StateFailed, "message": fmt.Sprintf("could not start: %s", strings.Join(failed, ", "))}
 	}
 	_, _ = m.stacks.PatchLive(id, patch)
+}
+
+// borrows reports whether a pod mounts a volume of another pod.
+func borrows(s pods.Spec) bool {
+	for _, v := range s.Volumes {
+		if v.From != "" {
+			return true
+		}
+	}
+	return false
 }

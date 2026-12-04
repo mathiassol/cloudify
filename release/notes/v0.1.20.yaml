@@ -1,0 +1,33 @@
+priority: normal
+security: false
+summary: The app catalog. Deploy Nextcloud, Immich, Vaultwarden, Jellyfin, Paperless-ngx, Gitea and 17 more in a few clicks, and add community catalogs from Git.
+notes: |
+  - **Apps** (new page, `cloudify apps`):
+    - 23 ready-made apps with their databases and caches, grouped by category and
+      searchable. Each shows what it needs (CPU, memory, disk).
+    - Deploying asks only what the app needs to know (a public address, an admin
+      password) and generates passwords. The app runs as a project; edit or update it
+      later like any compose stack.
+    - Apps include: Vaultwarden, Nextcloud, Immich, Paperless-ngx, Jellyfin, Navidrome,
+      Audiobookshelf, Gitea, n8n, Grafana, Uptime Kuma, Home Assistant, WordPress,
+      Ghost, Wiki.js, Mealie, Memos, linkding, FreshRSS, Actual Budget, Syncthing,
+      ntfy, Gotify and Stirling PDF.
+    - Each app declares its health check, and how it is backed up (database dumps,
+      caches left out), instead of Cloudify guessing from image names.
+  - **Community catalogs:** add a Git repository with `apps/<id>/app.yaml` files
+    (Apps page → Community catalogs, or `cloudify apps sources add <https-url>`). They
+    are fetched again every day.
+  - **For any compose file:** the labels the catalog uses work everywhere:
+    - `cloudify.health: "http:8080/health grace=120"` (or `tcp:PORT`, `cmd:COMMAND`);
+    - `cloudify.backup.kind: postgres` (also mysql, mongo, redis, files);
+    - `cloudify.backup.skip: cache,thumbnails`;
+    - `cloudify.backup.pre` and `cloudify.backup.post`.
+  - **Fix:** containers may open up to 1,048,576 files, as with Docker. The limit
+    was 1024, and apps such as n8n crashed with "too many open files". This applies
+    to new pods, and to existing pods once their settings change.
+  - **Fix:** choosing a server by name for a compose stack whose services share a
+    volume, such as Nextcloud and its cron, no longer fails.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

@@ -1,0 +1,29 @@
+id: mealie
+name: Mealie
+description: Recipe manager and meal planner that imports recipes from any website.
+category: Home
+tags: [recipes, cooking, meal plan]
+website: https://mealie.io
+icon: "🍲"
+resources: {cpu: 0.25, memoryMB: 512, diskGB: 2}
+variables:
+  - name: BASE_URL
+    label: Public address
+    help: The https:// address people use (for links in e-mails).
+    default: http://localhost:9925
+notes: Log in with changeme@example.com and the password MyPassword, then change both.
+compose: |
+  services:
+    mealie:
+      image: ghcr.io/mealie-recipes/mealie:latest
+      environment:
+        ALLOW_SIGNUP: "false"
+        BASE_URL: ${BASE_URL:-http://localhost:9925}
+      volumes:
+        - data:/app/data
+      ports:
+        - "9925:9000"
+      labels:
+        cloudify.health: "tcp:9000 grace=120"
+  volumes:
+    data:

@@ -65,6 +65,8 @@ export interface Stack {
   project: string
   environment: string
   state: 'starting' | 'running' | 'failed'
+  /** Catalog app (source/id) the stack was deployed from. */
+  app?: string
   message?: string
   warnings?: string[]
   endpoints?: ComposeEndpoint[]

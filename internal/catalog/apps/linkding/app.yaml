@@ -1,0 +1,31 @@
+id: linkding
+name: linkding
+description: Bookmark manager that is fast and minimal, with tags and browser extensions.
+category: Productivity
+tags: [bookmarks]
+website: https://linkding.link
+icon: "🔖"
+resources: {cpu: 0.1, memoryMB: 128, diskGB: 1}
+variables:
+  - name: ADMIN_USER
+    label: Admin user
+    default: admin
+  - name: ADMIN_PASSWORD
+    label: Admin password
+    secret: true
+    generate: 20
+compose: |
+  services:
+    linkding:
+      image: sissbruecker/linkding:latest
+      environment:
+        LD_SUPERUSER_NAME: ${ADMIN_USER:-admin}
+        LD_SUPERUSER_PASSWORD: ${ADMIN_PASSWORD}
+      volumes:
+        - data:/etc/linkding/data
+      ports:
+        - "9090:9090"
+      labels:
+        cloudify.health: "http:9090/health grace=90"
+  volumes:
+    data:

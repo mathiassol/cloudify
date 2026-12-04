@@ -112,3 +112,20 @@ func limit(v int64) uint64 {
 	}
 	return uint64(v)
 }
+
+// withNoFile sets the open-files limit (soft and hard).
+func withNoFile(n uint64) oci.SpecOpts {
+	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+		if s.Process == nil {
+			s.Process = &specs.Process{}
+		}
+		kept := s.Process.Rlimits[:0]
+		for _, rl := range s.Process.Rlimits {
+			if rl.Type != "RLIMIT_NOFILE" {
+				kept = append(kept, rl)
+			}
+		}
+		s.Process.Rlimits = append(kept, specs.POSIXRlimit{Type: "RLIMIT_NOFILE", Soft: n, Hard: n})
+		return nil
+	}
+}

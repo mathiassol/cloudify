@@ -1,0 +1,21 @@
+id: memos
+name: Memos
+description: Lightweight notes and microblog, like a private Twitter for your thoughts.
+category: Productivity
+tags: [notes, journal]
+website: https://usememos.com
+icon: "🗒️"
+resources: {cpu: 0.1, memoryMB: 128, diskGB: 1}
+notes: Open the address; the first account you create is the admin.
+compose: |
+  services:
+    memos:
+      image: neosmemo/memos:stable
+      volumes:
+        - data:/var/opt/memos
+      ports:
+        - "5230:5230"
+      labels:
+        cloudify.health: "tcp:5230"
+  volumes:
+    data:

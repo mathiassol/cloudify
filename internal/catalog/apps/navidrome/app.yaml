@@ -1,0 +1,23 @@
+id: navidrome
+name: Navidrome
+description: Music server and streamer compatible with Subsonic apps.
+category: Media
+tags: [music, streaming, subsonic]
+website: https://www.navidrome.org
+icon: "🎵"
+resources: {cpu: 0.25, memoryMB: 256, diskGB: 2}
+notes: Put music in the music volume. The first account you create is the admin.
+compose: |
+  services:
+    navidrome:
+      image: deluan/navidrome:latest
+      volumes:
+        - data:/data
+        - music:/music
+      ports:
+        - "4533:4533"
+      labels:
+        cloudify.health: "http:4533/ping"
+  volumes:
+    data:
+    music:

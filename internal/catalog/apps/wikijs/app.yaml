@@ -1,0 +1,41 @@
+id: wikijs
+name: Wiki.js
+description: Modern wiki with a visual and Markdown editor, search and permissions.
+category: Productivity
+tags: [wiki, documentation]
+website: https://js.wiki
+icon: "📚"
+resources: {cpu: 0.5, memoryMB: 512, diskGB: 2}
+variables:
+  - name: DB_PASSWORD
+    label: Database password
+    secret: true
+    generate: 24
+notes: Open the address to create the admin account.
+compose: |
+  services:
+    wiki:
+      image: ghcr.io/requarks/wiki:2
+      environment:
+        DB_TYPE: postgres
+        DB_HOST: db
+        DB_PORT: "5432"
+        DB_USER: wikijs
+        DB_PASS: ${DB_PASSWORD}
+        DB_NAME: wiki
+      ports:
+        - "3000:3000"
+      depends_on:
+        - db
+      labels:
+        cloudify.health: "http:3000/healthz grace=180"
+    db:
+      image: postgres:15-alpine
+      environment:
+        POSTGRES_DB: wiki
+        POSTGRES_USER: wikijs
+        POSTGRES_PASSWORD: ${DB_PASSWORD}
+      volumes:
+        - db:/var/lib/postgresql/data
+  volumes:
+    db:

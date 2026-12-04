@@ -22,6 +22,7 @@ import {
   Driver,
   Edit2,
   Element3,
+  Shop,
   Eye,
   EyeSlash,
   FingerScan,
@@ -156,6 +157,7 @@ export const IconCommand = bulk(Command, 'Command')
 export const IconKeySquare = bulk(KeySquare, 'KeySquare')
 export const IconLink = bulk(Link2, 'Link')
 export const IconLayer = bulk(Layer, 'Layer')
+export const IconApps = bulk(Shop, 'Apps')
 export const IconCloud = bulk(Cloud, 'Cloud')
 export const IconLogin = bulk(Login, 'Login')
 export const IconRecovery = bulk(Strongbox2, 'Recovery')

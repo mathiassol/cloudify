@@ -1,0 +1,31 @@
+id: ntfy
+name: ntfy
+description: Push notifications to phones and desktops with a plain HTTP PUT or POST.
+category: Communication
+tags: [notifications, push]
+website: https://ntfy.sh
+icon: "📣"
+resources: {cpu: 0.1, memoryMB: 64, diskGB: 1}
+variables:
+  - name: BASE_URL
+    label: Public address
+    help: The https:// address of the server, e.g. https://ntfy.example.com.
+compose: |
+  services:
+    ntfy:
+      image: binwiederhier/ntfy:latest
+      command: serve
+      environment:
+        NTFY_BASE_URL: ${BASE_URL:-}
+        NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+        NTFY_BEHIND_PROXY: "true"
+      volumes:
+        - cache:/var/cache/ntfy
+        - config:/etc/ntfy
+      ports:
+        - "8080:80"
+      labels:
+        cloudify.health: "http:80/v1/health"
+  volumes:
+    cache:
+    config:

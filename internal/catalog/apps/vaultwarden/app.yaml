@@ -1,0 +1,35 @@
+id: vaultwarden
+name: Vaultwarden
+description: Password manager compatible with the Bitwarden apps and browser extensions.
+category: Security
+tags: [passwords, bitwarden]
+website: https://github.com/dani-garcia/vaultwarden
+icon: "🔐"
+resources: {cpu: 0.25, memoryMB: 128, diskGB: 1}
+variables:
+  - name: DOMAIN
+    label: Public address
+    help: The https:// address people use, e.g. https://vault.example.com. Needed for passkeys and attachments.
+    required: true
+  - name: SIGNUPS_ALLOWED
+    label: Allow sign-ups
+    help: Set to false after creating your account.
+    default: "true"
+notes: |
+  Publish port 80 as an HTTPS endpoint: the web vault and the Bitwarden apps need HTTPS.
+  Create your account, then set SIGNUPS_ALLOWED to false and apply again.
+compose: |
+  services:
+    vaultwarden:
+      image: vaultwarden/server:latest
+      environment:
+        DOMAIN: ${DOMAIN}
+        SIGNUPS_ALLOWED: ${SIGNUPS_ALLOWED:-true}
+      volumes:
+        - data:/data
+      ports:
+        - "8080:80"
+      labels:
+        cloudify.health: "http:80/alive"
+  volumes:
+    data:
