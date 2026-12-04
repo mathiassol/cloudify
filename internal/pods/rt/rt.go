@@ -21,6 +21,19 @@ const (
 type Volume struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// From mounts another pod's volume of the same name (a volume shared
+	// between services, as in Compose). Both pods run on the same server.
+	From string `json:"from,omitempty"`
+	// ReadOnly mounts it read-only.
+	ReadOnly bool `json:"readOnly,omitempty"`
+}
+
+// File is a small file written into the pod (a config file, as Compose
+// bind-mounts or "configs"). Content is the text; Mode defaults to 0644.
+type File struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	Mode    int    `json:"mode,omitempty"`
 }
 
 // Port is a port the workload listens on.
@@ -32,10 +45,17 @@ type Port struct {
 
 // Spec is the runtime-facing subset of a pod.
 type Spec struct {
-	Name       string            `json:"name"`
-	Isolation  string            `json:"isolation"`
-	Image      string            `json:"image"`
-	Command    []string          `json:"command,omitempty"`
+	Name      string   `json:"name"`
+	Isolation string   `json:"isolation"`
+	Image     string   `json:"image"`
+	Command   []string `json:"command,omitempty"`
+	// Entrypoint and Args replace the image's ENTRYPOINT and CMD separately
+	// (Compose semantics); Command replaces both at once.
+	Entrypoint []string          `json:"entrypoint,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	User       string            `json:"user,omitempty"`  // "uid[:gid]" or a user name from the image
+	ShmMB      int               `json:"shmMB,omitempty"` // size of /dev/shm in MB (default 64)
+	Files      []File            `json:"files,omitempty"`
 	WorkingDir string            `json:"workingDir,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	CPU        float64           `json:"cpu,omitempty"`      // cores, 0 = unlimited
@@ -43,6 +63,8 @@ type Spec struct {
 	DiskGB     int               `json:"diskGB,omitempty"`   // vm root disk
 	Volumes    []Volume          `json:"volumes,omitempty"`
 	Ports      []Port            `json:"ports,omitempty"`
+	// Network is the private network the pod belongs to ("" = isolated).
+	Network string `json:"network,omitempty"`
 }
 
 // Instance is everything a runtime needs to materialise a pod.
@@ -59,6 +81,10 @@ type Instance struct {
 	// SecretEnv / SecretFiles are resolved secrets injected at start.
 	SecretEnv   map[string]string
 	SecretFiles map[string][]byte
+	// DNS overrides the pod's resolvers (project pods use the server's
+	// name service); DNSSearch are its search domains.
+	DNS       []string
+	DNSSearch []string
 	// Tap is the VM tap device on the pod bridge.
 	Tap string
 	// AuthorizedKey is the gateway public key (VM guests).

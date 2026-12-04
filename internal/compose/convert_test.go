@@ -1,0 +1,235 @@
+package compose
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/compose-spec/compose-go/v2/types"
+
+	"github.com/mathiassol/cloudify/internal/pods"
+)
+
+func plan(t *testing.T, name string, src Source) *Plan {
+	t.Helper()
+	proj, dir, cleanup, err := Load(context.Background(), name, src)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer cleanup()
+	p, err := Convert(proj, dir, name, "", src)
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	return p
+}
+
+func read(t *testing.T, f string) string {
+	b, err := os.ReadFile("testdata/" + f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func byService(p *Plan) map[string]Planned {
+	out := map[string]Planned{}
+	for _, pp := range p.Pods {
+		out[pp.Service] = pp
+	}
+	return out
+}
+
+func TestNextcloud(t *testing.T) {
+	p := plan(t, "cloud", Source{Compose: read(t, "nextcloud.yml"), Files: map[string]string{"db.env": read(t, "nextcloud.db.env")}})
+	s := byService(p)
+	if len(s) != 4 {
+		t.Fatalf("services: %v", len(s))
+	}
+	app, cron := s["app"].Spec, s["cron"].Spec
+	if app.Name != "cloud-app" || len(app.Volumes) != 1 || app.Volumes[0].Name != "nextcloud" || app.Volumes[0].From != "" {
+		t.Errorf("app volumes: %+v", app.Volumes)
+	}
+	if len(cron.Volumes) != 1 || cron.Volumes[0].From != "cloud-app" || cron.Volumes[0].Path != "/var/www/html" {
+		t.Errorf("cron shares app's volume: %+v", cron.Volumes)
+	}
+	if strings.Join(cron.Entrypoint, " ") != "/cron.sh" || len(cron.Args) != 0 {
+		t.Errorf("cron entrypoint %v args %v", cron.Entrypoint, cron.Args)
+	}
+	db := s["db"].Spec
+	if strings.Join(db.Args, " ") != "--transaction-isolation=READ-COMMITTED" || len(db.Entrypoint) != 0 {
+		t.Errorf("db command keeps the image entrypoint: %v / %v", db.Entrypoint, db.Args)
+	}
+	if db.Env["MYSQL_DATABASE"] != "nextcloud" || app.Env["MYSQL_HOST"] != "db" {
+		t.Errorf("env_file not applied: db %v app %v", db.Env, app.Env)
+	}
+	if len(p.Endpoints) != 1 || p.Endpoints[0].Port != 80 || p.Endpoints[0].Kind != "http" || p.Endpoints[0].Pod != "cloud-app" {
+		t.Errorf("endpoints: %+v", p.Endpoints)
+	}
+	// The volume owner is created before the pod that borrows it.
+	pos := map[string]int{}
+	for i, pp := range p.Pods {
+		pos[pp.Service] = i
+	}
+	if pos["app"] > pos["cron"] {
+		t.Errorf("order: app %d, cron %d", pos["app"], pos["cron"])
+	}
+	for _, pp := range p.Pods {
+		if err := pp.Spec.Normalize(); err != nil {
+			t.Errorf("%s: %v", pp.Service, err)
+		}
+	}
+	// The example leaves passwords empty: they are asked for, once per name.
+	need := map[string]bool{}
+	for _, v := range p.Variables {
+		if v.Required && !v.Set && v.Empty {
+			need[v.Name] = true
+		}
+	}
+	if !need["MYSQL_ROOT_PASSWORD"] || !need["MYSQL_PASSWORD"] {
+		t.Errorf("empty passwords not asked for: %v", p.Variables)
+	}
+	filled := plan(t, "cloud", Source{Compose: read(t, "nextcloud.yml"), Files: map[string]string{"db.env": read(t, "nextcloud.db.env")},
+		Variables: map[string]string{"MYSQL_ROOT_PASSWORD": "r00t", "MYSQL_PASSWORD": "pw"}})
+	fs := byService(filled)
+	if fs["db"].Spec.Env["MYSQL_PASSWORD"] != "pw" || fs["app"].Spec.Env["MYSQL_PASSWORD"] != "pw" || fs["db"].Spec.Env["MYSQL_ROOT_PASSWORD"] != "r00t" {
+		t.Errorf("filled passwords: db %v app %v", fs["db"].Spec.Env, fs["app"].Spec.Env)
+	}
+}
+
+func TestImmich(t *testing.T) {
+	env := strings.ReplaceAll(read(t, "immich.env"), "DB_PASSWORD=postgres", "DB_PASSWORD=s3cret")
+	p := plan(t, "immich", Source{Compose: read(t, "immich.yml"), DotEnv: env})
+	s := byService(p)
+	srv := s["immich-server"].Spec
+	if !strings.HasPrefix(srv.Image, "ghcr.io/immich-app/immich-server:") || strings.Contains(srv.Image, "$") {
+		t.Errorf("image not interpolated: %s", srv.Image)
+	}
+	for _, v := range srv.Volumes {
+		if v.Path == "/etc/localtime" {
+			t.Error("/etc/localtime must not become a volume")
+		}
+	}
+	dbs := s["database"].Spec
+	if dbs.Env["POSTGRES_PASSWORD"] != "s3cret" || dbs.ShmMB != 128 {
+		t.Errorf("database env %v shm %d", dbs.Env, dbs.ShmMB)
+	}
+	if s["redis"].Spec.HealthCheck == nil || s["redis"].Spec.HealthCheck.Type != pods.CheckCommand {
+		t.Errorf("redis healthcheck: %+v", s["redis"].Spec.HealthCheck)
+	}
+	if len(p.Endpoints) != 1 || p.Endpoints[0].Port != 2283 || p.Endpoints[0].Kind != "http" {
+		t.Errorf("endpoints %+v", p.Endpoints)
+	}
+	for _, pp := range p.Pods {
+		if err := pp.Spec.Normalize(); err != nil {
+			t.Errorf("%s: %v", pp.Service, err)
+		}
+	}
+	for _, v := range p.Variables {
+		if v.Required && !v.Set {
+			t.Errorf("variable %s still needed with the example .env", v.Name)
+		}
+	}
+	// Without the .env, the required variables are reported.
+	bare, err := MakePlan(context.Background(), "immich", "", Source{Compose: read(t, "immich.yml")})
+	var nv *NeedsVariables
+	if !errors.As(err, &nv) || bare == nil || len(nv.Missing) < 3 {
+		t.Fatalf("missing variables not reported: %v", err)
+	}
+	if !strings.Contains(strings.Join(nv.Missing, ","), "UPLOAD_LOCATION") {
+		t.Errorf("missing %v", nv.Missing)
+	}
+}
+
+func TestGitea(t *testing.T) {
+	p := plan(t, "git", Source{Compose: read(t, "gitea.yml")})
+	s := byService(p)
+	srv := s["server"].Spec
+	has := map[string]bool{}
+	for _, a := range srv.Aliases {
+		has[a] = true
+	}
+	if !has["server"] || !has["gitea"] {
+		t.Errorf("aliases %v", srv.Aliases)
+	}
+	if len(srv.Volumes) != 1 || srv.Volumes[0].Path != "/data" {
+		t.Errorf("volumes %+v (time zone mounts must be skipped)", srv.Volumes)
+	}
+	kinds := map[int]string{}
+	for _, e := range p.Endpoints {
+		kinds[e.Port] = e.Kind
+	}
+	if kinds[3000] != "http" || kinds[22] != "tcp" {
+		t.Errorf("endpoints %+v", p.Endpoints)
+	}
+	if srv.Restart != pods.RestartAlways {
+		t.Errorf("restart %s", srv.Restart)
+	}
+}
+
+func TestWarningsAndErrors(t *testing.T) {
+	src := Source{Compose: `
+services:
+  web:
+    image: nginx
+    privileged: true
+    cap_add: [NET_ADMIN]
+    network_mode: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./site:/usr/share/nginx/html
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    deploy:
+      replicas: 3
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+  migrate:
+    image: busybox
+    command: ["sh", "-c", "echo migrate"]
+  app:
+    image: busybox
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      web: {condition: service_healthy}
+`, Files: map[string]string{"nginx.conf": "events {}"}}
+	p := plan(t, "x", src)
+	s := byService(p)
+	web := s["web"].Spec
+	if web.CPU != 0.5 || web.MemoryMB != 256 {
+		t.Errorf("limits %v %v", web.CPU, web.MemoryMB)
+	}
+	if len(web.Files) != 1 || web.Files[0].Content != "events {}" {
+		t.Errorf("config file %+v", web.Files)
+	}
+	all := strings.Join(p.Warnings, "\n")
+	for _, want := range []string{"privileged", "capabilities", "network_mode host", "Docker socket", "one copy"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing warning about %s in:\n%s", want, all)
+		}
+	}
+	if s["migrate"].Spec.Restart != pods.RestartNever {
+		t.Errorf("one-shot job restart %s", s["migrate"].Spec.Restart)
+	}
+	conds := map[string]string{}
+	for _, d := range s["app"].DependsOn {
+		conds[d.Pod] = d.Condition
+	}
+	if conds["x-migrate"] != "completed" || conds["x-web"] != "healthy" {
+		t.Errorf("conditions %v", conds)
+	}
+	if _, err := Convert(mustLoad(t, "services: {a: {build: .}}"), "", "x", "", Source{}); err == nil || !strings.Contains(err.Error(), "built from source") {
+		t.Errorf("build-only service: %v", err)
+	}
+}
+
+func mustLoad(t *testing.T, compose string) *types.Project {
+	t.Helper()
+	proj, _, cleanup, err := Load(context.Background(), "x", Source{Compose: compose})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	return proj
+}

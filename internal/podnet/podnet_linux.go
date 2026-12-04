@@ -14,7 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -30,6 +32,11 @@ type Network struct {
 	Gateway net.IP
 	// Cluster is the whole pod range (for NAT exclusion), e.g. 10.89.0.0/16.
 	Cluster *net.IPNet
+
+	mu          sync.Mutex
+	peers       []string // "a . b" pairs allowed to talk
+	peersKey    string
+	peersLoaded bool
 }
 
 // New parses the node subnet (e.g. "10.89.1.0/24").
@@ -82,7 +89,68 @@ func (n *Network) Ensure() error {
 		return err
 	}
 	_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0o644)
-	return n.applyFirewall()
+	// Pods sit on isolated bridge ports. With proxy ARP (private-VLAN style)
+	// the host answers for other pods, so pod-to-pod traffic is routed
+	// through the host, where the firewall lets project members through.
+	for _, k := range []string{"proxy_arp", "proxy_arp_pvlan"} {
+		_ = os.WriteFile(filepath.Join("/proc/sys/net/ipv4/conf", n.Bridge, k), []byte("1"), 0o644)
+	}
+	if err := n.applyFirewall(); err != nil {
+		return err
+	}
+	return n.loadPeers()
+}
+
+// SetPeers allows traffic between every two addresses of each group (the
+// pods of one project environment, on any server). Everything else between
+// pods stays blocked.
+func (n *Network) SetPeers(groups [][]net.IP) error {
+	var pairs []string
+	for _, g := range groups {
+		for _, a := range g {
+			for _, b := range g {
+				if a.Equal(b) || a.To4() == nil || b.To4() == nil {
+					continue
+				}
+				pairs = append(pairs, a.String()+" . "+b.String())
+			}
+		}
+	}
+	sort.Strings(pairs)
+	key := strings.Join(pairs, ",")
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if key == n.peersKey && n.peersLoaded {
+		return nil
+	}
+	n.peers, n.peersKey = pairs, key
+	if err := n.writePeers(); err != nil {
+		return err
+	}
+	n.peersLoaded = true
+	return nil
+}
+
+func (n *Network) loadPeers() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.writePeers()
+}
+
+func (n *Network) writePeers() error {
+	var b strings.Builder
+	b.WriteString("flush set inet cloudify peers\n")
+	if len(n.peers) > 0 {
+		b.WriteString("add element inet cloudify peers { ")
+		b.WriteString(strings.Join(n.peers, ", "))
+		b.WriteString(" }\n")
+	}
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(b.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("nft peers: %v: %s", err, out)
+	}
+	return nil
 }
 
 func (n *Network) applyFirewall() error {
@@ -93,8 +161,10 @@ table inet cloudify {
     type nat hook postrouting priority srcnat; policy accept;
     ip saddr %[1]s ip daddr != %[2]s masquerade
   }
+  set peers { type ipv4_addr . ipv4_addr; }
   chain forward {
     type filter hook forward priority filter - 5; policy accept;
+    ip saddr . ip daddr @peers accept
     iifname "%[3]s" oifname "%[3]s" drop
     iifname "%[3]s" oifname "cfymesh" drop
     iifname "cfymesh" oifname "%[3]s" drop
@@ -105,10 +175,12 @@ table inet cloudify {
     type filter hook input priority filter - 5; policy accept;
     iifname "%[3]s" ct state established,related accept
     iifname "%[3]s" udp dport 67 accept
+    iifname "%[3]s" ip daddr %[4]s udp dport 53 accept
+    iifname "%[3]s" ip daddr %[4]s tcp dport 53 accept
     iifname "%[3]s" drop
   }
 }
-`, n.Subnet.String(), n.Cluster.String(), n.Bridge)
+`, n.Subnet.String(), n.Cluster.String(), n.Bridge, n.Gateway.String())
 	cmd := exec.Command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(rules)
 	if out, err := cmd.CombinedOutput(); err != nil {

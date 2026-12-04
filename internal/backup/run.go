@@ -220,8 +220,8 @@ func (m *Module) backup(ctx context.Context, r *Run, pl Plan) (err error) {
 	paths := []string{stage}
 	base := filepath.Join(m.podDir, p.Name)
 	for _, v := range p.Volumes {
-		if contains(md.Excluded, v.Name) {
-			continue
+		if contains(md.Excluded, v.Name) || v.From != "" {
+			continue // a shared volume is backed up with the pod that owns it
 		}
 		vp := filepath.Join(base, "volumes", v.Name)
 		if _, err := os.Stat(vp); err == nil {
@@ -483,6 +483,9 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 		return err
 	}
 	for _, v := range spec.Volumes {
+		if v.From != "" {
+			continue
+		}
 		dst := filepath.Join(dstBase, "volumes", v.Name)
 		if err := os.RemoveAll(dst); err != nil {
 			return err

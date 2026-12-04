@@ -156,6 +156,9 @@ func (m *Module) Take(ctx context.Context, podName, reason string) (*Snapshot, e
 	_, _ = tw.Write(mb)
 	base := filepath.Join(m.podDir, podName)
 	for _, v := range p.Volumes {
+		if v.From != "" {
+			continue // a shared volume belongs to the pod that owns it
+		}
 		if err := addTree(tw, filepath.Join(base, "volumes", v.Name), "volumes/"+v.Name); err != nil {
 			return fail(fmt.Errorf("volume %s: %w", v.Name, err))
 		}
@@ -399,7 +402,9 @@ func (m *Module) Restore(ctx context.Context, snapID string) (*pods.Pod, error) 
 	}
 	base := filepath.Join(m.podDir, s.Pod)
 	for _, v := range spec.Volumes {
-		_ = os.RemoveAll(filepath.Join(base, "volumes", v.Name))
+		if v.From == "" {
+			_ = os.RemoveAll(filepath.Join(base, "volumes", v.Name))
+		}
 	}
 	if s.Isolation == rt.IsolationVM {
 		_ = os.Remove(filepath.Join(base, "vm", "disk.qcow2"))

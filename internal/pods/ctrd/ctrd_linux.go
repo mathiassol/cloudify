@@ -277,6 +277,23 @@ func sandboxInit(logDir string) []oci.SpecOpts {
 	}
 }
 
+// resolvConf: project pods ask the server's name service (which knows the
+// project's names); other pods use public resolvers directly.
+func resolvConf(in *rt.Instance) string {
+	if len(in.DNS) == 0 {
+		return "nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions edns0\n"
+	}
+	var b strings.Builder
+	for _, ns := range in.DNS {
+		b.WriteString("nameserver " + ns + "\n")
+	}
+	if len(in.DNSSearch) > 0 {
+		b.WriteString("search " + strings.Join(in.DNSSearch, " ") + "\n")
+	}
+	b.WriteString("options edns0 ndots:1\n")
+	return b.String()
+}
+
 func rotateLog(path string) {
 	if st, err := os.Stat(path); err == nil && st.Size() > 8<<20 {
 		_ = os.Rename(path, path+".1")
@@ -294,7 +311,7 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 		return nil, err
 	}
 	resolv := filepath.Join(podDir, "resolv.conf")
-	_ = os.WriteFile(resolv, []byte("nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions edns0\n"), 0o644)
+	_ = os.WriteFile(resolv, []byte(resolvConf(in)), 0o644)
 	hosts := filepath.Join(podDir, "hosts")
 	_ = os.WriteFile(hosts, []byte(fmt.Sprintf("127.0.0.1\tlocalhost\n::1\tlocalhost\n%s\t%s\n", in.IP, s.Name)), 0o644)
 
@@ -304,14 +321,42 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	}
 	fresh := map[string]string{} // mount path -> new volume folder
 	for _, v := range s.Volumes {
-		src := filepath.Join(podDir, "volumes", v.Name)
+		owner := podDir
+		if v.From != "" {
+			// A volume shared with another pod on this server: use its folder.
+			owner = filepath.Join(filepath.Dir(podDir), v.From)
+		}
+		src := filepath.Join(owner, "volumes", v.Name)
 		if _, err := os.Stat(src); os.IsNotExist(err) {
 			fresh[v.Path] = src
 		}
 		if err := os.MkdirAll(src, 0o755); err != nil {
 			return nil, err
 		}
-		mounts = append(mounts, specs.Mount{Destination: v.Path, Type: "bind", Source: src, Options: []string{"rbind", "rw"}})
+		mode := "rw"
+		if v.ReadOnly {
+			mode = "ro"
+		}
+		mounts = append(mounts, specs.Mount{Destination: v.Path, Type: "bind", Source: src, Options: []string{"rbind", mode}})
+	}
+	if len(s.Files) > 0 {
+		fdir := filepath.Join(podDir, "files")
+		_ = os.RemoveAll(fdir)
+		if err := os.MkdirAll(fdir, 0o755); err != nil {
+			return nil, err
+		}
+		for i, f := range s.Files {
+			mode := os.FileMode(f.Mode)
+			if mode == 0 {
+				mode = 0o644
+			}
+			src := filepath.Join(fdir, strconv.Itoa(i))
+			if err := os.WriteFile(src, []byte(f.Content), mode); err != nil {
+				return nil, err
+			}
+			_ = os.Chmod(src, mode) // umask
+			mounts = append(mounts, specs.Mount{Destination: f.Path, Type: "bind", Source: src, Options: []string{"rbind", "ro"}})
+		}
 	}
 	if err := seedVolumes(ctx, c, img, s.Name, fresh); err != nil {
 		// Not fatal: the volumes stay empty, root-owned folders.
@@ -333,6 +378,9 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	env := envList(s.Env, in.SecretEnv)
 	opts := []oci.SpecOpts{
 		oci.WithImageConfig(img),
+		// Like Docker, keep the image's /run (MariaDB ships /run/mysqld);
+		// containerd's default spec hides it under an empty tmpfs.
+		oci.WithoutRunMount,
 		oci.WithHostname(s.Name),
 		oci.WithEnv(env),
 		oci.WithMounts(mounts),
@@ -341,6 +389,31 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	}
 	if len(s.Command) > 0 {
 		opts = append(opts, oci.WithProcessArgs(s.Command...))
+	} else if len(s.Entrypoint) > 0 || len(s.Args) > 0 {
+		// Docker semantics: a new entrypoint drops the image's CMD unless
+		// arguments are given too.
+		cfg, err := img.Spec(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("image config: %w", err)
+		}
+		entry, args := cfg.Config.Entrypoint, cfg.Config.Cmd
+		if len(s.Entrypoint) > 0 {
+			entry, args = s.Entrypoint, nil
+		}
+		if len(s.Args) > 0 {
+			args = s.Args
+		}
+		argv := append(append([]string{}, entry...), args...)
+		if len(argv) == 0 {
+			return nil, fmt.Errorf("image has no entrypoint or command")
+		}
+		opts = append(opts, oci.WithProcessArgs(argv...))
+	}
+	if s.User != "" {
+		opts = append(opts, oci.WithUser(s.User))
+	}
+	if s.ShmMB > 0 {
+		opts = append(opts, oci.WithDevShmSize(int64(s.ShmMB)*1024))
 	}
 	if s.WorkingDir != "" {
 		opts = append(opts, oci.WithProcessCwd(s.WorkingDir))

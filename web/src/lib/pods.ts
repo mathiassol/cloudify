@@ -261,6 +261,9 @@ export function podToSpec(p: Pod): PodSpec {
     templateParams: p.templateParams,
     snapshots: p.snapshots,
     healthCheck: p.healthCheck,
+    project: p.project,
+    environment: p.environment,
+    aliases: p.aliases,
   }
 }
 

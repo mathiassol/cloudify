@@ -99,6 +99,9 @@ export interface Pod {
   snapshots?: SnapshotPolicy
   healthCheck?: HealthCheck
   health?: HealthState
+  project?: string
+  environment?: string
+  aliases?: string[]
   desired: 'running' | 'stopped'
   generation: number
   status: PodStatus
@@ -132,6 +135,9 @@ export interface PodSpec {
   templateParams?: Record<string, unknown>
   snapshots?: SnapshotPolicy
   healthCheck?: HealthCheck
+  project?: string
+  environment?: string
+  aliases?: string[]
   start?: boolean
 }
 

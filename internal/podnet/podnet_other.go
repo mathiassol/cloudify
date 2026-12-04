@@ -31,6 +31,7 @@ func (n *Network) PrefixLen() int                        { o, _ := n.Subnet.Mask
 func (n *Network) Ensure() error                         { return errUnsupported }
 func (n *Network) Attach(string, net.IP) (string, error) { return "", errUnsupported }
 func (n *Network) Detach(string) error                   { return nil }
+func (n *Network) SetPeers([][]net.IP) error             { return nil }
 func (n *Network) CreateTap(string) (string, error)      { return "", errUnsupported }
 func (n *Network) DeleteTap(string) error                { return nil }
 func NetnsPath(name string) string                       { return "" }

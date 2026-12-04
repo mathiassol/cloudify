@@ -1435,3 +1435,7 @@
 .logline { display: flex; gap: 12px; }
 .logline__time { color: var(--muted); flex: none; user-select: none; }
 .logline mark { background: var(--warning-soft); color: inherit; border-radius: 2px; }
+
+/* compose import */
+.plain-list { margin: 4px 0 0; padding-left: 18px; }
+.plain-list li { margin: 2px 0; }

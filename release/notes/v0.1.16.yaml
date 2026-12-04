@@ -1,0 +1,36 @@
+priority: normal
+security: false
+summary: Docker Compose import, and projects with environments. Pods in a project reach each other by name on every server.
+notes: |
+  - **Deploy a Docker Compose file:**
+    - Deploy → Docker Compose, or `cloudify compose up -f compose.yaml -p myapp`.
+    - Paste or upload the file, its `.env` and any files it mounts.
+    - Services become pods; volumes, environment, health checks, `depends_on`, secrets and
+      configs carry over. Ports become suggested endpoints.
+    - Before deploying you see the plan: the pods, what each one needs, and anything
+      Cloudify cannot do (privileged mode, devices, host networking).
+    - Missing passwords are asked for, or generated.
+    - Pods start in dependency order.
+    - Applying the file again updates the stack and restarts only what changed.
+    - `cloudify compose preview|ls|show|down`.
+  - **Projects and environments:**
+    - Group pods into a project with environments such as production and staging (new
+      Projects page, `cloudify projects`).
+    - Each environment is a private network across all servers. Pods find each other by
+      service name or as `<name>.<project>.internal`.
+    - Pods outside the project cannot reach them.
+    - Shared variables per project or per environment.
+    - Start, stop or restart a whole project.
+    - Copy an environment (staging from production) in one step. Data is not copied yet.
+  - **New pod options** (used by compose import, also in the API and CLI):
+    - entrypoint and command, user, `/dev/shm` size;
+    - files mounted read-only;
+    - a volume shared with another pod on the same server (for example Nextcloud's app and
+      cron).
+  - **Fix:** containers now keep the image's own `/run` folder, as Docker does. Before,
+    it was hidden, and images that need it failed to start (MariaDB restarted in a loop).
+    This applies to new pods, and to existing pods once their settings change.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

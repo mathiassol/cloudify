@@ -71,8 +71,23 @@ app catalog.
 | 2.4 | **Private registries** | Credentials for GHCR, Docker Hub, GitLab and self-hosted registries. | S |
 | 2.5 | **Image updates** | "New image available" per pod. Opt-in automatic updates that snapshot first and roll back if health checks fail. | M |
 | 2.6 | **Scheduled tasks** | Cron-style jobs per pod: run a command, restart, back up (game servers use this too). | S |
+| 2.7 | **Advanced container options** (opt-in per pod, from 2.1) | What compose import reports as unsupported today: extra capabilities, devices and GPU passthrough (Plex, Jellyfin, Home Assistant), privileged mode, host networking, sysctls, ulimits, `extra_hosts`, read-only root filesystem, `init`. Admin-only, clearly marked as weakening isolation. | M |
 
 Done when: a Nextcloud, Immich or Gitea compose file from their docs runs with no edits.
+
+Progress:
+- Compose import (2.1) and projects with environments (2.2) shipped in 0.1.16, along with private networks between pods (5.4, for containers).
+- The Gitea and Nextcloud compose files from their docs run unchanged on two servers (`test/e2e/compose-e2e.sh`).
+- Immich's file converts unchanged (unit test). It needs `UPLOAD_LOCATION` and `DB_DATA_LOCATION` answered at deploy time, as its docs say.
+
+Placed elsewhere, each where it fits better:
+- Compose from a Git repo, and services that use `build:` → 3.1.
+- `scale`/`replicas` → 4.5.
+- Capabilities, devices, GPUs, privileged and host networking → 2.7.
+- Copying an environment together with its data → 4.1.
+- Project-scoped secrets → 6.2.
+- Name service for VM pods in a project → 5.4.
+- Bind mounts of host folders: compose import turns them into empty volumes and says so. A repo-based stack fills them from the repo's files (3.1).
 
 ## Phase 3: Ship your own code (developer workflow)
 
@@ -80,7 +95,7 @@ Why: this is the headline feature of Coolify, Dokploy, Railway and Render.
 
 | # | Feature | What it means | Effort |
 |---|---------|---------------|--------|
-| 3.1 | **Git deploys** | Connect GitHub (app), GitLab, Gitea or Forgejo, or any repo with a deploy key. Builds from a Dockerfile, or detects the language (Nixpacks/buildpacks) when there isn't one. Live build logs, build cache, and a list of past deploys. | L |
+| 3.1 | **Git deploys** | Connect GitHub (app), GitLab, Gitea or Forgejo, or any repo with a deploy key. Builds from a Dockerfile, or detects the language (Nixpacks/buildpacks) when there isn't one. Live build logs, build cache, and a list of past deploys. Also compose stacks straight from a repo (with its config files) and compose services that use `build:` (from 2.1). | L |
 | 3.2 | **Push to deploy** | Webhooks deploy on push to a branch, with commit status reported back to the Git host. | S |
 | 3.3 | **Zero-downtime deploys** | Start the new version, wait for its health check, switch traffic, then stop the old one. One-click rollback to any earlier deploy. | M |
 | 3.4 | **Preview environments** (opt-in) | Each pull request gets its own temporary app on its own subdomain, removed when the PR closes. | M |
@@ -95,11 +110,11 @@ control plane. These need two or more servers, which we now have.
 
 | # | Feature | What it means | Effort |
 |---|---------|---------------|--------|
-| 4.1 | **Move a pod** | One click moves a pod and its data to another server (snapshot, then restore, then switch). Its stored logs and usage history move with it (from 1.6/1.8: today they stay on the old server). | S |
+| 4.1 | **Move a pod** | One click moves a pod and its data to another server (snapshot, then restore, then switch). Its stored logs and usage history move with it (from 1.6/1.8: today they stay on the old server). The same machinery copies a project environment *with its data* (from 2.2: today a copied environment starts with empty data). | S |
 | 4.2 | **Drain a server** | Before maintenance, move every pod off a server, with the downtime estimate shown first. | S |
 | 4.3 | **Continuous volume replication** (opt-in per pod) | Incremental copies to a peer every few minutes, so at most minutes of data are lost. | L |
 | 4.4 | **Automatic failover** (opt-in per pod) | When a server is gone, its stateless pods restart elsewhere and stateful pods restore their latest replica. Split-brain protection: with two servers a third witness (e.g. Cloudflare reachability) confirms the outage before acting. | L |
-| 4.5 | **Replicas and load balancing** | Run N copies of an HTTP app across servers. The tunnel and ingress route only to healthy ones. | M |
+| 4.5 | **Replicas and load balancing** | Run N copies of an HTTP app across servers. The tunnel and ingress route only to healthy ones. Compose `scale`/`replicas` map to it (from 2.1: today one copy runs). | M |
 | 4.6 | **Resource limits and placement** | CPU, memory and disk limits per pod, quotas per user or project, and placement rules (pin, spread, labels). Per-pod network traffic and disk use in the usage history (from 1.6: today only CPU and memory per pod). | M |
 | 4.7 | **Point-in-time database restore** (opt-in, from 1.2) | Continuous WAL (PostgreSQL) and binlog (MySQL/MariaDB) archiving to the backup destination, so a database can be restored to any minute, not only to the last dump. | M |
 
@@ -113,7 +128,7 @@ a minute, with no manual steps.
 | 5.1 | **HTTPS without Cloudflare** (opt-in) | Automatic Let's Encrypt certificates on servers with a public IP, with any DNS provider (manual records, or provider APIs over time). | M |
 | 5.2 | **Endpoint options** | Path-based routing, redirects (www, HTTP→HTTPS), custom headers, and per-endpoint password or IP allowlist. Optionally protect an endpoint with Cloudflare Access. | M |
 | 5.3 | **IPv6 and UDP gateway** | AAAA records for direct endpoints, and UDP forwarding through a gateway server, like TCP today. | M |
-| 5.4 | **Private networks between pods** | Pods in a project reach each other by name (`db.myproject.internal`) on every server, over the mesh. Isolated from other projects. | M |
+| 5.4 | **Private networks between pods** | Pods in a project reach each other by name (`db.myproject.internal`) on every server, over the mesh. Isolated from other projects. **Done for containers in 0.1.16** (pulled forward for compose import). Still open: VM pods in a project get the project's name service (today they are reachable by others but resolve names only through public DNS). | M |
 | 5.5 | **Wildcard and custom domains** | `*.apps.example.dev` for preview environments and many apps, plus domains outside Cloudflare. | S |
 | 5.6 | **Outside-in endpoint checks** (from 1.5) | Check TCP endpoints from outside the cluster (for example a small Cloudflare Worker), so ports forwarded on a home router are monitored too. Today they are skipped because a server cannot test its own router from inside. | S |
 
@@ -122,7 +137,7 @@ a minute, with no manual steps.
 | # | Feature | What it means | Effort |
 |---|---------|---------------|--------|
 | 6.1 | **Single sign-on** (opt-in) | OIDC sign-in with Google, GitHub, Microsoft, Authentik or Keycloak, with group-to-role mapping. | M |
-| 6.2 | **Project-level permissions** | Grant people access to whole projects and environments, not one pod at a time. Exportable audit log. | S |
+| 6.2 | **Project-level permissions** | Grant people access to whole projects and environments, not one pod at a time. Exportable audit log. Project-scoped secrets visible only to the project's people (from 2.2: today projects share plain variables, and secrets are global or per pod). | S |
 | 6.3 | **Config as code** (opt-in) | Export and import a project as YAML, apply it from Git (GitOps), and a Terraform provider. | M |
 | 6.4 | **MCP server for AI agents** | Every CLI operation as tools for AI assistants, with the same permissions as the user. | S |
 | 6.5 | **Personal notification preferences** (from 1.5) | Each user chooses which alerts reach them personally (their own email, Telegram, ntfy), scoped to the pods and projects they can see. Today channels are shared and set up by admins. | S |

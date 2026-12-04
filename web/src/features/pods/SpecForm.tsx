@@ -28,6 +28,9 @@ export interface SpecDraft {
   labels?: Record<string, string>
   snapshots?: PodSpec['snapshots']
   healthCheck?: PodSpec['healthCheck']
+  project?: string
+  environment?: string
+  aliases?: string[]
 }
 
 export function emptyDraft(): SpecDraft {
@@ -74,6 +77,9 @@ export function specToDraft(s: PodSpec): SpecDraft {
     labels: s.labels,
     snapshots: s.snapshots,
     healthCheck: s.healthCheck,
+    project: s.project,
+    environment: s.environment,
+    aliases: s.aliases,
   }
 }
 
@@ -106,6 +112,11 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   if (d.labels && Object.keys(d.labels).length) spec.labels = d.labels
   if (d.snapshots) spec.snapshots = d.snapshots
   if (d.healthCheck) spec.healthCheck = d.healthCheck
+  if (d.project) {
+    spec.project = d.project
+    spec.environment = d.environment
+    spec.aliases = d.aliases
+  }
   return spec
 }
 

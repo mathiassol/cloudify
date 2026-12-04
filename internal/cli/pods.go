@@ -21,28 +21,32 @@ type podStatus struct {
 }
 
 type podView struct {
-	Name       string            `json:"name"`
-	Node       string            `json:"node"`
-	NodeName   string            `json:"nodeName"`
-	Isolation  string            `json:"isolation"`
-	Image      string            `json:"image"`
-	Desired    string            `json:"desired"`
-	MemoryMB   int               `json:"memoryMB"`
-	CPU        float64           `json:"cpu"`
-	Env        map[string]string `json:"env"`
-	Template   string            `json:"template"`
-	Ports      []map[string]any  `json:"ports"`
-	Volumes    []map[string]any  `json:"volumes"`
-	Status     podStatus         `json:"status"`
-	Health     *podHealth        `json:"health"`
-	CreatedAt  time.Time         `json:"createdAt"`
-	NodeOnline bool              `json:"nodeOnline"`
+	Name        string            `json:"name"`
+	Node        string            `json:"node"`
+	NodeName    string            `json:"nodeName"`
+	Isolation   string            `json:"isolation"`
+	Image       string            `json:"image"`
+	Desired     string            `json:"desired"`
+	MemoryMB    int               `json:"memoryMB"`
+	CPU         float64           `json:"cpu"`
+	Env         map[string]string `json:"env"`
+	Template    string            `json:"template"`
+	Ports       []map[string]any  `json:"ports"`
+	Volumes     []map[string]any  `json:"volumes"`
+	Status      podStatus         `json:"status"`
+	Health      *podHealth        `json:"health"`
+	Project     string            `json:"project"`
+	Environment string            `json:"environment"`
+	Aliases     []string          `json:"aliases"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	NodeOnline  bool              `json:"nodeOnline"`
 }
 
 // specKeys are the user-editable fields of a pod spec. Commands that change
 // one setting send the whole spec back, so every field must be listed here.
 var specKeys = []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
-	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck"}
+	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck",
+	"project", "environment", "aliases"}
 
 func podsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "pods", Aliases: []string{"pod", "p"}, Short: "Manage pods"}
@@ -127,6 +131,8 @@ type specFlags struct {
 	memory, disk                                                  int
 	noStart                                                       bool
 	health                                                        string
+	project, environment                                          string
+	aliases                                                       []string
 }
 
 func (f *specFlags) register(cmd *cobra.Command) {
@@ -146,6 +152,9 @@ func (f *specFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.memory, "memory", 0, "memory limit in MB")
 	cmd.Flags().IntVar(&f.disk, "disk", 0, "disk size in GB (VMs)")
 	cmd.Flags().BoolVar(&f.noStart, "no-start", false, "create without starting")
+	cmd.Flags().StringVar(&f.project, "project", "", "project to put the pod in (its pods reach each other by name)")
+	cmd.Flags().StringVar(&f.environment, "env-name", "", "project environment (default production)")
+	cmd.Flags().StringArrayVar(&f.aliases, "alias", nil, "name other pods in the project use for this one, e.g. db (repeatable)")
 	cmd.Flags().StringVar(&f.health, "health", "", "health check: http:PORT/PATH, tcp:PORT, cmd:COMMAND or off (see: cloudify pods health)")
 }
 
@@ -190,6 +199,15 @@ func (f *specFlags) build(cmd *cobra.Command, base map[string]any) (map[string]a
 	set("disk", "diskGB", f.disk)
 	if cmd.Flags().Changed("command") {
 		spec["command"] = []string{"/bin/sh", "-c", f.cmdline}
+	}
+	if cmd.Flags().Changed("project") {
+		spec["project"] = f.project
+	}
+	if cmd.Flags().Changed("env-name") {
+		spec["environment"] = f.environment
+	}
+	if cmd.Flags().Changed("alias") {
+		spec["aliases"] = f.aliases
 	}
 	if cmd.Flags().Changed("health") {
 		hc, err := parseHealth(f.health)

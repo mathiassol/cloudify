@@ -21,6 +21,7 @@ func podRes(r *http.Request) string { return "pod:" + chi.URLParam(r, "id") }
 
 // Routes mounts the pod API.
 func (m *Module) Routes(r chi.Router) {
+	m.projectRoutes(r)
 	r.Route("/pods", func(r chi.Router) {
 		r.Use(authz.Authenticated)
 		r.Get("/", api.Handler(m.handleList))
@@ -114,8 +115,16 @@ func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
 	if err := spec.Normalize(); err != nil {
 		return nil, err
 	}
+	if err := m.checkProject(&spec); err != nil {
+		return nil, err
+	}
 	if _, ok, _ := m.pods.Get(spec.Name); ok {
 		return nil, api.Conflict("a pod named %q already exists", spec.Name)
+	}
+	if owner, err := m.volumeOwnerNode(spec); err != nil {
+		return nil, err
+	} else if owner != "" {
+		spec.Node = owner // shared volumes live on the owner's server
 	}
 	node, err := m.schedule(spec)
 	if err != nil {
@@ -210,36 +219,61 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	spec.Name = p.Name
+	np, _, err := m.Update(spec)
+	if err != nil {
+		return err
+	}
+	api.OK(w, map[string]any{"pod": m.view(*np)})
+	return nil
+}
+
+// Update replaces an existing pod's spec (restarting it if the change
+// affects the workload) and reports whether it restarts. Exported for
+// stacks.
+func (m *Module) Update(spec Spec) (*Pod, bool, error) {
+	cur, ok := m.Get(spec.Name)
+	if !ok {
+		return nil, false, api.ErrNotFound
+	}
+	p := &cur
 	if spec.Node != "" && spec.Node != p.Node {
-		return api.BadRequest("moving pods between nodes is done with snapshots/restore")
+		if n, ok := m.nodes.Get(spec.Node); !ok || (n.ID != p.Node && n.Name != spec.Node) {
+			return nil, false, api.BadRequest("moving pods between nodes is done with snapshots/restore")
+		}
 	}
 	if spec.Isolation == "" {
 		spec.Isolation = p.Isolation
 	}
 	if spec.Isolation != p.Isolation {
-		return api.BadRequest("isolation cannot be changed after creation")
+		return nil, false, api.BadRequest("isolation cannot be changed after creation")
 	}
 	if err := spec.Normalize(); err != nil {
-		return err
+		return nil, false, err
+	}
+	if err := m.checkProject(&spec); err != nil {
+		return nil, false, err
 	}
 	np := *p
 	spec.apply(&np)
-	if runtimeChanged(p, &np) {
+	restart := runtimeChanged(p, &np)
+	if restart {
 		np.Generation = int64(m.c.Store.Clock().Now())
 	}
 	np.UpdatedAt = time.Now().UTC()
 	if err := m.pods.Put(np.Name, np); err != nil {
-		return err
+		return nil, false, err
 	}
 	m.Kick()
-	api.OK(w, map[string]any{"pod": m.view(np)})
-	return nil
+	return &np, restart, nil
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 	p, err := m.getPod(r)
 	if err != nil {
 		return err
+	}
+	if users := m.volumeUsers(p.Name); len(users) > 0 {
+		return api.E(http.StatusConflict, "volume_in_use", "%s's volumes are shared with %s; delete those first", p.Name, strings.Join(users, ", "))
 	}
 	if err := m.pods.Delete(p.Name); err != nil {
 		return err
@@ -410,4 +444,46 @@ func runtimeChanged(old, new *Pod) bool {
 	a, _ := json.Marshal(rtView{old.RuntimeSpec(), old.Secrets})
 	b, _ := json.Marshal(rtView{new.RuntimeSpec(), new.Secrets})
 	return string(a) != string(b)
+}
+
+// volumeOwnerNode returns the server of the pods whose volumes a spec
+// borrows (they must all be on one server).
+func (m *Module) volumeOwnerNode(spec Spec) (string, error) {
+	node := ""
+	for _, v := range spec.Volumes {
+		if v.From == "" {
+			continue
+		}
+		if v.From == spec.Name {
+			return "", api.BadRequest("volume %s: a pod cannot borrow its own volume", v.Name)
+		}
+		owner, ok := m.Get(v.From)
+		if !ok {
+			return "", api.BadRequest("volume %s: no pod %q to share it with", v.Name, v.From)
+		}
+		if node != "" && owner.Node != node {
+			return "", api.BadRequest("shared volumes must all come from pods on one server")
+		}
+		node = owner.Node
+	}
+	if node != "" && spec.Node != "" && spec.Node != node {
+		if n, ok := m.nodes.Get(spec.Node); !ok || (n.ID != node && n.Name != node) {
+			return "", api.BadRequest("this pod shares a volume and must run on the same server as its owner")
+		}
+	}
+	return node, nil
+}
+
+// volumeUsers lists pods that mount one of pod's volumes.
+func (m *Module) volumeUsers(pod string) []string {
+	var out []string
+	for _, p := range m.List() {
+		for _, v := range p.Volumes {
+			if v.From == pod {
+				out = append(out, p.Name)
+				break
+			}
+		}
+	}
+	return out
 }

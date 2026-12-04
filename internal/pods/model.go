@@ -66,6 +66,11 @@ type Pod struct {
 	Isolation      string            `json:"isolation"`
 	Image          string            `json:"image"`
 	Command        []string          `json:"command,omitempty"`
+	Entrypoint     []string          `json:"entrypoint,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	User           string            `json:"user,omitempty"`
+	ShmMB          int               `json:"shmMB,omitempty"`
+	Files          []rt.File         `json:"files,omitempty"`
 	WorkingDir     string            `json:"workingDir,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	CPU            float64           `json:"cpu,omitempty"`
@@ -78,6 +83,9 @@ type Pod struct {
 	Template       string            `json:"template,omitempty"`
 	TemplateParams map[string]any    `json:"templateParams,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
+	Project        string            `json:"project,omitempty"`
+	Environment    string            `json:"environment,omitempty"`
+	Aliases        []string          `json:"aliases,omitempty"`
 	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
 	HealthCheck    *HealthCheck      `json:"healthCheck,omitempty"`
 	Health         *HealthState      `json:"health,omitempty"` // written by the pod's server
@@ -95,7 +103,8 @@ func (p *Pod) Resource() string { return "pod:" + p.Name }
 // RuntimeSpec projects the runtime-facing spec.
 func (p *Pod) RuntimeSpec() rt.Spec {
 	return rt.Spec{Name: p.Name, Isolation: p.Isolation, Image: p.Image, Command: p.Command, WorkingDir: p.WorkingDir,
-		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports}
+		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB,
+		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Network: p.NetworkKey()}
 }
 
 // Spec is the user-editable input for create/update.
@@ -106,6 +115,11 @@ type Spec struct {
 	Isolation      string            `json:"isolation,omitempty"`
 	Image          string            `json:"image"`
 	Command        []string          `json:"command,omitempty"`
+	Entrypoint     []string          `json:"entrypoint,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	User           string            `json:"user,omitempty"`
+	ShmMB          int               `json:"shmMB,omitempty"`
+	Files          []rt.File         `json:"files,omitempty"`
 	WorkingDir     string            `json:"workingDir,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	CPU            float64           `json:"cpu,omitempty"`
@@ -116,6 +130,9 @@ type Spec struct {
 	Secrets        []SecretRef       `json:"secrets,omitempty"`
 	Restart        string            `json:"restart,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
+	Project        string            `json:"project,omitempty"`
+	Environment    string            `json:"environment,omitempty"`
+	Aliases        []string          `json:"aliases,omitempty"`
 	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
 	HealthCheck    *HealthCheck      `json:"healthCheck,omitempty"`
 	Template       string            `json:"template,omitempty"`
@@ -214,6 +231,60 @@ func (s *Spec) Normalize() error {
 			return api.BadRequest("secret refs need a name and env and/or file")
 		}
 	}
+	total := 0
+	for i, f := range s.Files {
+		if !path.IsAbs(f.Path) || path.Clean(f.Path) == "/" {
+			return api.BadRequest("file path %q must be absolute", f.Path)
+		}
+		s.Files[i].Path = path.Clean(f.Path)
+		if f.Mode < 0 || f.Mode > 0o777 {
+			return api.BadRequest("file %s: mode must be 0 to 0777", f.Path)
+		}
+		total += len(f.Content)
+	}
+	if s.ShmMB < 0 || s.ShmMB > 65536 {
+		return api.BadRequest("shmMB must be 0 to 65536")
+	}
+	if total > 1<<20 {
+		return api.BadRequest("files are limited to 1 MB per pod; use a volume for larger content")
+	}
+	if len(s.User) > 64 || strings.ContainsAny(s.User, " \t\n") {
+		return api.BadRequest("invalid user")
+	}
+	for _, v := range s.Volumes {
+		if v.From != "" && !api.ValidName(v.From) {
+			return api.BadRequest("volume %s: from must be a pod name", v.Name)
+		}
+	}
+	s.Project = strings.ToLower(strings.TrimSpace(s.Project))
+	s.Environment = strings.ToLower(strings.TrimSpace(s.Environment))
+	if s.Project == "" {
+		if s.Environment != "" || len(s.Aliases) > 0 {
+			return api.BadRequest("environment and aliases need a project")
+		}
+	} else {
+		if !api.ValidName(s.Project) {
+			return api.BadRequest("project must be a DNS label")
+		}
+		if s.Environment == "" {
+			s.Environment = DefaultEnvironment
+		}
+		if !api.ValidName(s.Environment) {
+			return api.BadRequest("environment must be a DNS label")
+		}
+		seen := map[string]bool{}
+		for i, a := range s.Aliases {
+			a = strings.ToLower(strings.TrimSpace(a))
+			if !api.ValidName(a) {
+				return api.BadRequest("alias %q must be a DNS label", a)
+			}
+			if seen[a] {
+				return api.BadRequest("duplicate alias %q", a)
+			}
+			seen[a] = true
+			s.Aliases[i] = a
+		}
+	}
 	if s.HealthCheck != nil {
 		if err := s.HealthCheck.Normalize(); err != nil {
 			return api.BadRequest("health check: %s", err.Error())
@@ -230,11 +301,29 @@ func (s *Spec) apply(p *Pod) {
 	p.ID, p.Name = s.Name, s.Name
 	p.Description, p.Isolation, p.Image = s.Description, s.Isolation, s.Image
 	p.Command, p.WorkingDir, p.Env = s.Command, s.WorkingDir, s.Env
+	p.Entrypoint, p.Args, p.User, p.Files, p.ShmMB = s.Entrypoint, s.Args, s.User, s.Files, s.ShmMB
 	p.CPU, p.MemoryMB, p.DiskGB = s.CPU, s.MemoryMB, s.DiskGB
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
 	p.HealthCheck = s.HealthCheck
+	p.Project, p.Environment, p.Aliases = s.Project, s.Environment, s.Aliases
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
+}
+
+// DefaultEnvironment is a project's first environment.
+const DefaultEnvironment = "production"
+
+// NetworkKey identifies the private network of a pod: pods with the same key
+// reach each other (and resolve each other's names); "" means isolated.
+func (p *Pod) NetworkKey() string {
+	if p.Project == "" {
+		return ""
+	}
+	env := p.Environment
+	if env == "" {
+		env = DefaultEnvironment
+	}
+	return p.Project + "/" + env
 }
 
 // Health check types.

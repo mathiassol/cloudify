@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, Callout, Disclosure, EmptyState, Field, Input, PageHeader, Panel, Select, Skeleton, useToast } from '../components'
-import { IconAdd, IconDeploy, IconInfo, IconWarning } from '../icons'
+import { IconAdd, IconDeploy, IconInfo, IconLayer, IconWarning } from '../icons'
+import { ComposeDeploy } from '../features/compose/ComposeDeploy'
 import { api, errorMessage } from '../lib/api'
 import { formatMB, ISOLATION, podNameError, podPath, useNodes, useRuntimes, useTemplates, wk } from '../lib/pods'
 import { useAuthz } from '../lib/session'
@@ -34,6 +35,7 @@ export function Deploy() {
   const templates = useTemplates()
   const id = params.get('template')
   if (params.get('custom')) return <CustomDeploy />
+  if (params.get('compose')) return <ComposeDeploy />
   if (id) {
     if (templates.isPending) return <DeployLoading />
     const t = templates.data?.find((x) => x.id === id)
@@ -115,6 +117,15 @@ function Gallery() {
                     </button>
                   )
                 })}
+                {g.key === 'dev' && (
+                  <button type="button" className="tpl-card tpl-card--plain" onClick={() => navigate('/deploy?compose=1')}>
+                    <span className="tpl-card__icon">
+                      <IconLayer size={22} />
+                    </span>
+                    <span className="tpl-card__name">Docker Compose</span>
+                    <span className="tpl-card__desc">Paste a compose file. Every service becomes a pod, and they reach each other by name.</span>
+                  </button>
+                )}
                 {g.key === 'dev' && (
                   <button type="button" className="tpl-card tpl-card--plain" onClick={() => navigate('/deploy?custom=1')}>
                     <span className="tpl-card__icon">

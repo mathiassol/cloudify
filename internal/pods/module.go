@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mathiassol/cloudify/internal/authz"
@@ -65,6 +66,7 @@ type Module struct {
 	runtimes map[string]rt.Runtime
 	net      *podnet.Network
 	netErr   error
+	dnsUp    atomic.Bool // the pod name service is listening
 
 	Secrets   SecretResolver
 	Forwarder Forwarder
@@ -144,6 +146,9 @@ func (m *Module) Start(ctx context.Context) error {
 		m.netErr = err
 		m.log.Warn("pod network unavailable; pods will not start on this node", "err", err)
 	}
+	if m.netErr == nil {
+		m.startDNS(ctx)
+	}
 	m.wg.Add(1)
 	go m.loop(ctx)
 	go m.healthLoop(ctx)
@@ -200,6 +205,7 @@ func (m *Module) reconcileAll(ctx context.Context) {
 		m.log.Warn("list pods", "err", err)
 		return
 	}
+	m.syncPeers(all)
 	live := map[string]bool{}
 	for i := range all {
 		p := all[i]
@@ -339,6 +345,12 @@ func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error
 	}
 	in := &rt.Instance{Spec: p.RuntimeSpec(), Generation: p.Generation, IP: ip, Gateway: m.net.Gateway, PrefixLen: m.net.PrefixLen(),
 		Dir: filepath.Join(m.podDir, p.Name), AuthorizedKey: m.AuthorizedKey}
+	in.Spec.Env = m.projectEnv(p)
+	if p.NetworkKey() != "" && m.dnsUp.Load() {
+		// Project pods resolve each other through this server's name service.
+		in.DNS = []string{m.net.Gateway.String()}
+		in.DNSSearch = []string{p.Project + ".internal"}
+	}
 	if p.Isolation == rt.IsolationVM {
 		tap, err := m.net.CreateTap(p.Name)
 		if err != nil {
