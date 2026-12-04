@@ -288,8 +288,9 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 			m.setStatus(p, Status{Phase: PhaseRunning, IP: p.Status.IP, StartedAt: started, ObservedGeneration: p.Generation, Restarts: p.Status.Restarts})
 			return
 		}
-		restarts := p.Status.Restarts
+		restarts, lastExit := p.Status.Restarts, 0
 		if st.Phase == rt.PhaseExited && upToDate {
+			lastExit = st.ExitCode
 			if p.Restart == RestartNever || (p.Restart == RestartOnFailure && st.ExitCode == 0) {
 				m.setStatus(p, Status{Phase: PhaseExited, ExitCode: st.ExitCode, IP: p.Status.IP, ObservedGeneration: p.Generation, Restarts: restarts,
 					Message: fmt.Sprintf("exited with code %d", st.ExitCode)})
@@ -307,7 +308,9 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 			m.setStatus(p, Status{Phase: PhaseFailed, Message: "pod network unavailable: " + m.netErr.Error()})
 			return
 		}
-		m.setStatus(p, Status{Phase: PhaseStarting, Message: "preparing " + p.Image, IP: p.Status.IP, Restarts: restarts, ObservedGeneration: p.Status.ObservedGeneration})
+		// ExitCode carries the code of the run that just ended (shown and alerted on).
+		m.setStatus(p, Status{Phase: PhaseStarting, Message: "preparing " + p.Image, IP: p.Status.IP, Restarts: restarts, ExitCode: lastExit,
+			ObservedGeneration: p.Status.ObservedGeneration})
 		ip, err := m.start(ctx, p, r)
 		if err != nil {
 			pl.Lock()
