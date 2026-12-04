@@ -157,6 +157,10 @@ with two or more servers have no console downtime at all. See [docs/RELEASING.md
 
 See `docs/superpowers/specs/2026-12-02-cloudify-design.md` for the full design.
 
+## Roadmap
+
+What comes next and why: [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Development
 
 ```sh

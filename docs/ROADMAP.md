@@ -1,0 +1,154 @@
+# Cloudify roadmap
+
+Goal: the deployment system people turn to for their own servers. It should be as easy as
+a hosted platform, keep data as safe as a backup appliance, and be painless to move to.
+
+This roadmap covers the features people expect from established tools (Coolify, Dokploy,
+CapRover, Portainer, Proxmox, Pelican/Pterodactyl, Unraid) that Cloudify does not have
+yet. Debatable ideas are left out on purpose.
+
+## Principles
+
+1. **Simple by default, more when you want it.** Every bigger feature is an opt-in module.
+   A fresh install shows pods, endpoints and nodes; backups, Git deploys, replicas,
+   failover and SSO stay out of the way until turned on (Settings → Features), and the
+   console hides what is off.
+2. **One feature, every interface.** Console, CLI (`--json`) and API ship together, plus
+   documentation and an end-to-end test on real VMs (two servers or more).
+3. **Safe changes.** Anything that can lose data asks first, shows what will happen and can
+   be undone (snapshots before risky actions, rollbacks, dry runs).
+4. **Masterless stays true.** Every feature keeps working when any one server is gone.
+
+Effort: **S** about 1–3 days · **M** about a week · **L** two weeks or more.
+
+---
+
+## Phase 1: Never lose data, always know what's going on
+
+Why first: a single server today has no off-site backup, and nobody is told when something
+breaks. This is what people trust a platform with.
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 1.1 | **Off-site backups** | Backup destinations: S3-compatible (AWS, Backblaze B2, Cloudflare R2, MinIO, Wasabi), SFTP (e.g. Hetzner Storage Box), local disk or another server. Per-pod schedules and retention, encrypted before upload, incremental and deduplicated. | L |
+| 1.2 | **Database-aware backups** | Consistent dumps for PostgreSQL, MySQL/MariaDB, Redis and MongoDB pods (templates mark their data), and point-in-time restore where the database supports it. | M |
+| 1.3 | **Restore anywhere, verify restores** | Restore a backup onto any server or into a new pod. Optional scheduled test restores that report "restore verified". | M |
+| 1.4 | **Cluster disaster recovery** | An encrypted export of cluster state and keys, so a cluster can be rebuilt even if every server is lost. | S |
+| 1.5 | **Notifications** | Email, Discord, Slack, Telegram, ntfy and webhooks. Events: pod crashed or restarting in a loop, server offline, disk nearly full, backup failed, endpoint unreachable, update available, applied or rolled back, new SSH key or login. Per-user choice of events, plus quiet hours. | M |
+| 1.6 | **Metrics history** | CPU, memory, disk and network per server and per pod for 24 hours, 7 days and 30 days, kept on each server with downsampling and charted in the console. | M |
+| 1.7 | **Health checks and self-healing** | HTTP, TCP or command checks per pod, restart when unhealthy, and an "unhealthy" state in the console. | S |
+| 1.8 | **Log search and retention** | Searchable recent logs per pod, kept for a set time, downloadable. | M |
+
+Done when: a pod's data survives losing its server and disk, and you get a Discord message
+before a full disk takes it down.
+
+## Phase 2: Run anything in minutes (adoption)
+
+Why: most self-hosted apps ship as a Docker Compose file, and people pick a platform by its
+app catalog.
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 2.1 | **Docker Compose import** | Paste or upload a compose file, or point at a Git repo. Services become pods; volumes, environment, healthchecks and depends_on carry over; ports become suggested endpoints. Updating the file updates the stack. | L |
+| 2.2 | **Projects and environments** | Group pods into a project (shared variables and secrets, start, stop and back up together) with environments such as production and staging. | M |
+| 2.3 | **Big app catalog** | Hundreds of one-click apps built on compose import. Categories, search, and community catalogs added by Git URL. Every app shows the resources it needs. | M, ongoing |
+| 2.4 | **Private registries** | Credentials for GHCR, Docker Hub, GitLab and self-hosted registries. | S |
+| 2.5 | **Image updates** | "New image available" per pod. Opt-in automatic updates that snapshot first and roll back if health checks fail. | M |
+| 2.6 | **Scheduled tasks** | Cron-style jobs per pod: run a command, restart, back up (game servers use this too). | S |
+
+Done when: a Nextcloud, Immich or Gitea compose file from their docs runs with no edits.
+
+## Phase 3: Ship your own code (developer workflow)
+
+Why: this is the headline feature of Coolify, Dokploy, Railway and Render.
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 3.1 | **Git deploys** | Connect GitHub (app), GitLab, Gitea or Forgejo, or any repo with a deploy key. Builds from a Dockerfile, or detects the language (Nixpacks/buildpacks) when there isn't one. Live build logs, build cache, and a list of past deploys. | L |
+| 3.2 | **Push to deploy** | Webhooks deploy on push to a branch, with commit status reported back to the Git host. | S |
+| 3.3 | **Zero-downtime deploys** | Start the new version, wait for its health check, switch traffic, then stop the old one. One-click rollback to any earlier deploy. | M |
+| 3.4 | **Preview environments** (opt-in) | Each pull request gets its own temporary app on its own subdomain, removed when the PR closes. | M |
+| 3.5 | **Built-in registry** | Built images are stored in the cluster and replicated, so any server can run them. | M |
+
+Done when: `git push` turns into a live, health-checked HTTPS deploy without opening the console.
+
+## Phase 4: Survive server loss (the multi-server advantage)
+
+Why: being masterless is our edge, and it should keep apps running too, not just the
+control plane. These need two or more servers, which we now have.
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 4.1 | **Move a pod** | One click moves a pod and its data to another server (snapshot, then restore, then switch). | S |
+| 4.2 | **Drain a server** | Before maintenance, move every pod off a server, with the downtime estimate shown first. | S |
+| 4.3 | **Continuous volume replication** (opt-in per pod) | Incremental copies to a peer every few minutes, so at most minutes of data are lost. | L |
+| 4.4 | **Automatic failover** (opt-in per pod) | When a server is gone, its stateless pods restart elsewhere and stateful pods restore their latest replica. Split-brain protection: with two servers a third witness (e.g. Cloudflare reachability) confirms the outage before acting. | L |
+| 4.5 | **Replicas and load balancing** | Run N copies of an HTTP app across servers. The tunnel and ingress route only to healthy ones. | M |
+| 4.6 | **Resource limits and placement** | CPU, memory and disk limits per pod, quotas per user or project, and placement rules (pin, spread, labels). | M |
+
+Done when: you pull the plug on one server and a replicated app is back on the other within
+a minute, with no manual steps.
+
+## Phase 5: Networking polish
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 5.1 | **HTTPS without Cloudflare** (opt-in) | Automatic Let's Encrypt certificates on servers with a public IP, with any DNS provider (manual records, or provider APIs over time). | M |
+| 5.2 | **Endpoint options** | Path-based routing, redirects (www, HTTP→HTTPS), custom headers, and per-endpoint password or IP allowlist. Optionally protect an endpoint with Cloudflare Access. | M |
+| 5.3 | **IPv6 and UDP gateway** | AAAA records for direct endpoints, and UDP forwarding through a gateway server, like TCP today. | M |
+| 5.4 | **Private networks between pods** | Pods in a project reach each other by name (`db.myproject.internal`) on every server, over the mesh. Isolated from other projects. | M |
+| 5.5 | **Wildcard and custom domains** | `*.apps.example.dev` for preview environments and many apps, plus domains outside Cloudflare. | S |
+
+## Phase 6: Teams and automation
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 6.1 | **Single sign-on** (opt-in) | OIDC sign-in with Google, GitHub, Microsoft, Authentik or Keycloak, with group-to-role mapping. | M |
+| 6.2 | **Project-level permissions** | Grant people access to whole projects and environments, not one pod at a time. Exportable audit log. | S |
+| 6.3 | **Config as code** (opt-in) | Export and import a project as YAML, apply it from Git (GitOps), and a Terraform provider. | M |
+| 6.4 | **MCP server for AI agents** | Every CLI operation as tools for AI assistants, with the same permissions as the user. | S |
+
+## Phase 7: Easy to switch to (migration)
+
+Why: people already run things somewhere. Moving must be a guided import, not a rebuild.
+
+| # | Feature | What it means | Effort |
+|---|---------|---------------|--------|
+| 7.1 | **Adopt existing Docker containers** | On a server being added, find running Docker containers and their volumes, and offer to bring them over as pods with their data. | M |
+| 7.2 | **Import from other platforms** | Coolify, Dokploy and CapRover projects (they are compose and JSON underneath) and Portainer stacks. Each import shows what maps cleanly and what doesn't. | M each |
+| 7.3 | **Game servers from Pterodactyl/Pelican** | Import eggs (server templates for hundreds of games) and existing servers with their files. Startup variables become pod settings. | M |
+| 7.4 | **Game server essentials** | A console with command input, scheduled restarts and commands, player counts, and per-server sub-users (on top of permissions). | M |
+
+Done when: someone on Coolify or Pterodactyl moves their setup in an afternoon.
+
+## Phase 8: Ready for everyone (quality)
+
+| # | Item | Effort |
+|---|------|--------|
+| 8.1 | Documentation site: getting started, guides per feature, provider guides (Hetzner, netcup, Scaleway, OVH, home servers) | M |
+| 8.2 | Verified platforms: Debian 12/13, Ubuntu 22.04/24.04, Raspberry Pi and other arm64 boards; tested on every release | M |
+| 8.3 | External security review and a published security policy | M |
+| 8.4 | Upgrade tests from every earlier release, plus long-running soak tests across sites | M |
+| 8.5 | Accessibility and mobile pass on the console | S |
+
+---
+
+## Order and reasoning
+
+1. **Phase 1** first: it is what makes Cloudify safe to trust with real data.
+2. **Compose import (2.1)** next. It unlocks the catalog and makes migrating from other
+   platforms cheap (7.2 builds on it).
+3. **Phase 3** turns Cloudify into a developer platform, where most competitors put their
+   main feature.
+4. **Phase 4** is our own advantage; 4.1 and 4.2 are small, can be done early, and help
+   anyone testing with two servers.
+5. Phases 5–8 run alongside, pulled forward when users ask.
+
+## Already done
+
+Masterless clustering · containers, gVisor sandboxes and KVM VMs · WireGuard mesh with
+NAT traversal and Cloudflare relay · HTTP, TCP and UDP endpoints with direct/UPnP/gateway
+reachability · DNS management · signed updates with automatic rollback · users, roles,
+invites, TOTP and passkeys · SSH key management and server access overview · provider
+setup scripts with approval · snapshots to peers · secrets · web terminal, files, SSH and
+SFTP · CLI, AI agent guide and private `cloudify forward`.
