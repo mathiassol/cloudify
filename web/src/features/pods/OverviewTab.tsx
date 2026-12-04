@@ -1,3 +1,4 @@
+import { MetricsPanel } from '../metrics/MetricsPanel'
 import { HealthBadge } from './HealthPanel'
 import { useState } from 'react'
 import { Badge, Button, Callout, CopyButton, Disclosure, EmptyState, Panel } from '../../components'
@@ -217,6 +218,7 @@ export function OverviewTab({ pod, deployed, onTab }: { pod: Pod; deployed: Depl
           )}
         </div>
       </div>
+      <MetricsPanel kind="pod" id={pod.name} />
       {hint && <EndpointDialog open onClose={() => setHint(null)} pod={pod} hint={hint} />}
     </div>
   )

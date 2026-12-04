@@ -1,0 +1,20 @@
+priority: normal
+security: false
+summary: Usage history. CPU, memory, disk and network charts for every server and pod, kept for 30 days.
+notes: |
+  - **History for servers:** the History button on each server card shows CPU, memory, disk
+    and network traffic.
+  - **History for pods:** a pod's Overview tab shows its CPU (in cores) and memory, with its
+    memory limit marked.
+  - **Ranges:** the last hour, 24 hours, 7 days or 30 days. Hover for exact values, or switch
+    a chart to a table.
+  - **How it's stored:**
+    - Each server samples itself and its pods every 15 seconds.
+    - It keeps 1-minute points for a day, 5-minute points for a week and hourly points for a
+      month, in a small local database. Nothing is sent anywhere.
+    - History starts when this update is installed. History of deleted pods is cleaned up
+      automatically.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

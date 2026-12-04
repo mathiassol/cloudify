@@ -19,6 +19,8 @@
   --press: rgb(27 27 32 / 0.08);
 
   --accent: #5457d6;
+  --chart-1: #5457d6;
+  --chart-2: #f47230;
   --accent-hover: #4a4dc8;
   --on-accent: #f7f7f8;
   --danger: #d1453b;
@@ -50,6 +52,10 @@
     --press: rgb(231 231 235 / 0.08);
 
     --accent: #8487f0;
+  --chart-1: #8487f0;
+  --chart-2: #e76624;
+    --chart-1: #8487f0;
+    --chart-2: #e76624;
     --accent-hover: #9396f3;
     --on-accent: #1b1b20;
     --danger: #e0645a;

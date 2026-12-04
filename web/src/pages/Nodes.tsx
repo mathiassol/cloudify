@@ -19,13 +19,14 @@ import {
   Tabs,
   useToast,
 } from '../components'
-import { IconAdd, IconEdit, IconLock, IconMore, IconNodes, IconUnlock, IconWarning } from '../icons'
+import { IconActivity, IconAdd, IconEdit, IconLock, IconMore, IconNodes, IconUnlock, IconWarning } from '../icons'
 import { api, errorMessage } from '../lib/api'
 import { relativeTime } from '../lib/format'
 import { formatMB, isMissingRoute, podPath, usePods, useNodes, wk } from '../lib/pods'
 import { useAuthz } from '../lib/session'
 import type { JoinToken, NodeView, Pod } from '../lib/workloads'
 import { PhaseBadge } from '../features/pods/bits'
+import { MetricsPanel } from '../features/metrics/MetricsPanel'
 import { PendingJoins, SetupScriptForm, SetupScripts } from '../features/nodes/Provisioning'
 
 export function Nodes() {
@@ -85,6 +86,7 @@ export function Nodes() {
 }
 
 function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; canManage: boolean }) {
+  const [history, setHistory] = useState(false)
   const hw = n.hardware
   const qc = useQueryClient()
   const toast = useToast()
@@ -115,6 +117,9 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
             {meshLabel(n) && <span className="muted"> · {meshLabel(n)}</span>}
           </div>
         </div>
+        <Button size="sm" variant="ghost" icon={IconActivity} onClick={() => setHistory(true)}>
+          History
+        </Button>
         <StatusDot tone={n.online ? 'success' : 'danger'} label={n.online ? 'Online' : `Offline, seen ${relativeTime(n.lastSeen).toLowerCase()}`} />
         {canManage && (
           <Menu
@@ -196,6 +201,11 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
         Version {n.version || 'unknown'}, joined {relativeTime(n.joinedAt).toLowerCase()}
       </div>
       {renaming && <RenameDialog node={n} onClose={() => setRenaming(false)} onSave={(name) => patch.mutateAsync({ name })} />}
+      {history && (
+        <Dialog open wide onClose={() => setHistory(false)} title={`${n.name}: usage history`}>
+          <MetricsPanel kind="node" id={n.id} title="CPU, memory, disk and network" />
+        </Dialog>
+      )}
     </Panel>
   )
 }

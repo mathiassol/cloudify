@@ -1246,3 +1246,27 @@
 .chip--static {
   padding-right: 10px;
 }
+
+/* ---- time charts ---- */
+.tchart { margin: 0; min-width: 0; }
+.tchart__head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; font-size: 13px; }
+.tchart__title { font-weight: 600; }
+.tchart__legend { display: inline-flex; gap: 12px; color: var(--muted); }
+.tchart__key { display: inline-flex; align-items: center; gap: 6px; }
+.tchart__swatch { display: inline-block; width: 12px; height: 3px; border-radius: 2px; flex: none; }
+.tchart__now { margin-left: auto; display: inline-flex; gap: 10px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.tchart__tablebtn { font-size: 12px; }
+.tchart__plot { position: relative; width: 100%; }
+.tchart__plot svg { display: block; overflow: visible; }
+.tchart__grid { stroke: var(--hairline); stroke-width: 1; }
+.tchart__ylabel, .tchart__xlabel, .tchart__reflabel { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tchart__endlabel { fill: var(--text); font-size: 11px; font-weight: 550; paint-order: stroke; stroke: var(--raised); stroke-width: 3px; }
+.tchart__ref { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
+.tchart__cross { stroke: var(--hairline-strong); stroke-width: 1; }
+.tchart__dot { stroke: var(--raised); stroke-width: 2; }
+.tchart__empty { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--hairline); border-radius: var(--radius-sm); padding: 12px; text-align: center; }
+.tchart__tip { position: absolute; pointer-events: none; min-width: 160px; background: var(--raised); border: 1px solid var(--hairline-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow-overlay); padding: 6px 8px; font-size: 12px; z-index: 2; }
+.tchart__tiptime { color: var(--muted); margin-bottom: 4px; }
+.tchart__tiprow { display: flex; align-items: center; gap: 6px; }
+.tchart__table { max-height: 220px; overflow: auto; font-size: 12.5px; }
+.charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px 24px; }

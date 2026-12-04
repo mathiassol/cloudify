@@ -290,3 +290,16 @@ func (m *Module) ExecLocal(ctx context.Context, podName, shell string, stdin io.
 
 // PodDir is where a pod's data (volumes, VM disk) lives on this server.
 func (m *Module) PodDir(name string) string { return filepath.Join(m.podDir, name) }
+
+// LocalStats reads the resource counters of a pod on this server.
+func (m *Module) LocalStats(ctx context.Context, name string) (rt.Stats, error) {
+	p, ok := m.Get(name)
+	if !ok || p.Node != m.c.NodeID {
+		return rt.Stats{}, rt.ErrNotRunning
+	}
+	r, err := m.runtime(p.Isolation)
+	if err != nil {
+		return rt.Stats{}, err
+	}
+	return r.Stats(ctx, name)
+}
