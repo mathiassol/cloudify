@@ -42,9 +42,16 @@ breaks. This is what people trust a platform with.
 Done when: a pod's data survives losing its server and disk, and you get a Discord message
 before a full disk takes it down.
 
-Progress: 1.5 shipped in 0.1.8. 1.1, 1.3 and most of 1.2 shipped in 0.1.10: dumps for
-PostgreSQL, MySQL/MariaDB and MongoDB, and flushes for Redis and Minecraft. Point-in-time
-restore is still open.
+Progress: Phase 1 shipped in 0.1.8 to 0.1.15:
+- notifications (0.1.8), including endpoint monitoring, quiet hours and SSH login alerts (0.1.13);
+- off-site backups with database dumps and restore anywhere (0.1.10);
+- health checks (0.1.12);
+- cluster disaster recovery (0.1.13);
+- metrics history (0.1.14);
+- log search (0.1.15).
+
+Still open from Phase 1: point-in-time database restore (1.2), app templates marking their
+data volumes (1.2), and per-user notification preferences (1.5).
 
 ## Phase 2: Run anything in minutes (adoption)
 
