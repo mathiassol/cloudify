@@ -9,6 +9,7 @@ import { canUpdate } from '../lib/updates'
 import type { AuthSettings } from '../lib/types'
 import { CloudflarePanel } from '../features/CloudflarePanel'
 import { UpdatesTab } from '../features/updates/UpdatesTab'
+import { NotificationsTab } from '../features/notify/NotificationsTab'
 
 const PRESETS = [
   { key: '24', label: '1 day' },
@@ -17,7 +18,7 @@ const PRESETS = [
   { key: 'custom', label: 'Custom' },
 ] as const
 
-export type SettingsTab = 'general' | 'updates'
+export type SettingsTab = 'general' | 'notifications' | 'updates'
 
 /** Settings page with sub-tabs; each tab has its own route (/settings, /settings/updates). */
 export function Settings({ tab = 'general' }: { tab?: SettingsTab }) {
@@ -35,11 +36,12 @@ export function Settings({ tab = 'general' }: { tab?: SettingsTab }) {
         onChange={(k) => navigate(k === 'general' ? '/settings' : `/settings/${k}`, { replace: true })}
         items={[
           { key: 'general', label: 'General', hidden: !general },
+          { key: 'notifications', label: 'Notifications', hidden: !general },
           { key: 'updates', label: 'Updates', hidden: !updates },
         ]}
       />
       <div className="tab-panel" role="tabpanel">
-        {tab === 'general' ? <GeneralSettings /> : <UpdatesTab />}
+        {tab === 'general' ? <GeneralSettings /> : tab === 'notifications' ? <NotificationsTab /> : <UpdatesTab />}
       </div>
     </>
   )

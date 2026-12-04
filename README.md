@@ -101,6 +101,15 @@ The mesh switches paths automatically and upgrades back to direct when it can.
 `cloudify nodes ls` (LINK column) and the console's Nodes page show the current path and
 latency; `GET /api/v1/mesh` has the details. Pods cannot reach the mesh.
 
+## Notifications
+
+Settings → Notifications (or `cloudify notify add`) sends alerts to Discord, Slack, Telegram,
+ntfy, webhooks or email: pods that crash or keep crashing, pods that cannot start, servers
+that go offline, disks running full, failed backups, Cloudify updates and unknown SSH keys,
+plus "back to normal" messages. Each alert is sent once, by the server that saw it, and the
+console keeps a 30-day history with delivery results. Choose per channel which categories
+and how important (everything, warnings and up, critical only).
+
 ## CLI
 
 Download the CLI for your OS from `https://console.example.dev/dl/cloudify-<os>-<arch>`

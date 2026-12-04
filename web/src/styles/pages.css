@@ -418,6 +418,13 @@
   text-align: right;
 }
 
+/* Notifications */
+.notify-cats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px 16px;
+}
+
 /* Provisioning */
 .mt-24 {
   margin-top: 24px;

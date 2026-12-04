@@ -1,0 +1,23 @@
+priority: normal
+security: false
+summary: Notifications. Hear about crashed pods, offline servers, full disks and updates on Discord, Slack, Telegram, ntfy, webhooks or email.
+notes: |
+  - **Notification channels** in Settings → Notifications (or `cloudify notify add`): Discord,
+    Slack, Telegram, ntfy (push notifications to your phone), signed webhooks and email over
+    any SMTP server. Send a test before saving.
+  - **What you hear about:**
+    - Pods: crashed, keep crashing, cannot start, and running normally again.
+    - Servers: offline for more than a minute, and back online.
+    - Disk space running low.
+    - Cloudify updates: available (security updates flagged), finished, or rolled back.
+    - New SSH keys added to a server outside Cloudify.
+  - **Choose per channel:** which categories, and how important (everything, warnings and up,
+    or critical only). "Back to normal" messages are optional.
+  - **No spam:** each alert is sent once, by the server that saw it. Repeats are held back for
+    30 minutes unless the problem gets worse, and failed deliveries are retried.
+  - **History:** a 30-day list of everything reported, from every server, showing which
+    channels each alert reached.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

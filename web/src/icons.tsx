@@ -70,6 +70,7 @@ import {
   Gameboy,
   Data,
   ExportSquare,
+  Send2,
   Hierarchy,
   Save2,
   ArrowUp2,
@@ -174,6 +175,7 @@ export const IconRam = bulk(Ram, 'Ram')
 export const IconGame = bulk(Gameboy, 'Game')
 export const IconData = bulk(Data, 'Data')
 export const IconExternal = bulk(ExportSquare, 'External')
+export const IconSend = bulk(Send2, 'Send')
 export const IconDNS = bulk(Hierarchy, 'DNS')
 export const IconSave = bulk(Save2, 'Save')
 export const IconChevronUp = bulk(ArrowUp2, 'ChevronUp')

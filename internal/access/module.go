@@ -303,7 +303,41 @@ func (m *Module) reconcile() {
 			rep.Failed24h, rep.FailedIPs24h = countFailures(out)
 		}
 	}
+	m.alertNewKeys(prev, rep)
 	_ = m.reports.Put(m.c.NodeID, rep)
+}
+
+// alertNewKeys raises a security alert for keys that appeared on this server
+// since the last scan and belong to nobody in Cloudify (the first scan only
+// records what is there).
+func (m *Module) alertNewKeys(prev, rep HostReport) {
+	if prev.ScannedAt.IsZero() {
+		return
+	}
+	seen := map[string]bool{}
+	for _, f := range prev.Keys {
+		seen[f.Account+" "+f.Fingerprint] = true
+	}
+	name := m.c.Cfg.NodeName
+	if self, err := m.nodes.Self(); err == nil {
+		name = self.Name
+	}
+	for _, f := range rep.Keys {
+		if f.Managed || seen[f.Account+" "+f.Fingerprint] {
+			continue
+		}
+		if l, _ := m.keys.FindBy("fingerprint", f.Fingerprint); len(l) > 0 {
+			continue // a Cloudify user's key, added by hand
+		}
+		label := f.Comment
+		if label == "" {
+			label = f.Fingerprint
+		}
+		m.c.RaiseAlert(core.Alert{Kind: "ssh.unknown_key", Severity: core.SeverityWarning,
+			Key: "ssh:" + m.c.NodeID + ":" + f.Account + ":" + f.Fingerprint, Link: "/ssh?tab=servers", Resource: "node:" + m.c.NodeID,
+			Title:   fmt.Sprintf("New SSH key for %s on %s", f.Account, name),
+			Message: fmt.Sprintf("%s (%s) was added outside Cloudify and is not linked to any user. If you did not add it, remove it in SSH → Server access.", label, f.Fingerprint)})
+	}
 }
 
 func (m *Module) poke() {
