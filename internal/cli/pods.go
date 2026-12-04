@@ -46,7 +46,7 @@ type podView struct {
 // one setting send the whole spec back, so every field must be listed here.
 var specKeys = []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
 	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck",
-	"project", "environment", "aliases"}
+	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced"}
 
 func podsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "pods", Aliases: []string{"pod", "p"}, Short: "Manage pods"}
@@ -133,6 +133,10 @@ type specFlags struct {
 	health                                                        string
 	project, environment                                          string
 	aliases                                                       []string
+	// Advanced container options (need the pods.advanced permission).
+	privileged, hostNetwork, readOnly, init              bool
+	capAdd, capDrop, devices, sysctls, ulimits, addHosts []string
+	gpus                                                 string
 }
 
 func (f *specFlags) register(cmd *cobra.Command) {
@@ -156,6 +160,67 @@ func (f *specFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.environment, "env-name", "", "project environment (default production)")
 	cmd.Flags().StringArrayVar(&f.aliases, "alias", nil, "name other pods in the project use for this one, e.g. db (repeatable)")
 	cmd.Flags().StringVar(&f.health, "health", "", "health check: http:PORT/PATH, tcp:PORT, cmd:COMMAND or off (see: cloudify pods health)")
+	// Advanced options: they weaken isolation, so they need their own permission.
+	cmd.Flags().BoolVar(&f.privileged, "privileged", false, "advanced: every capability and all host devices")
+	cmd.Flags().BoolVar(&f.hostNetwork, "host-network", false, "advanced: use the server's network instead of a private one")
+	cmd.Flags().StringArrayVar(&f.capAdd, "cap-add", nil, "advanced: add a Linux capability, e.g. NET_ADMIN (repeatable)")
+	cmd.Flags().StringArrayVar(&f.capDrop, "cap-drop", nil, "advanced: drop a Linux capability, or ALL (repeatable)")
+	cmd.Flags().StringArrayVar(&f.devices, "device", nil, "advanced: host device, e.g. /dev/dri or /dev/ttyUSB0:/dev/ttyACM0 (repeatable)")
+	cmd.Flags().StringVar(&f.gpus, "gpus", "", "advanced: nvidia to give it all NVIDIA GPUs (needs the NVIDIA container toolkit)")
+	cmd.Flags().StringArrayVar(&f.sysctls, "sysctl", nil, "advanced: kernel setting KEY=VALUE, e.g. net.core.somaxconn=1024 (repeatable)")
+	cmd.Flags().StringArrayVar(&f.ulimits, "ulimit", nil, "advanced: resource limit NAME=SOFT[:HARD], e.g. nofile=4096:8192 (repeatable)")
+	cmd.Flags().StringArrayVar(&f.addHosts, "add-host", nil, "advanced: /etc/hosts entry NAME:IP (repeatable)")
+	cmd.Flags().BoolVar(&f.readOnly, "read-only", false, "advanced: read-only root filesystem (volumes stay writable)")
+	cmd.Flags().BoolVar(&f.init, "init", false, "advanced: run an init as process 1 that reaps zombie processes")
+}
+
+// advanced merges the advanced-option flags into spec["advanced"].
+func (f *specFlags) advanced(cmd *cobra.Command, spec map[string]any) error {
+	adv, _ := spec["advanced"].(map[string]any)
+	if adv == nil {
+		adv = map[string]any{}
+	}
+	changed := false
+	set := func(flag, key string, v any) {
+		if cmd.Flags().Changed(flag) {
+			adv[key], changed = v, true
+		}
+	}
+	set("privileged", "privileged", f.privileged)
+	set("host-network", "hostNetwork", f.hostNetwork)
+	set("cap-add", "capAdd", f.capAdd)
+	set("cap-drop", "capDrop", f.capDrop)
+	set("device", "devices", f.devices)
+	set("gpus", "gpus", f.gpus)
+	set("add-host", "extraHosts", f.addHosts)
+	set("read-only", "readOnlyRootFS", f.readOnly)
+	set("init", "init", f.init)
+	if cmd.Flags().Changed("sysctl") {
+		m := map[string]string{}
+		for _, kv := range f.sysctls {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return fmt.Errorf("--sysctl %q: use KEY=VALUE", kv)
+			}
+			m[k] = v
+		}
+		adv["sysctls"], changed = m, true
+	}
+	if cmd.Flags().Changed("ulimit") {
+		m := map[string]map[string]int64{}
+		for _, s := range f.ulimits {
+			name, soft, hard, err := parseUlimit(s)
+			if err != nil {
+				return err
+			}
+			m[name] = map[string]int64{"soft": soft, "hard": hard}
+		}
+		adv["ulimits"], changed = m, true
+	}
+	if changed {
+		spec["advanced"] = adv
+	}
+	return nil
 }
 
 // build merges the file spec with flags into a spec map.
@@ -208,6 +273,9 @@ func (f *specFlags) build(cmd *cobra.Command, base map[string]any) (map[string]a
 	}
 	if cmd.Flags().Changed("alias") {
 		spec["aliases"] = f.aliases
+	}
+	if err := f.advanced(cmd, spec); err != nil {
+		return nil, err
 	}
 	if cmd.Flags().Changed("health") {
 		hc, err := parseHealth(f.health)
@@ -483,4 +551,29 @@ func humanBytes(b uint64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+// parseUlimit reads "nofile=1024:2048", "nofile=4096" or "memlock=unlimited".
+func parseUlimit(s string) (name string, soft, hard int64, err error) {
+	name, val, ok := strings.Cut(strings.TrimSpace(s), "=")
+	if !ok {
+		return "", 0, 0, fmt.Errorf("--ulimit %q: use NAME=SOFT[:HARD]", s)
+	}
+	parse := func(v string) (int64, error) {
+		if v == "unlimited" || v == "-1" {
+			return -1, nil
+		}
+		return strconv.ParseInt(v, 10, 64)
+	}
+	softS, hardS, two := strings.Cut(val, ":")
+	if soft, err = parse(softS); err != nil {
+		return "", 0, 0, fmt.Errorf("--ulimit %q: %v", s, err)
+	}
+	hard = soft
+	if two {
+		if hard, err = parse(hardS); err != nil {
+			return "", 0, 0, fmt.Errorf("--ulimit %q: %v", s, err)
+		}
+	}
+	return name, soft, hard, nil
 }

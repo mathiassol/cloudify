@@ -524,35 +524,97 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 			}
 		}
 		sort.Slice(p.DependsOn, func(i, j int) bool { return p.DependsOn[i].Pod < p.DependsOn[j].Pod })
+		// Options that reach into the server (advanced, need their own permission).
+		adv := &rt.Advanced{Privileged: s.Privileged, CapAdd: s.CapAdd, CapDrop: s.CapDrop, ReadOnlyRootFS: s.ReadOnly,
+			Init: s.Init != nil && *s.Init, HostNetwork: s.NetworkMode == "host"}
+		for _, d := range s.Devices {
+			dev, target, perms := d.Source, d.Target, d.Permissions
+			if target == "" {
+				target = d.Source
+			}
+			if perms == "rwm" {
+				perms = "" // the default
+			}
+			if target != d.Source || perms != "" {
+				dev += ":" + target
+			}
+			if perms != "" {
+				dev += ":" + perms
+			}
+			adv.Devices = append(adv.Devices, dev)
+		}
+		gpus := append([]types.DeviceRequest(nil), s.Gpus...)
+		if s.Deploy != nil && s.Deploy.Resources.Reservations != nil {
+			gpus = append(gpus, s.Deploy.Resources.Reservations.Devices...)
+		}
+		for _, g := range gpus {
+			isGPU := g.Driver == "nvidia" || g.Driver == ""
+			for _, c := range g.Capabilities {
+				isGPU = isGPU || c == "gpu"
+			}
+			if isGPU {
+				adv.GPUs = "nvidia"
+				if len(g.IDs) > 0 || g.Count > 0 {
+					note("all NVIDIA GPUs are given to it (picking single GPUs is not supported)")
+				}
+			}
+		}
+		if len(s.Sysctls) > 0 {
+			adv.Sysctls = map[string]string{}
+			for k, v := range s.Sysctls {
+				adv.Sysctls[k] = v
+			}
+		}
+		if len(s.Ulimits) > 0 {
+			adv.Ulimits = map[string]rt.Ulimit{}
+			for k, u := range s.Ulimits {
+				if u == nil {
+					continue
+				}
+				if u.Single != 0 {
+					adv.Ulimits[k] = rt.Ulimit{Soft: int64(u.Single), Hard: int64(u.Single)}
+				} else {
+					adv.Ulimits[k] = rt.Ulimit{Soft: int64(u.Soft), Hard: int64(u.Hard)}
+				}
+			}
+		}
+		hostNames := make([]string, 0, len(s.ExtraHosts))
+		for name := range s.ExtraHosts {
+			hostNames = append(hostNames, name)
+		}
+		sort.Strings(hostNames)
+		for _, name := range hostNames {
+			for _, ip := range s.ExtraHosts[name] {
+				if ip == "host-gateway" {
+					note("extra_hosts %s:host-gateway is left out (the server's address differs per server)", name)
+					continue
+				}
+				adv.ExtraHosts = append(adv.ExtraHosts, name+":"+ip)
+			}
+		}
+		if norm, err := adv.Normalize(); err != nil {
+			warn("%s: %v; the option is left out", n, err)
+		} else if norm != nil {
+			if norm.HostNetwork {
+				// A host-network pod has no project network or aliases.
+				spec.Project, spec.Environment, spec.Aliases = "", "", nil
+				warn("%s: uses the server's network (network_mode host); other services reach it at the server's address, not by name", n)
+			}
+			spec.Advanced = norm
+			warn("%s: needs advanced container options (%s), which weaken isolation and need the \"Advanced container options\" permission", n, strings.Join(norm.Summary(), ", "))
+		}
 		// What Cloudify does not do, said plainly.
-		if s.Privileged {
-			warn("%s: privileged mode is not available; the service runs unprivileged", n)
-		}
-		if len(s.CapAdd) > 0 {
-			warn("%s: extra capabilities (%s) are not added", n, strings.Join(s.CapAdd, ", "))
-		}
-		if len(s.Devices) > 0 || len(s.Gpus) > 0 {
-			warn("%s: devices and GPUs are not passed through", n)
-		}
-		if s.NetworkMode == "host" {
-			warn("%s: network_mode host is not supported; it uses the project network (publish its ports as endpoints)", n)
-		} else if strings.HasPrefix(s.NetworkMode, "service:") || strings.HasPrefix(s.NetworkMode, "container:") {
+		if strings.HasPrefix(s.NetworkMode, "service:") || strings.HasPrefix(s.NetworkMode, "container:") {
 			warn("%s: sharing another service's network namespace is not supported; it gets its own address", n)
 		}
 		if s.Scale != nil && *s.Scale > 1 || (s.Deploy != nil && s.Deploy.Replicas != nil && *s.Deploy.Replicas > 1) {
 			warn("%s: runs one copy; replicas come with load balancing", n)
 		}
-		if len(s.Sysctls) > 0 || len(s.Ulimits) > 0 || len(s.SecurityOpt) > 0 || s.Pid == "host" || s.Ipc == "host" {
-			note("sysctls, ulimits, security options and host pid/ipc are ignored")
-		}
-		if len(s.ExtraHosts) > 0 {
-			note("extra_hosts are ignored")
+		if len(s.SecurityOpt) > 0 || s.Pid == "host" || s.Ipc == "host" {
+			note("security options and host pid/ipc are ignored")
 		}
 		if s.ShmSize > 0 {
 			spec.ShmMB = int(s.ShmSize >> 20)
-		}
-		if s.ReadOnly {
-			note("read_only root filesystem is ignored")
 		}
 		p.Spec = spec
 		plan.Pods = append(plan.Pods, p)

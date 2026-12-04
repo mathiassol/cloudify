@@ -264,6 +264,12 @@ export function podToSpec(p: Pod): PodSpec {
     project: p.project,
     environment: p.environment,
     aliases: p.aliases,
+    entrypoint: p.entrypoint,
+    args: p.args,
+    user: p.user,
+    shmMB: p.shmMB,
+    files: p.files,
+    advanced: p.advanced,
   }
 }
 

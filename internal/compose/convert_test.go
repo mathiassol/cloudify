@@ -10,6 +10,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
 
 func plan(t *testing.T, name string, src Source) *Plan {
@@ -232,4 +233,60 @@ func mustLoad(t *testing.T, compose string) *types.Project {
 	}
 	t.Cleanup(cleanup)
 	return proj
+}
+
+// Media servers and home automation need devices, GPUs and the host network.
+func TestAdvancedOptions(t *testing.T) {
+	p := plan(t, "media", Source{Compose: `
+services:
+  jellyfin:
+    image: jellyfin/jellyfin
+    init: true
+    devices: ["/dev/dri:/dev/dri"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ulimits:
+      nofile: {soft: 4096, hard: 8192}
+      nproc: 512
+    sysctls:
+      net.core.somaxconn: "1024"
+    extra_hosts: ["metadata.local:10.0.0.9"]
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    network_mode: host
+    privileged: true
+    read_only: true
+    cap_add: [net_admin, CAP_NET_RAW]
+    devices: ["/dev/ttyUSB0:/dev/ttyACM0:rw"]
+`})
+	byService := map[string]Planned{}
+	for _, pp := range p.Pods {
+		byService[pp.Service] = pp
+	}
+	j := byService["jellyfin"].Spec.Advanced
+	if j == nil || !j.Init || j.GPUs != "nvidia" || len(j.Devices) != 1 || j.Devices[0] != "/dev/dri" ||
+		j.Ulimits["nofile"] != (rt.Ulimit{Soft: 4096, Hard: 8192}) || j.Ulimits["nproc"] != (rt.Ulimit{Soft: 512, Hard: 512}) ||
+		j.Sysctls["net.core.somaxconn"] != "1024" || len(j.ExtraHosts) != 1 || j.ExtraHosts[0] != "metadata.local:10.0.0.9" {
+		t.Fatalf("jellyfin: %+v", j)
+	}
+	h := byService["homeassistant"]
+	a := h.Spec.Advanced
+	if a == nil || !a.HostNetwork || !a.Privileged || !a.ReadOnlyRootFS || strings.Join(a.CapAdd, ",") != "NET_ADMIN,NET_RAW" ||
+		a.Devices[0] != "/dev/ttyUSB0:/dev/ttyACM0:rw" {
+		t.Fatalf("home assistant: %+v", a)
+	}
+	if h.Spec.Project != "" || len(h.Spec.Aliases) != 0 {
+		t.Fatalf("host-network pod kept project networking: %+v", h.Spec)
+	}
+	all := strings.Join(p.Warnings, "\n")
+	for _, want := range []string{"jellyfin: needs advanced container options", "homeassistant: uses the server's network"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("warning %q missing in:\n%s", want, all)
+		}
+	}
 }

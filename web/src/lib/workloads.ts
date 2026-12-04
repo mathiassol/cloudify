@@ -8,6 +8,41 @@ export type Phase = 'pending' | 'starting' | 'running' | 'stopped' | 'exited' | 
 export interface Volume {
   name: string
   path: string
+  /** A volume of another pod on the same server, shared with this one. */
+  from?: string
+  readOnly?: boolean
+}
+
+/** A file mounted read-only into the pod (compose configs and secrets). */
+export interface PodFile {
+  path: string
+  content: string
+  mode?: number
+}
+
+/** Options that weaken isolation (needs the pods.advanced permission). Containers only. */
+export interface AdvancedOptions {
+  privileged?: boolean
+  hostNetwork?: boolean
+  capAdd?: string[]
+  capDrop?: string[]
+  devices?: string[]
+  gpus?: string
+  sysctls?: Record<string, string>
+  ulimits?: Record<string, { soft: number; hard: number }>
+  extraHosts?: string[]
+  readOnlyRootFS?: boolean
+  init?: boolean
+}
+
+/** Runtime fields the forms do not edit but must keep on save. */
+export interface RuntimeExtras {
+  entrypoint?: string[]
+  args?: string[]
+  user?: string
+  shmMB?: number
+  files?: PodFile[]
+  advanced?: AdvancedOptions
 }
 
 export interface Port {
@@ -102,6 +137,12 @@ export interface Pod {
   project?: string
   environment?: string
   aliases?: string[]
+  entrypoint?: string[]
+  args?: string[]
+  user?: string
+  shmMB?: number
+  files?: PodFile[]
+  advanced?: AdvancedOptions
   desired: 'running' | 'stopped'
   generation: number
   status: PodStatus
@@ -138,6 +179,12 @@ export interface PodSpec {
   project?: string
   environment?: string
   aliases?: string[]
+  entrypoint?: string[]
+  args?: string[]
+  user?: string
+  shmMB?: number
+  files?: PodFile[]
+  advanced?: AdvancedOptions
   start?: boolean
 }
 

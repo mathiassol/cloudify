@@ -110,6 +110,24 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// CheckAdvanced refuses changes to advanced container options by someone
+// without the pods.advanced permission. Unchanged options are allowed, so
+// such people can still edit other settings of those pods.
+func CheckAdvanced(pr *authz.Principal, old, new *rt.Advanced) error {
+	if new.IsZero() {
+		return nil
+	}
+	a, _ := json.Marshal(old)
+	b, _ := json.Marshal(new)
+	if !old.IsZero() && string(a) == string(b) {
+		return nil
+	}
+	if pr == nil || !pr.Can(ActAdvanced, "*") {
+		return api.E(http.StatusForbidden, "forbidden", "advanced container options (%s) need the \"Advanced container options\" permission", strings.Join(new.Summary(), ", "))
+	}
+	return nil
+}
+
 // Create validates, schedules and stores a new pod. Exported for templates.
 func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
 	if err := spec.Normalize(); err != nil {
@@ -147,6 +165,9 @@ func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
 func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 	var spec Spec
 	if err := api.Decode(r, &spec); err != nil {
+		return err
+	}
+	if err := CheckAdvanced(authz.From(r.Context()), nil, spec.Advanced); err != nil {
 		return err
 	}
 	p, err := m.Create(spec, authz.From(r.Context()).UserID)
@@ -219,6 +240,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	spec.Name = p.Name
+	if err := CheckAdvanced(authz.From(r.Context()), p.Advanced, spec.Advanced); err != nil {
+		return err
+	}
 	np, _, err := m.Update(spec)
 	if err != nil {
 		return err

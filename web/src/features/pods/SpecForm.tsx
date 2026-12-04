@@ -2,7 +2,8 @@ import type { ReactNode } from 'react'
 import { Badge, Button, Disclosure, Field, Input, Segmented, Select, Switch, TagInput, cx } from '../../components'
 import { IconAdd, IconTrash } from '../../icons'
 import { ISOLATION, joinCommand, podNameError, splitCommand } from '../../lib/pods'
-import type { Isolation, NodeView, PodSpec, RestartPolicy, SecretRef, Template, TemplateParam } from '../../lib/workloads'
+import { AdvancedOptionsEditor } from './AdvancedOptions'
+import type { AdvancedOptions, Isolation, NodeView, PodSpec, RestartPolicy, RuntimeExtras, SecretRef, Template, TemplateParam } from '../../lib/workloads'
 
 // ---------- Custom pod spec ----------
 
@@ -20,7 +21,7 @@ export interface SpecDraft {
   workingDir: string
   env: { k: string; v: string }[]
   ports: { name: string; port: string; protocol: 'tcp' | 'udp' }[]
-  volumes: { name: string; path: string }[]
+  volumes: { name: string; path: string; from?: string; readOnly?: boolean }[]
   secrets: SecretRef[]
   /** Carried through untouched on edit. */
   template?: string
@@ -31,6 +32,9 @@ export interface SpecDraft {
   project?: string
   environment?: string
   aliases?: string[]
+  /** Kept as they are (set by compose import or the API). */
+  extras?: RuntimeExtras
+  advanced?: AdvancedOptions
 }
 
 export function emptyDraft(): SpecDraft {
@@ -80,6 +84,8 @@ export function specToDraft(s: PodSpec): SpecDraft {
     project: s.project,
     environment: s.environment,
     aliases: s.aliases,
+    extras: { entrypoint: s.entrypoint, args: s.args, user: s.user, shmMB: s.shmMB, files: s.files },
+    advanced: s.advanced,
   }
 }
 
@@ -103,7 +109,9 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   if (Object.keys(env).length) spec.env = env
   const ports = d.ports.filter((p) => p.port).map((p) => ({ ...(p.name.trim() ? { name: p.name.trim() } : {}), port: Number(p.port), protocol: p.protocol }))
   if (ports.length) spec.ports = ports
-  const vols = d.volumes.filter((v) => v.path.trim()).map((v) => ({ name: v.name.trim(), path: v.path.trim() }))
+  const vols = d.volumes
+    .filter((v) => v.path.trim())
+    .map((v) => ({ name: v.name.trim(), path: v.path.trim(), ...(v.from ? { from: v.from } : {}), ...(v.readOnly ? { readOnly: true } : {}) }))
   if (vols.length) spec.volumes = vols
   const secrets = d.secrets.filter((s) => s.name.trim()).map((s) => ({ name: s.name.trim(), ...(s.env ? { env: s.env } : {}), ...(s.file ? { file: s.file } : {}) }))
   if (secrets.length) spec.secrets = secrets
@@ -116,6 +124,15 @@ export function draftToSpec(d: SpecDraft): PodSpec {
     spec.project = d.project
     spec.environment = d.environment
     spec.aliases = d.aliases
+  }
+  const x = d.extras ?? {}
+  if (x.entrypoint?.length) spec.entrypoint = x.entrypoint
+  if (x.args?.length) spec.args = x.args
+  if (x.user) spec.user = x.user
+  if (x.shmMB) spec.shmMB = x.shmMB
+  if (x.files?.length) spec.files = x.files
+  if (d.advanced && Object.values(d.advanced).some((v) => (Array.isArray(v) ? v.length : v && (typeof v !== 'object' || Object.keys(v).length)))) {
+    spec.advanced = d.advanced
   }
   return spec
 }
@@ -316,6 +333,7 @@ export function SpecForm({
           </div>
         </div>
       </Disclosure>
+      {d.isolation === 'container' && <AdvancedOptionsEditor value={d.advanced} onChange={(v) => set('advanced', v)} />}
     </div>
   )
 }

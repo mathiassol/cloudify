@@ -86,6 +86,11 @@ Progress:
   - Each server checks its pods' images every 6 hours, using the registry logins.
   - A pod can update by hand or automatically within a time window.
   - Every update snapshots first and keeps the previous image. A pod that does not come back running and healthy is rolled back with its data, and people are notified.
+- Advanced container options (2.7) shipped in 0.1.19.
+  - Capabilities, devices, NVIDIA GPUs, host network, privileged mode, sysctls, ulimits, extra hosts, read-only root and init.
+  - They are behind a new permission, and compose import maps them.
+  - NVIDIA GPU pass-through is built on containerd's NVIDIA support but still needs a test on a server with an NVIDIA GPU. The lab has none; do this when one is available.
+  - Not covered: `security_opt`, host PID/IPC namespaces and sharing another service's network namespace. Compose import says so. Add them when an app in the catalog (2.3) needs them.
 
 Placed elsewhere, each where it fits better:
 - Compose from a Git repo, and services that use `build:` → 3.1.

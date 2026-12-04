@@ -160,7 +160,7 @@ func (m *Module) refresh() {
 		}
 		// Pods on this node get kernel forwarding (survives cloudifyd restarts);
 		// pods elsewhere are relayed in userspace over the peer link.
-		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT {
+		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT && (p.Advanced == nil || !p.Advanced.HostNetwork) {
 			rules = append(rules, dnatRule{Proto: e.Kind, Port: e.PublicPort, PodIP: p.Status.IP, PodPrt: e.Port})
 			dnatEPs = append(dnatEPs, e)
 			continue

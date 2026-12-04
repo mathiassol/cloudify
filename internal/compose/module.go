@@ -18,6 +18,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
@@ -286,6 +287,17 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	stack.Source = sealed
+	// Advanced container options need their own permission; check every pod
+	// before changing any.
+	for _, pp := range p.Pods {
+		var old *rt.Advanced
+		if cur, ok := m.pods.Get(pp.Spec.Name); ok {
+			old = cur.Advanced
+		}
+		if err := pods.CheckAdvanced(principal, old, pp.Spec.Advanced); err != nil {
+			return fmt.Errorf("%s: %w", pp.Service, err)
+		}
+	}
 	var created, updated, restarted []string
 	for _, pp := range p.Pods {
 		stack.Services[pp.Service] = pp.Spec.Name

@@ -71,6 +71,7 @@ type Pod struct {
 	User           string            `json:"user,omitempty"`
 	ShmMB          int               `json:"shmMB,omitempty"`
 	Files          []rt.File         `json:"files,omitempty"`
+	Advanced       *rt.Advanced      `json:"advanced,omitempty"`
 	WorkingDir     string            `json:"workingDir,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	CPU            float64           `json:"cpu,omitempty"`
@@ -103,7 +104,7 @@ func (p *Pod) Resource() string { return "pod:" + p.Name }
 // RuntimeSpec projects the runtime-facing spec.
 func (p *Pod) RuntimeSpec() rt.Spec {
 	return rt.Spec{Name: p.Name, Isolation: p.Isolation, Image: p.Image, Command: p.Command, WorkingDir: p.WorkingDir,
-		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB,
+		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB, Advanced: p.Advanced,
 		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Network: p.NetworkKey()}
 }
 
@@ -120,6 +121,7 @@ type Spec struct {
 	User           string            `json:"user,omitempty"`
 	ShmMB          int               `json:"shmMB,omitempty"`
 	Files          []rt.File         `json:"files,omitempty"`
+	Advanced       *rt.Advanced      `json:"advanced,omitempty"`
 	WorkingDir     string            `json:"workingDir,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	CPU            float64           `json:"cpu,omitempty"`
@@ -245,6 +247,22 @@ func (s *Spec) Normalize() error {
 	if s.ShmMB < 0 || s.ShmMB > 65536 {
 		return api.BadRequest("shmMB must be 0 to 65536")
 	}
+	adv, err := s.Advanced.Normalize()
+	if err != nil {
+		return api.BadRequest("%v", err)
+	}
+	s.Advanced = adv
+	if adv != nil {
+		if s.Isolation != rt.IsolationContainer {
+			return api.BadRequest("advanced options (%s) are for containers only", strings.Join(adv.Summary(), ", "))
+		}
+		if adv.HostNetwork && s.Project != "" {
+			return api.BadRequest("a pod on the host network cannot join a project's private network")
+		}
+		if adv.HostNetwork && len(s.Aliases) > 0 {
+			return api.BadRequest("aliases need a project network; a host-network pod has none")
+		}
+	}
 	if total > 1<<20 {
 		return api.BadRequest("files are limited to 1 MB per pod; use a volume for larger content")
 	}
@@ -301,7 +319,7 @@ func (s *Spec) apply(p *Pod) {
 	p.ID, p.Name = s.Name, s.Name
 	p.Description, p.Isolation, p.Image = s.Description, s.Isolation, s.Image
 	p.Command, p.WorkingDir, p.Env = s.Command, s.WorkingDir, s.Env
-	p.Entrypoint, p.Args, p.User, p.Files, p.ShmMB = s.Entrypoint, s.Args, s.User, s.Files, s.ShmMB
+	p.Entrypoint, p.Args, p.User, p.Files, p.ShmMB, p.Advanced = s.Entrypoint, s.Args, s.User, s.Files, s.ShmMB, s.Advanced
 	p.CPU, p.MemoryMB, p.DiskGB = s.CPU, s.MemoryMB, s.DiskGB
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots

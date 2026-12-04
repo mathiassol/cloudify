@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
 )
@@ -14,14 +15,20 @@ import (
 // stderr at the console log and execs the real entrypoint. Invoked before
 // cobra so it stays tiny and dependency free:
 //
-//	/.cloudify/init pod-init --log <file> -- <command> [args...]
+//	/.cloudify/init pod-init [--log <file>] [--reap] -- <command> [args...]
+//
+// With --reap it stays as process 1: it runs the command as a child, passes
+// signals on and reaps orphaned processes (what Docker's --init does).
 func podInit(args []string) {
-	logPath := ""
+	logPath, reap := "", false
 	for len(args) > 0 && args[0] != "--" {
 		if args[0] == "--log" && len(args) > 1 {
 			logPath = args[1]
 			args = args[2:]
 			continue
+		}
+		if args[0] == "--reap" {
+			reap = true
 		}
 		args = args[1:]
 	}
@@ -39,9 +46,14 @@ func podInit(args []string) {
 			f.Close()
 		}
 	}
-	if devnull, err := os.Open("/dev/null"); err == nil {
-		_ = syscall.Dup3(int(devnull.Fd()), 0, 0)
-		devnull.Close()
+	if logPath != "" {
+		if devnull, err := os.Open("/dev/null"); err == nil {
+			_ = syscall.Dup3(int(devnull.Fd()), 0, 0)
+			devnull.Close()
+		}
+	}
+	if reap {
+		os.Exit(reapRun(args))
 	}
 	bin := args[0]
 	if !strings.Contains(bin, "/") {
@@ -52,4 +64,45 @@ func podInit(args []string) {
 	err := syscall.Exec(bin, args, os.Environ())
 	fmt.Fprintf(os.Stderr, "pod-init: exec %s: %v\n", args[0], err)
 	os.Exit(127)
+}
+
+// reapRun runs args as a child of process 1 and returns its exit code.
+func reapRun(args []string) int {
+	sigs := make(chan os.Signal, 32)
+	signal.Notify(sigs)
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "pod-init: start %s: %v\n", args[0], err)
+		return 127
+	}
+	child := cmd.Process.Pid
+	go func() {
+		for sig := range sigs {
+			if sig == syscall.SIGCHLD || sig == syscall.SIGURG {
+				continue
+			}
+			_ = syscall.Kill(child, sig.(syscall.Signal))
+		}
+	}()
+	for {
+		var ws syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &ws, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return 0
+		}
+		if pid != child {
+			continue // an orphan: reaped
+		}
+		switch {
+		case ws.Exited():
+			return ws.ExitStatus()
+		case ws.Signaled():
+			return 128 + int(ws.Signal())
+		}
+		return 1
+	}
 }

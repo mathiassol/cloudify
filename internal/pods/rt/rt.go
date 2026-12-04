@@ -55,6 +55,7 @@ type Spec struct {
 	Args       []string          `json:"args,omitempty"`
 	User       string            `json:"user,omitempty"`  // "uid[:gid]" or a user name from the image
 	ShmMB      int               `json:"shmMB,omitempty"` // size of /dev/shm in MB (default 64)
+	Advanced   *Advanced         `json:"advanced,omitempty"`
 	Files      []File            `json:"files,omitempty"`
 	WorkingDir string            `json:"workingDir,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`

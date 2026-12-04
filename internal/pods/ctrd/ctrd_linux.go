@@ -320,10 +320,31 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	if err := os.MkdirAll(podDir, 0o755); err != nil {
 		return nil, err
 	}
+	adv := s.Advanced
+	hostNet := adv != nil && adv.HostNetwork
+	resolvText, hostsText := resolvConf(in), fmt.Sprintf("127.0.0.1\tlocalhost\n::1\tlocalhost\n%s\t%s\n", in.IP, s.Name)
+	if hostNet {
+		// On the server's network the pod resolves and names hosts as the server does.
+		if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
+			resolvText = string(b)
+		}
+		if b, err := os.ReadFile("/etc/hosts"); err == nil {
+			hostsText = string(b)
+			if !strings.HasSuffix(hostsText, "\n") {
+				hostsText += "\n"
+			}
+		}
+	}
+	if adv != nil {
+		for _, h := range adv.ExtraHosts {
+			name, ip, _ := strings.Cut(h, ":")
+			hostsText += ip + "\t" + name + "\n"
+		}
+	}
 	resolv := filepath.Join(podDir, "resolv.conf")
-	_ = os.WriteFile(resolv, []byte(resolvConf(in)), 0o644)
+	_ = os.WriteFile(resolv, []byte(resolvText), 0o644)
 	hosts := filepath.Join(podDir, "hosts")
-	_ = os.WriteFile(hosts, []byte(fmt.Sprintf("127.0.0.1\tlocalhost\n::1\tlocalhost\n%s\t%s\n", in.IP, s.Name)), 0o644)
+	_ = os.WriteFile(hosts, []byte(hostsText), 0o644)
 
 	mounts := []specs.Mount{
 		{Destination: "/etc/resolv.conf", Type: "bind", Source: resolv, Options: []string{"rbind", "ro"}},
@@ -394,8 +415,12 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 		oci.WithHostname(s.Name),
 		oci.WithEnv(env),
 		oci.WithMounts(mounts),
-		oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: podnet.NetnsPath(s.Name)}),
 		oci.WithCgroup(filepath.Join("/cloudify", s.Name)),
+	}
+	if hostNet {
+		opts = append(opts, oci.WithHostNamespace(specs.NetworkNamespace))
+	} else {
+		opts = append(opts, oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: podnet.NetnsPath(s.Name)}))
 	}
 	if len(s.Command) > 0 {
 		opts = append(opts, oci.WithProcessArgs(s.Command...))
@@ -434,6 +459,13 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 	if s.CPU > 0 {
 		period := uint64(100000)
 		opts = append(opts, oci.WithCPUCFS(int64(s.CPU*float64(period)), period))
+	}
+	if adv != nil {
+		more, err := advancedOpts(adv)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, more...)
 	}
 	if r.isolation == rt.IsolationSandbox {
 		logDir := filepath.Dir(r.LogPath(s.Name))

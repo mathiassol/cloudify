@@ -25,12 +25,15 @@ import (
 
 // Grant actions.
 const (
-	ActView       = "pods.view"
-	ActCreate     = "pods.create"
-	ActManage     = "pods.manage"
-	ActDelete     = "pods.delete"
-	ActLogs       = "pods.logs"
-	ActTerminal   = "pods.terminal"
+	ActView     = "pods.view"
+	ActCreate   = "pods.create"
+	ActManage   = "pods.manage"
+	ActDelete   = "pods.delete"
+	ActLogs     = "pods.logs"
+	ActTerminal = "pods.terminal"
+	// ActAdvanced allows options that weaken isolation (privileged, host
+	// network, devices, capabilities); cluster-wide only.
+	ActAdvanced   = "pods.advanced"
 	ActFilesRead  = "pods.files.read"
 	ActFilesWrite = "pods.files.write"
 )
@@ -126,6 +129,7 @@ func (m *Module) Grants() []authz.Def {
 		{Action: ActTerminal, Group: "Pods", Label: "Terminal & exec", Description: "Open a shell / run commands inside pods (includes SSH)", Kind: "pod"},
 		{Action: ActFilesRead, Group: "Pods", Label: "Read files", Description: "Browse and download pod files", Kind: "pod"},
 		{Action: ActFilesWrite, Group: "Pods", Label: "Write files", Description: "Upload, edit and delete pod files", Kind: "pod"},
+		{Action: ActAdvanced, Group: "Pods", Label: "Advanced container options", Description: "Privileged mode, host network, devices, GPUs and extra capabilities. These reach into the server; give this only to administrators"},
 	}
 }
 
@@ -337,8 +341,16 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 }
 
 func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error) {
-	ip, err := m.allocateIP(p.Name)
-	if err != nil {
+	hostNet := p.Advanced != nil && p.Advanced.HostNetwork
+	var ip net.IP
+	var err error
+	if hostNet {
+		// On the server's network: no private address; the server reaches
+		// the pod's ports on localhost.
+		ip = net.IPv4(127, 0, 0, 1).To4()
+		_ = m.ipam.Delete(p.Name)
+		_ = m.net.Detach(p.Name)
+	} else if ip, err = m.allocateIP(p.Name); err != nil {
 		return "", err
 	}
 	if err := m.local.Put(p.Name, localState{Name: p.Name, Isolation: p.Isolation, IP: ip.String()}); err != nil {
@@ -361,8 +373,10 @@ func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error
 			return ip.String(), fmt.Errorf("network: %w", err)
 		}
 		in.Tap = tap
-	} else if _, err := m.net.Attach(p.Name, ip); err != nil {
-		return ip.String(), fmt.Errorf("network: %w", err)
+	} else if !hostNet {
+		if _, err := m.net.Attach(p.Name, ip); err != nil {
+			return ip.String(), fmt.Errorf("network: %w", err)
+		}
 	}
 	if len(p.Secrets) > 0 {
 		if m.Secrets == nil {

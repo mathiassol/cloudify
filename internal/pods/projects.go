@@ -368,6 +368,9 @@ func (m *Module) handleAddEnvironment(w http.ResponseWriter, r *http.Request) er
 			if src.Project != p.ID || src.Environment != in.From {
 				continue
 			}
+			if err := CheckAdvanced(authz.From(r.Context()), nil, src.Advanced); err != nil {
+				return err
+			}
 			spec := specOf(src)
 			spec.Name = envPodName(src, env)
 			spec.Environment = env
@@ -400,6 +403,7 @@ func envPodName(src Pod, env string) string {
 func specOf(p Pod) Spec {
 	start := p.Desired == DesiredRunning
 	return Spec{Name: p.Name, Description: p.Description, Isolation: p.Isolation, Image: p.Image, Command: p.Command, WorkingDir: p.WorkingDir,
+		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB, Advanced: p.Advanced,
 		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Secrets: p.Secrets,
 		Restart: p.Restart, Labels: p.Labels, Project: p.Project, Environment: p.Environment, Aliases: append([]string(nil), p.Aliases...),
 		Snapshots: p.Snapshots, HealthCheck: p.HealthCheck, Template: p.Template, TemplateParams: p.TemplateParams, Start: &start}

@@ -1,0 +1,26 @@
+priority: normal
+security: false
+summary: Advanced container options for apps that need hardware or the host network (media servers, home automation), behind a new permission. Fixes edits from the console dropping compose settings.
+notes: |
+  - **Advanced container options** (pod settings → Advanced container options, `cloudify
+    pods create/edit` flags, compose import):
+    - devices (`/dev/dri` for Intel/AMD GPUs, USB sticks) and NVIDIA GPUs;
+    - extra or dropped capabilities, privileged mode;
+    - the server's network (`network_mode: host`);
+    - sysctls, ulimits, extra /etc/hosts entries;
+    - a read-only root filesystem;
+    - an init process that reaps zombies (`init: true`).
+  - These options reach into the server, so they need the new **Advanced container
+    options** permission. The owner has it; give it to administrators only. People
+    without it can still edit other settings of such pods.
+  - Compose files that use these options now deploy, for example Home Assistant or
+    Jellyfin with a GPU. The plan says which services need the permission.
+  - **Fix:** saving a pod from the console no longer drops settings it does not show:
+    entrypoint, arguments, user, `/dev/shm` size, mounted files and shared volumes. The
+    cron container of a Nextcloud stack, for example, would have lost its share of the
+    app's files.
+  - **Fix:** copying a project environment now keeps those settings too.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
