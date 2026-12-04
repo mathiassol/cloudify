@@ -108,9 +108,15 @@ func (c Collection[T]) Put(id string, v T) error {
 	return c.S.putRaw(c.Name, id, diff)
 }
 
-// Patch merges individual fields.
+// Patch merges individual fields. It revives a deleted document; background
+// writers should use PatchLive.
 func (c Collection[T]) Patch(id string, fields map[string]any) error {
 	return c.S.Put(c.Name, id, fields)
+}
+
+// PatchLive merges fields only if the document exists and is not deleted.
+func (c Collection[T]) PatchLive(id string, fields map[string]any) (bool, error) {
+	return c.S.PatchLive(c.Name, id, fields)
 }
 
 // Delete tombstones the document.

@@ -1,0 +1,21 @@
+priority: high
+security: false
+summary: Deleted pods stay deleted. Fixes pods that could come back after being deleted, and a restore default for new pods.
+notes: |
+  - **Fix: a deleted pod could come back.**
+    - Cause: the server running a pod kept rewriting the pod's status every few seconds,
+      because a large number was rounded when saved. A rewrite that arrived just after a
+      delete brought the pod back.
+    - Status is now saved exactly, so it is only written when something changes.
+    - Status updates can no longer bring back a deleted pod or endpoint.
+    - Pods that came back this way can now be deleted normally.
+  - **Backups: restoring as a new pod runs on the original pod's server** unless you pick
+    another one. This matters for local-folder destinations, which only the server that
+    wrote them can read. If a deleted pod's backups are in a local folder, the restore runs
+    on the server that made them.
+  - Clearer errors when a local folder on this server holds no backup of a pod, and when
+    an SFTP login fails.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

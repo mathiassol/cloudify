@@ -159,6 +159,48 @@ func (s *Store) putRaw(col, id string, fields map[string]json.RawMessage) error 
 	return nil
 }
 
+// PatchLive merges fields into a document that exists and is not deleted, and
+// reports whether it did. Unlike Put it never revives a tombstoned document:
+// background writers (status updates) must not bring back something a user
+// just deleted.
+func (s *Store) PatchLive(col, id string, fields map[string]any) (bool, error) {
+	if len(fields) == 0 {
+		return false, nil
+	}
+	raw := make(map[string]json.RawMessage, len(fields))
+	for k, v := range fields {
+		if k == DeletedField {
+			return false, errors.New("store: PatchLive cannot change the tombstone")
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return false, fmt.Errorf("store: marshal %s: %w", k, err)
+		}
+		raw[k] = b
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var deleted int
+	if err := s.db.QueryRow(`SELECT deleted FROM docs WHERE col=? AND id=?`, col, id).Scan(&deleted); err != nil || deleted == 1 {
+		return false, nil
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	changes := make([]Change, 0, len(keys))
+	for _, k := range keys {
+		changes = append(changes, Change{Col: col, ID: id, Field: k, Value: raw[k], HLC: s.clock.Now(), Origin: s.nodeID})
+	}
+	applied, err := s.applyLocked(changes)
+	if err != nil {
+		return false, err
+	}
+	s.publish(applied)
+	return true, nil
+}
+
 // Delete tombstones a document.
 func (s *Store) Delete(col, id string) error {
 	return s.putRaw(col, id, map[string]json.RawMessage{DeletedField: json.RawMessage("true")})

@@ -615,7 +615,7 @@ func (m *Module) maintainOne(ctx context.Context, d Destination) error {
 		m.c.RaiseAlert(core.Alert{Kind: "backup.ok", Key: "backup-dest:" + d.ID, Resolved: true,
 			Title: "Backup storage is healthy again: " + d.Name, Link: "/backups"})
 	}
-	_ = m.dests.Patch(d.ID, map[string]any{"status": st})
+	_, _ = m.dests.PatchLive(d.ID, map[string]any{"status": st})
 	m.log.Info("destination maintained", "destination", d.Name, "err", err)
 	return err
 }

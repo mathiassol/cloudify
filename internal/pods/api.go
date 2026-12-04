@@ -267,8 +267,12 @@ func (m *Module) handleAction(action string) func(http.ResponseWriter, *http.Req
 			f["desired"] = DesiredRunning
 			f["generation"] = int64(m.c.Store.Clock().Now())
 		}
-		if err := m.pods.Patch(p.Name, f); err != nil {
+		ok, err := m.pods.PatchLive(p.Name, f)
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return api.ErrNotFound
 		}
 		m.Kick()
 		np, _ := m.getPod(r)
@@ -356,8 +360,12 @@ func (m *Module) Delete(name string) error {
 
 // SetDesired changes the desired state.
 func (m *Module) SetDesired(name, desired string) error {
-	if err := m.pods.Patch(name, map[string]any{"desired": desired, "updatedAt": time.Now().UTC()}); err != nil {
+	ok, err := m.pods.PatchLive(name, map[string]any{"desired": desired, "updatedAt": time.Now().UTC()})
+	if err != nil {
 		return err
+	}
+	if !ok {
+		return api.ErrNotFound
 	}
 	m.Kick()
 	return nil

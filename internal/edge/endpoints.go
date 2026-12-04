@@ -393,7 +393,7 @@ func (m *Module) setStatus(id string, st EndpointStatus) {
 	b, _ := json.Marshal(st)
 	var raw map[string]any
 	_ = json.Unmarshal(b, &raw)
-	_ = m.endpoints.Patch(id, map[string]any{"status": raw})
+	_, _ = m.endpoints.PatchLive(id, map[string]any{"status": raw})
 }
 
 func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }

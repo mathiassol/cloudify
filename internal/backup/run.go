@@ -413,6 +413,13 @@ func (m *Module) fetch(ctx context.Context, r *Run, d Destination, snapshotID, p
 		}
 	}
 	if snap == nil {
+		if d.Type == TypeLocal {
+			here := m.c.NodeID
+			if n, ok := m.nodes.Get(here); ok {
+				here = n.Name
+			}
+			return "", nil, md, spec, nil, none, fmt.Errorf("%s on %s holds no backup of %s; a local folder only has the backups of the server that wrote them, so restore on that server", d.Path, here, pod)
+		}
 		return "", nil, md, spec, nil, none, errors.New("no such backup of " + pod)
 	}
 	r.Snapshot = snap.ID

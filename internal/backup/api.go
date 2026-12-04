@@ -567,12 +567,20 @@ func (m *Module) handlePodSnapshots(w http.ResponseWriter, r *http.Request) erro
 	return m.listSnapshots(w, r, d, []string{podTag(pod)})
 }
 
-// resolveNode turns a server name or id into an id; empty picks the pod's
-// server when it is online, otherwise this server.
-func (m *Module) resolveNode(name, pod string) (string, error) {
+// resolveNode turns a server name or id into an id. Empty picks the backed-up
+// pod's server when it is online; for a pod that is gone, the server that
+// last backed it up to this destination (the only one that can reach a
+// local-folder backup); otherwise this server.
+func (m *Module) resolveNode(name, pod, dest string) (string, error) {
 	if name == "" {
-		if p, ok := m.pods.Get(pod); ok && p.Node != "" && (p.Node == m.c.NodeID || m.nodes.IsOnline(p.Node)) {
+		up := func(id string) bool { return id != "" && (id == m.c.NodeID || m.nodes.IsOnline(id)) }
+		if p, ok := m.pods.Get(pod); ok && up(p.Node) {
 			return p.Node, nil
+		}
+		for _, r := range m.podRuns(pod) {
+			if r.Kind == "backup" && r.Status == RunOK && r.Destination == dest && up(r.Node) {
+				return r.Node, nil
+			}
 		}
 		return m.c.NodeID, nil
 	}
@@ -636,11 +644,9 @@ func (m *Module) doRestore(w http.ResponseWriter, r *http.Request, in RestoreInp
 			return api.E(http.StatusConflict, "exists", "a pod named %s already exists", in.As)
 		}
 	}
-	lookup := in.Pod
-	if in.As != "" {
-		lookup = in.As
-	}
-	node, err := m.resolveNode(in.Node, lookup)
+	// By default a restore runs where the backed-up pod lives, also when it
+	// becomes a new pod.
+	node, err := m.resolveNode(in.Node, in.Pod, in.Destination)
 	if err != nil {
 		return err
 	}

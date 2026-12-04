@@ -397,11 +397,16 @@ func (m *Module) setStatus(p *Pod, s Status) {
 	}
 	s.UpdatedAt = time.Now().UTC()
 	p.Status = s
+	// Status goes in as raw JSON: decoding it into map[string]any would turn
+	// the 64-bit generation into a rounded float64, which then never matches
+	// and rewrote the status on every pass.
 	b, _ := json.Marshal(s)
-	var raw map[string]any
-	_ = json.Unmarshal(b, &raw)
-	if err := m.pods.Patch(p.Name, map[string]any{"status": raw}); err != nil {
+	ok, err := m.pods.PatchLive(p.Name, map[string]any{"status": json.RawMessage(b)})
+	if err != nil {
 		m.log.Warn("write status", "pod", p.Name, "err", err)
+	}
+	if !ok {
+		return // deleted meanwhile: never bring it back
 	}
 	m.c.Bus.Publish(core.Event{Type: "pod.status", Resource: p.Resource(), Data: map[string]any{"pod": p.Name, "status": s}})
 }

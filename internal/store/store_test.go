@@ -225,3 +225,46 @@ func TestHLCMonotonic(t *testing.T) {
 		t.Fatal("observe ignored")
 	}
 }
+
+// A background write after a delete must not bring the document back, on
+// this node or on a peer that receives both changes.
+func TestPatchLiveDoesNotRevive(t *testing.T) {
+	a, b := mem(t, "a"), mem(t, "b")
+	users := NewCollection[user](a, "users")
+	if err := users.Put("u1", user{ID: "u1", Name: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := users.PatchLive("u1", map[string]any{"age": 3}); err != nil || !ok {
+		t.Fatalf("patch live doc: %v %v", ok, err)
+	}
+	if err := users.Delete("u1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := users.PatchLive("u1", map[string]any{"age": 4}); err != nil || ok {
+		t.Fatalf("patched a deleted doc: %v %v", ok, err)
+	}
+	if ok, _ := users.PatchLive("nope", map[string]any{"age": 1}); ok {
+		t.Fatal("patched a missing doc")
+	}
+	if _, ok, _ := users.Get("u1"); ok {
+		t.Fatal("deleted doc came back")
+	}
+	syncInto(t, b, a)
+	if _, ok, _ := NewCollection[user](b, "users").Get("u1"); ok {
+		t.Fatal("peer sees the deleted doc")
+	}
+	// Large integers survive a round trip as raw JSON.
+	users2 := NewCollection[map[string]any](a, "big")
+	_ = users2.Put("x", map[string]any{"id": "x"})
+	if _, err := users2.PatchLive("x", map[string]any{"gen": json.RawMessage("117728408495980545")}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, _ := a.GetRaw("big", "x")
+	var v struct {
+		Gen int64 `json:"gen"`
+	}
+	_ = json.Unmarshal(raw, &v)
+	if v.Gen != 117728408495980545 {
+		t.Fatalf("gen = %d", v.Gen)
+	}
+}
