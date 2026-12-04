@@ -79,6 +79,9 @@ Progress:
 - Compose import (2.1) and projects with environments (2.2) shipped in 0.1.16, along with private networks between pods (5.4, for containers).
 - The Gitea and Nextcloud compose files from their docs run unchanged on two servers (`test/e2e/compose-e2e.sh`).
 - Immich's file converts unchanged (unit test). It needs `UPLOAD_LOCATION` and `DB_DATA_LOCATION` answered at deploy time, as its docs say.
+- Private registries (2.4) and scheduled tasks (2.6) shipped in 0.1.17.
+  - Registry logins are encrypted, shared by every server, and checked against an image before saving. A self-hosted registry on a private network can use plain HTTP.
+  - Tasks run a command, restart, start, stop, snapshot or backup on a cron schedule, on the server that runs the pod. They keep a history and alert on failure.
 
 Placed elsewhere, each where it fits better:
 - Compose from a Git repo, and services that use `build:` → 3.1.
@@ -128,7 +131,7 @@ a minute, with no manual steps.
 | 5.1 | **HTTPS without Cloudflare** (opt-in) | Automatic Let's Encrypt certificates on servers with a public IP, with any DNS provider (manual records, or provider APIs over time). | M |
 | 5.2 | **Endpoint options** | Path-based routing, redirects (www, HTTP→HTTPS), custom headers, and per-endpoint password or IP allowlist. Optionally protect an endpoint with Cloudflare Access. | M |
 | 5.3 | **IPv6 and UDP gateway** | AAAA records for direct endpoints, and UDP forwarding through a gateway server, like TCP today. | M |
-| 5.4 | **Private networks between pods** | Pods in a project reach each other by name (`db.myproject.internal`) on every server, over the mesh. Isolated from other projects. **Done for containers in 0.1.16** (pulled forward for compose import). Still open: VM pods in a project get the project's name service (today they are reachable by others but resolve names only through public DNS). | M |
+| 5.4 | **Private networks between pods** | Pods in a project reach each other by name (`db.myproject.internal`) on every server, over the mesh. Isolated from other projects. **Done for containers in 0.1.16** (pulled forward for compose import). Still open: VM pods in a project get the project's name service (today they are reachable by others but resolve names only through public DNS). Also still open: mark a pod as a cluster service that every server can reach over the mesh, such as a private registry or package cache running as a pod (from 2.4: today servers reach only their own pods, so a registry pod serves only its own server unless it has an endpoint). | M |
 | 5.5 | **Wildcard and custom domains** | `*.apps.example.dev` for preview environments and many apps, plus domains outside Cloudflare. | S |
 | 5.6 | **Outside-in endpoint checks** (from 1.5) | Check TCP endpoints from outside the cluster (for example a small Cloudflare Worker), so ports forwarded on a home router are monitored too. Today they are skipped because a server cannot test its own router from inside. | S |
 

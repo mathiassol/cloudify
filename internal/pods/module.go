@@ -68,8 +68,9 @@ type Module struct {
 	netErr   error
 	dnsUp    atomic.Bool // the pod name service is listening
 
-	Secrets   SecretResolver
-	Forwarder Forwarder
+	Secrets    SecretResolver
+	Forwarder  Forwarder
+	Registries rt.RegistryAuth // registry logins (registries module)
 	// AuthorizedKey is injected into VM guests for exec/files.
 	AuthorizedKey string
 
@@ -346,6 +347,9 @@ func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error
 	in := &rt.Instance{Spec: p.RuntimeSpec(), Generation: p.Generation, IP: ip, Gateway: m.net.Gateway, PrefixLen: m.net.PrefixLen(),
 		Dir: filepath.Join(m.podDir, p.Name), AuthorizedKey: m.AuthorizedKey}
 	in.Spec.Env = m.projectEnv(p)
+	if m.Registries != nil {
+		in.Registries = m.Registries
+	}
 	if p.NetworkKey() != "" && m.dnsUp.Load() {
 		// Project pods resolve each other through this server's name service.
 		in.DNS = []string{m.net.Gateway.String()}

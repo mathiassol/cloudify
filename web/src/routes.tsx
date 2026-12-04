@@ -86,6 +86,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: 'cli', title: 'CLI', element: <Cli />, nav: { group: 'system', icon: IconCommand } },
   { path: 'settings/backups', title: 'Backups', element: <Settings tab="backups" />, requires: (a) => a.canAny('settings.manage') },
   { path: 'settings/notifications', title: 'Notifications', element: <Settings tab="notifications" />, requires: (a) => a.canAny('settings.manage') },
+  { path: 'settings/registries', title: 'Registries', element: <Settings tab="registries" />, requires: (a) => a.canAny('settings.manage') },
   { path: 'settings/updates', title: 'Updates', element: <Settings tab="updates" />, requires: (a) => a.canAny('settings.manage') || canUpdate(a) },
   { path: 'account', title: 'Account', element: <Account /> },
 ]

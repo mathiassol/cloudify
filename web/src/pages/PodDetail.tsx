@@ -30,12 +30,13 @@ import { EndpointsPanel } from '../features/endpoints/EndpointsPanel'
 import { SecretsPanel } from '../features/secrets/SecretsPanel'
 import { SnapshotsTab } from '../features/pods/SnapshotsTab'
 import { PodBackupsTab } from '../features/backups/PodBackupsTab'
+import { ScheduleTab } from '../features/pods/ScheduleTab'
 import { ShareDialog } from '../features/pods/ShareDialog'
 
 const TerminalTab = lazy(() => import('../features/pods/TerminalTab'))
 
-type TabKey = 'overview' | 'terminal' | 'files' | 'logs' | 'endpoints' | 'secrets' | 'snapshots' | 'backups' | 'settings'
-const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'files', 'logs', 'endpoints', 'secrets', 'snapshots', 'backups', 'settings']
+type TabKey = 'overview' | 'terminal' | 'files' | 'logs' | 'endpoints' | 'secrets' | 'snapshots' | 'backups' | 'schedule' | 'settings'
+const TAB_KEYS: TabKey[] = ['overview', 'terminal', 'files', 'logs', 'endpoints', 'secrets', 'snapshots', 'backups', 'schedule', 'settings']
 
 export interface DeployedState {
   deployed?: boolean
@@ -111,6 +112,7 @@ function PodView({ pod }: { pod: Pod }) {
     { key: 'secrets', label: 'Secrets', hidden: !can.secrets },
     { key: 'snapshots', label: 'Snapshots' },
     { key: 'backups', label: 'Backups' },
+    { key: 'schedule', label: 'Schedule' },
     { key: 'settings', label: 'Settings', hidden: !can.manage },
   ]
   const raw = params.get('tab') as TabKey | null
@@ -211,6 +213,7 @@ function PodView({ pod }: { pod: Pod }) {
         {tab === 'secrets' && <SecretsPanel pod={pod} />}
         {tab === 'snapshots' && <SnapshotsTab pod={pod} />}
         {tab === 'backups' && <PodBackupsTab pod={pod} />}
+        {tab === 'schedule' && <ScheduleTab pod={pod} />}
         {tab === 'settings' && <SettingsTab pod={pod} />}
       </div>
 

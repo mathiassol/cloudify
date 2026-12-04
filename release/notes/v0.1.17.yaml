@@ -1,0 +1,29 @@
+priority: normal
+security: false
+summary: Private registries and scheduled tasks. Pods pull private images from GHCR, Docker Hub, GitLab or your own registry, and tasks run commands, restarts, snapshots or backups on a schedule.
+notes: |
+  - **Private registries** (Settings → Registries, `cloudify registries`):
+    - Add a login for GHCR, Docker Hub, GitLab, Quay or a self-hosted registry. It is
+      encrypted and used by every server when it pulls an image.
+    - Check a login against an image before saving it; nothing is downloaded.
+    - A self-hosted registry on your own network can use plain HTTP.
+    - When a pull is refused, the pod's status says which registry needs a login. Once
+      the login is added, the pod starts by itself.
+  - **Scheduled tasks** (pod → Schedule, `cloudify schedules`):
+    - Run a command inside the pod, restart, start, stop, take a snapshot or back up,
+      on a cron schedule: `0 4 * * *`, `@daily`, `@every 6h`, or with a time zone
+      (`CRON_TZ=Europe/Oslo 0 5 * * *`). The console offers "every day at" and
+      "every Monday at" in your time zone.
+    - Tasks run on the server that runs the pod and follow it.
+    - Each task keeps its last 50 runs with output and exit code.
+    - A failed task sends a notification ("A scheduled task failed"), and another when
+      it works again.
+    - A run never overlaps the previous one. Runs missed while a server was down are
+      skipped, not replayed.
+    - Run a task by hand from the console or with `cloudify schedules run`.
+    - Command tasks need the terminal permission on the pod; the other actions need
+      permission to manage it.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

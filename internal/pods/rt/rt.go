@@ -89,6 +89,8 @@ type Instance struct {
 	Tap string
 	// AuthorizedKey is the gateway public key (VM guests).
 	AuthorizedKey string
+	// Registries supplies logins for pulling the image (nil: anonymous).
+	Registries RegistryAuth
 }
 
 // Phase of a runtime instance.

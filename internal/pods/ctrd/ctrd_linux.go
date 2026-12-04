@@ -110,7 +110,7 @@ func (r *Runtime) LogPath(name string) string {
 }
 
 // pull fetches and unpacks an image once at a time per ref.
-func (r *Runtime) pull(ctx context.Context, c *containerd.Client, ref string) (containerd.Image, error) {
+func (r *Runtime) pull(ctx context.Context, c *containerd.Client, ref string, auth rt.RegistryAuth) (containerd.Image, error) {
 	ref = normalizeRef(ref)
 	r.mu.Lock()
 	lk := r.pulls[ref]
@@ -129,7 +129,17 @@ func (r *Runtime) pull(ctx context.Context, c *containerd.Client, ref string) (c
 			return img, nil
 		}
 	}
-	return c.Pull(ctx, ref, containerd.WithPullUnpack)
+	return c.Pull(ctx, ref, containerd.WithPullUnpack, containerd.WithResolver(rt.Resolver(auth)))
+}
+
+// pullHint points at registry logins when a pull is refused.
+func pullHint(ref string, err error) string {
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "401") || strings.Contains(msg, "403") || strings.Contains(msg, "unauthorized") ||
+		strings.Contains(msg, "denied") || strings.Contains(msg, "authorization failed") {
+		return fmt.Sprintf(" (if the image is private, add a login for %s in Settings → Registries or with cloudify registries add)", rt.ImageHost(normalizeRef(ref)))
+	}
+	return ""
 }
 
 // normalizeRef turns "nginx" into "docker.io/library/nginx:latest".
@@ -302,9 +312,9 @@ func rotateLog(path string) {
 
 func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Instance) (containerd.Container, error) {
 	s := in.Spec
-	img, err := r.pull(ctx, c, s.Image)
+	img, err := r.pull(ctx, c, s.Image, in.Registries)
 	if err != nil {
-		return nil, fmt.Errorf("pull %s: %w", s.Image, err)
+		return nil, fmt.Errorf("pull %s: %w%s", s.Image, err, pullHint(s.Image, err))
 	}
 	podDir := in.Dir
 	if err := os.MkdirAll(podDir, 0o755); err != nil {

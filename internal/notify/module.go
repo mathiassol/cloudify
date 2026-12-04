@@ -56,6 +56,8 @@ var Catalog = []Kind{
 	{"node.online", "servers", "A server is back online"},
 	{"disk.low", "disk", "A server is running out of disk space"},
 	{"disk.ok", "disk", "Disk space is back to normal"},
+	{"task.failed", "pods", "A scheduled task failed"},
+	{"task.ok", "pods", "A scheduled task works again"},
 	{"backup.failed", "backups", "A backup failed"},
 	{"backup.ok", "backups", "Backups work again"},
 	{"update.available", "updates", "A Cloudify update is available"},

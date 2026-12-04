@@ -284,31 +284,41 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// Act starts, stops or restarts a pod (on whichever server runs it).
+func (m *Module) Act(name, action string) error {
+	f := map[string]any{"updatedAt": time.Now().UTC()}
+	switch action {
+	case "start":
+		f["desired"] = DesiredRunning
+	case "stop":
+		f["desired"] = DesiredStopped
+	case "restart":
+		// A new generation forces the runtime to recreate the workload.
+		f["desired"] = DesiredRunning
+		f["generation"] = int64(m.c.Store.Clock().Now())
+	default:
+		return api.BadRequest("unknown action %q", action)
+	}
+	ok, err := m.pods.PatchLive(name, f)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return api.ErrNotFound
+	}
+	m.Kick()
+	return nil
+}
+
 func (m *Module) handleAction(action string) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		p, err := m.getPod(r)
 		if err != nil {
 			return err
 		}
-		f := map[string]any{"updatedAt": time.Now().UTC()}
-		switch action {
-		case "start":
-			f["desired"] = DesiredRunning
-		case "stop":
-			f["desired"] = DesiredStopped
-		case "restart":
-			// A new generation forces the runtime to recreate the workload.
-			f["desired"] = DesiredRunning
-			f["generation"] = int64(m.c.Store.Clock().Now())
-		}
-		ok, err := m.pods.PatchLive(p.Name, f)
-		if err != nil {
+		if err := m.Act(p.Name, action); err != nil {
 			return err
 		}
-		if !ok {
-			return api.ErrNotFound
-		}
-		m.Kick()
 		np, _ := m.getPod(r)
 		api.OK(w, map[string]any{"pod": m.view(*np)})
 		return nil
