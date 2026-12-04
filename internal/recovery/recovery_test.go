@@ -12,7 +12,7 @@ import (
 func sample() *Bundle {
 	return &Bundle{Format: 1, CreatedAt: time.Now().UTC(), ClusterName: "home", MasterKey: []byte("0123456789abcdef0123456789abcdef"),
 		CACert: []byte("cert"), CAKey: []byte("key"),
-		Docs: []store.ExportedDoc{{Col: "users", ID: "u1", JSON: json.RawMessage(`{"id":"u1","gen":117728408495980545}`)}},
+		Docs:    []store.ExportedDoc{{Col: "users", ID: "u1", JSON: json.RawMessage(`{"id":"u1","gen":117728408495980545}`)}},
 		Servers: []Server{{ID: "n1", Name: "a"}}}
 }
 

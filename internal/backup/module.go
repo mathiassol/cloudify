@@ -58,15 +58,15 @@ type Destination struct {
 	Path     string `json:"path,omitempty"` // s3 prefix, sftp folder, local folder
 	// PublicKey is the SSH key Cloudify made for an SFTP destination; it must
 	// be added to the SFTP account's authorized keys.
-	PublicKey string            `json:"publicKey,omitempty"`
-	Secret    string            `json:"secret,omitempty"`
-	Ready     bool              `json:"ready"` // the repository was opened at least once
+	PublicKey string `json:"publicKey,omitempty"`
+	Secret    string `json:"secret,omitempty"`
+	Ready     bool   `json:"ready"` // the repository was opened at least once
 	// ClusterState stores a daily recovery file of the cluster here
 	// (encrypted with this destination's recovery key). Default on.
-	ClusterState *bool `json:"clusterState,omitempty"`
-	Status    DestinationStatus `json:"status"`
-	CreatedAt time.Time         `json:"createdAt"`
-	CreatedBy string            `json:"createdBy,omitempty"`
+	ClusterState *bool             `json:"clusterState,omitempty"`
+	Status       DestinationStatus `json:"status"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	CreatedBy    string            `json:"createdBy,omitempty"`
 }
 
 // DestinationStatus is updated by connection tests and weekly maintenance.
