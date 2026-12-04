@@ -4,6 +4,8 @@
 package pods
 
 import (
+	"errors"
+	"fmt"
 	"path"
 	"strings"
 	"time"
@@ -77,6 +79,8 @@ type Pod struct {
 	TemplateParams map[string]any    `json:"templateParams,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
 	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
+	HealthCheck    *HealthCheck      `json:"healthCheck,omitempty"`
+	Health         *HealthState      `json:"health,omitempty"` // written by the pod's server
 	Desired        string            `json:"desired"`
 	Generation     int64             `json:"generation"`
 	Status         Status            `json:"status"`
@@ -113,6 +117,7 @@ type Spec struct {
 	Restart        string            `json:"restart,omitempty"`
 	Labels         map[string]string `json:"labels,omitempty"`
 	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
+	HealthCheck    *HealthCheck      `json:"healthCheck,omitempty"`
 	Template       string            `json:"template,omitempty"`
 	TemplateParams map[string]any    `json:"templateParams,omitempty"`
 	// Start defaults to true.
@@ -209,6 +214,14 @@ func (s *Spec) Normalize() error {
 			return api.BadRequest("secret refs need a name and env and/or file")
 		}
 	}
+	if s.HealthCheck != nil {
+		if err := s.HealthCheck.Normalize(); err != nil {
+			return api.BadRequest("health check: %s", err.Error())
+		}
+		if s.HealthCheck.Type == "" {
+			s.HealthCheck = nil // "off"
+		}
+	}
 	return nil
 }
 
@@ -220,7 +233,132 @@ func (s *Spec) apply(p *Pod) {
 	p.CPU, p.MemoryMB, p.DiskGB = s.CPU, s.MemoryMB, s.DiskGB
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
+	p.HealthCheck = s.HealthCheck
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
+}
+
+// Health check types.
+const (
+	CheckHTTP    = "http"
+	CheckTCP     = "tcp"
+	CheckCommand = "command"
+)
+
+// HealthCheck tells the pod's server how to tell whether the app works.
+type HealthCheck struct {
+	Type     string `json:"type"`              // http | tcp | command ("" = off)
+	Port     int    `json:"port,omitempty"`    // http, tcp
+	Path     string `json:"path,omitempty"`    // http, default /
+	Command  string `json:"command,omitempty"` // command: runs in the pod with /bin/sh -c; exit 0 = healthy
+	Interval int    `json:"intervalSeconds,omitempty"`
+	Timeout  int    `json:"timeoutSeconds,omitempty"`
+	// Failures is how many checks in a row must fail before the pod counts
+	// as unhealthy.
+	Failures int `json:"failures,omitempty"`
+	// Grace is how long after a start failures are not counted (slow apps);
+	// unset means 60 seconds, 0 means none.
+	Grace *int `json:"graceSeconds,omitempty"`
+	// Restart restarts the pod when it becomes unhealthy (default on).
+	Restart *bool `json:"restart,omitempty"`
+}
+
+// Normalize fills defaults and validates.
+func (h *HealthCheck) Normalize() error {
+	h.Type = strings.ToLower(strings.TrimSpace(h.Type))
+	switch h.Type {
+	case "", "off", "none":
+		*h = HealthCheck{}
+		return nil
+	case CheckHTTP:
+		if h.Path == "" {
+			h.Path = "/"
+		}
+		if !strings.HasPrefix(h.Path, "/") || strings.ContainsAny(h.Path, " \r\n") {
+			return errors.New("path must start with / and contain no spaces")
+		}
+		fallthrough
+	case CheckTCP:
+		if h.Port < 1 || h.Port > 65535 {
+			return errors.New("a port (1-65535) is required")
+		}
+	case CheckCommand:
+		h.Command = strings.TrimSpace(h.Command)
+		if h.Command == "" || len(h.Command) > 2000 {
+			return errors.New("a command (at most 2000 characters) is required")
+		}
+	default:
+		return errors.New("type must be http, tcp or command")
+	}
+	def := func(v *int, d, lo, hi int, name string) error {
+		if *v == 0 {
+			*v = d
+		}
+		if *v < lo || *v > hi {
+			return fmt.Errorf("%s must be %d to %d", name, lo, hi)
+		}
+		return nil
+	}
+	for _, e := range []error{
+		def(&h.Interval, 15, 2, 3600, "interval"),
+		def(&h.Timeout, 5, 1, 120, "timeout"),
+		def(&h.Failures, 3, 1, 100, "failures"),
+	} {
+		if e != nil {
+			return e
+		}
+	}
+	if h.Grace == nil {
+		g := 60
+		h.Grace = &g
+	}
+	if *h.Grace < 0 || *h.Grace > 3600 {
+		return errors.New("grace period must be 0 to 3600")
+	}
+	if h.Timeout >= h.Interval {
+		h.Timeout = max(1, h.Interval-1)
+	}
+	return nil
+}
+
+// GraceSeconds is the grace period after a start.
+func (h *HealthCheck) GraceSeconds() int {
+	if h.Grace == nil {
+		return 60
+	}
+	return *h.Grace
+}
+
+// RestartOnFailure reports whether failing checks restart the pod.
+func (h *HealthCheck) RestartOnFailure() bool { return h.Restart == nil || *h.Restart }
+
+// Describe is a short human form, e.g. "HTTP :8080/healthz".
+func (h *HealthCheck) Describe() string {
+	switch h.Type {
+	case CheckHTTP:
+		return fmt.Sprintf("HTTP :%d%s", h.Port, h.Path)
+	case CheckTCP:
+		return fmt.Sprintf("TCP :%d", h.Port)
+	case CheckCommand:
+		return "command"
+	}
+	return "off"
+}
+
+// Health states.
+const (
+	HealthStarting  = "starting"
+	HealthHealthy   = "healthy"
+	HealthUnhealthy = "unhealthy"
+)
+
+// HealthState is the outcome of the checks, written by the pod's server only
+// when it changes.
+type HealthState struct {
+	Status  string    `json:"status"`
+	Message string    `json:"message,omitempty"`
+	Since   time.Time `json:"since"`
+	// Restarts counts restarts caused by failed checks (reset once healthy).
+	Restarts int `json:"restarts,omitempty"`
 }
 
 // SnapshotPolicy configures automatic volume snapshots copied to peers.

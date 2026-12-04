@@ -38,3 +38,7 @@ pod: |
   ports:
     - name: http
       port: {{ .port }}
+  healthCheck:
+    type: tcp
+    port: {{ .port }}
+    graceSeconds: 180

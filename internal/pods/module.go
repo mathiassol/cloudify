@@ -146,6 +146,7 @@ func (m *Module) Start(ctx context.Context) error {
 	}
 	m.wg.Add(1)
 	go m.loop(ctx)
+	go m.healthLoop(ctx)
 	return nil
 }
 

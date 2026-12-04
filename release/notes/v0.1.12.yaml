@@ -1,0 +1,30 @@
+priority: normal
+security: false
+summary: Health checks. Cloudify checks that each app answers, marks it unhealthy when it stops, tells you, and restarts it.
+notes: |
+  - **Health checks per pod:**
+    - Set one in a pod's Settings tab, or with `cloudify pods health <pod> http:8080/healthz`.
+      You can also pass `--health` to `pods create`.
+    - Three kinds: an HTTP request, a TCP connection, or a command run inside the pod (such as
+      `pg_isready`).
+  - **Self-healing:**
+    - After a few failed checks in a row, the pod is marked unhealthy and restarted.
+    - If it keeps failing (5 restarts in 30 minutes), Cloudify stops restarting it and sends a
+      critical alert instead.
+    - You can turn restarts off and only be notified.
+  - **Visible everywhere:**
+    - "Unhealthy" shows in the pod list, on the pod page and in `cloudify pods ls`.
+    - Notifications for "fails its health check" and "passes again".
+  - **Sensible defaults:**
+    - Checks run every 15 seconds and time out after 5 seconds.
+    - A pod is unhealthy after 3 failures, with a 60-second grace period after each start.
+      All of these can be changed.
+  - **Templates ship checks:** Minecraft (with a long grace period for mod downloads),
+    PostgreSQL, Redis, static sites, and Node and Python apps.
+  - Adding or changing a check does not restart the pod.
+  - Fix: `cloudify pods edit` and `cloudify snapshots schedule` no longer drop a pod's
+    snapshot schedule.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

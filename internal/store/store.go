@@ -201,6 +201,47 @@ func (s *Store) PatchLive(col, id string, fields map[string]any) (bool, error) {
 	return true, nil
 }
 
+// Doc with its collection, for export.
+type ExportedDoc struct {
+	Col  string          `json:"col"`
+	ID   string          `json:"id"`
+	JSON json.RawMessage `json:"json"`
+}
+
+// ExportDocs returns every live document whose collection passes keep.
+func (s *Store) ExportDocs(keep func(col string) bool) ([]ExportedDoc, error) {
+	rows, err := s.db.Query(`SELECT col, id, json FROM docs WHERE deleted=0 ORDER BY col, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ExportedDoc
+	for rows.Next() {
+		var d ExportedDoc
+		var b []byte
+		if err := rows.Scan(&d.Col, &d.ID, &b); err != nil {
+			return nil, err
+		}
+		if keep != nil && !keep(d.Col) {
+			continue
+		}
+		d.JSON = append(json.RawMessage(nil), b...)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ImportDoc writes a whole exported document (its top-level fields) as
+// new local changes, keeping numbers exactly as they were.
+func (s *Store) ImportDoc(col, id string, doc json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(doc, &fields); err != nil {
+		return fmt.Errorf("store: import %s/%s: %w", col, id, err)
+	}
+	delete(fields, DeletedField)
+	return s.putRaw(col, id, fields)
+}
+
 // Delete tombstones a document.
 func (s *Store) Delete(col, id string) error {
 	return s.putRaw(col, id, map[string]json.RawMessage{DeletedField: json.RawMessage("true")})

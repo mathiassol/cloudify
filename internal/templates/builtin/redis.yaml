@@ -22,3 +22,6 @@ pod: |
   ports:
     - name: redis
       port: 6379
+  healthCheck:
+    type: tcp
+    port: 6379

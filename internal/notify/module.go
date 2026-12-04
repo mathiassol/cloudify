@@ -48,6 +48,8 @@ var Catalog = []Kind{
 	{"pod.crashloop", "pods", "A pod keeps crashing"},
 	{"pod.failed", "pods", "A pod cannot start"},
 	{"pod.recovered", "pods", "A pod is running normally again"},
+	{"pod.unhealthy", "pods", "A pod fails its health check"},
+	{"pod.healthy", "pods", "A pod passes its health check again"},
 	{"node.offline", "servers", "A server went offline"},
 	{"node.online", "servers", "A server is back online"},
 	{"disk.low", "disk", "A server is running out of disk space"},

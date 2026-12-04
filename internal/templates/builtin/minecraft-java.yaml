@@ -125,6 +125,12 @@ pod: |
       port: 24454
       protocol: udp
     {{- end }}
+  healthCheck:
+    type: tcp
+    port: 25565
+    intervalSeconds: 30
+    failures: 4
+    graceSeconds: 900
 notes: |
   World, mods and configs live in /data (persistent volume). Use the terminal and run
   `rcon-cli` for the server console, e.g. `rcon-cli op <player>`. Changing type, version

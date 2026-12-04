@@ -27,6 +27,7 @@ export interface SpecDraft {
   templateParams?: Record<string, unknown>
   labels?: Record<string, string>
   snapshots?: PodSpec['snapshots']
+  healthCheck?: PodSpec['healthCheck']
 }
 
 export function emptyDraft(): SpecDraft {
@@ -72,6 +73,7 @@ export function specToDraft(s: PodSpec): SpecDraft {
     templateParams: s.templateParams,
     labels: s.labels,
     snapshots: s.snapshots,
+    healthCheck: s.healthCheck,
   }
 }
 
@@ -103,6 +105,7 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   if (d.templateParams) spec.templateParams = d.templateParams
   if (d.labels && Object.keys(d.labels).length) spec.labels = d.labels
   if (d.snapshots) spec.snapshots = d.snapshots
+  if (d.healthCheck) spec.healthCheck = d.healthCheck
   return spec
 }
 

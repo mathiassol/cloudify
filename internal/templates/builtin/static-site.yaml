@@ -24,4 +24,8 @@ pod: |
   ports:
     - name: http
       port: 80
+  healthCheck:
+    type: tcp
+    port: 80
+    graceSeconds: 30
 notes: Upload your site into /usr/share/nginx/html.

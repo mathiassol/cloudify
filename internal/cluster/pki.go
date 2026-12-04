@@ -110,7 +110,12 @@ func NewNodeKey() ([]byte, ed25519.PublicKey, error) {
 // Bootstrap creates CA and node cert for the very first node if missing.
 func Bootstrap(keysDir, nodeID, clusterName string) error {
 	if _, err := os.Stat(filepath.Join(keysDir, caCertFile)); err == nil {
-		return nil
+		if _, err := os.Stat(filepath.Join(keysDir, nodeCertFile)); err == nil {
+			return nil
+		}
+		// A restored cluster: the CA came from a recovery file, this
+		// server needs its own certificate.
+		return issueOwnCert(keysDir, nodeID)
 	}
 	if err := os.MkdirAll(keysDir, 0o700); err != nil {
 		return err
@@ -137,6 +142,50 @@ func Bootstrap(keysDir, nodeID, clusterName string) error {
 		}
 	}
 	return nil
+}
+
+// WriteCA stores an existing cluster CA (cluster recovery). Bootstrap then
+// issues this server's certificate from it.
+func WriteCA(keysDir string, caPEM, caKeyPEM []byte) error {
+	if _, _, err := parseCA(caPEM, caKeyPEM); err != nil {
+		return fmt.Errorf("cluster CA: %w", err)
+	}
+	if err := os.MkdirAll(keysDir, 0o700); err != nil {
+		return err
+	}
+	for name, b := range map[string][]byte{caCertFile: caPEM, caKeyFile: caKeyPEM} {
+		if err := fsutil.WriteFile(filepath.Join(keysDir, name), b, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func issueOwnCert(keysDir, nodeID string) error {
+	caPEM, err := os.ReadFile(filepath.Join(keysDir, caCertFile))
+	if err != nil {
+		return err
+	}
+	caKeyPEM, err := os.ReadFile(filepath.Join(keysDir, caKeyFile))
+	if err != nil {
+		return err
+	}
+	caCert, caKey, err := parseCA(caPEM, caKeyPEM)
+	if err != nil {
+		return err
+	}
+	keyPEM, pub, err := NewNodeKey()
+	if err != nil {
+		return err
+	}
+	certPEM, err := IssueNodeCert(caCert, caKey, nodeID, pub, localIPs())
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFile(filepath.Join(keysDir, nodeKeyFile), keyPEM, 0o600); err != nil {
+		return err
+	}
+	return fsutil.WriteFile(filepath.Join(keysDir, nodeCertFile), certPEM, 0o600)
 }
 
 // WriteJoined stores material received when joining.

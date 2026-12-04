@@ -1,3 +1,4 @@
+import { HealthBadge } from './HealthPanel'
 import { useState } from 'react'
 import { Badge, Button, Callout, CopyButton, Disclosure, EmptyState, Panel } from '../../components'
 import { IconActivity, IconCommand, IconLogs, IconEndpoints, IconFolder, IconInfo } from '../../icons'
@@ -143,6 +144,25 @@ export function OverviewTab({ pod, deployed, onTab }: { pod: Pod; deployed: Depl
               <dd>
                 {pod.restart === 'always' ? 'Always restart' : pod.restart === 'on-failure' ? 'Restart on failure' : 'Never restart'}
                 {pod.status.restarts ? <span className="muted">, restarted {pod.status.restarts}×</span> : null}
+              </dd>
+              <dt>Health check</dt>
+              <dd>
+                {pod.healthCheck ? (
+                  <span className="row" style={{ ['--gap' as string]: '6px', display: 'inline-flex' }}>
+                    {running && <HealthBadge pod={pod} />}
+                    <span className="muted">
+                      {pod.healthCheck.type === 'http'
+                        ? `HTTP :${pod.healthCheck.port}${pod.healthCheck.path ?? '/'}`
+                        : pod.healthCheck.type === 'tcp'
+                          ? `TCP :${pod.healthCheck.port}`
+                          : 'Command'}
+                    </span>
+                  </span>
+                ) : (
+                  <button type="button" className="link-btn" onClick={() => onTab('settings')}>
+                    Add a health check
+                  </button>
+                )}
               </dd>
               {pod.status.startedAt && running && (
                 <>

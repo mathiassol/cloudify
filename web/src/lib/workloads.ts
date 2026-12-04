@@ -54,6 +54,28 @@ export interface PodStatus {
   updatedAt: string
 }
 
+export type HealthCheckType = 'http' | 'tcp' | 'command'
+
+/** How the pod's server checks that the app works. */
+export interface HealthCheck {
+  type: HealthCheckType | ''
+  port?: number
+  path?: string
+  command?: string
+  intervalSeconds?: number
+  timeoutSeconds?: number
+  failures?: number
+  graceSeconds?: number
+  restart?: boolean
+}
+
+export interface HealthState {
+  status: 'starting' | 'healthy' | 'unhealthy'
+  message?: string
+  since: string
+  restarts?: number
+}
+
 export interface Pod {
   id: string
   name: string
@@ -75,6 +97,8 @@ export interface Pod {
   templateParams?: Record<string, unknown>
   labels?: Record<string, string>
   snapshots?: SnapshotPolicy
+  healthCheck?: HealthCheck
+  health?: HealthState
   desired: 'running' | 'stopped'
   generation: number
   status: PodStatus
@@ -107,6 +131,7 @@ export interface PodSpec {
   template?: string
   templateParams?: Record<string, unknown>
   snapshots?: SnapshotPolicy
+  healthCheck?: HealthCheck
   start?: boolean
 }
 

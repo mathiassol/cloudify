@@ -155,12 +155,14 @@ interface PhaseInfo {
   busy?: boolean
 }
 
-export function phaseInfo(pod: Pick<Pod, 'status' | 'desired'>): PhaseInfo {
+export function phaseInfo(pod: Pick<Pod, 'status' | 'desired' | 'health'>): PhaseInfo {
   const p: Phase = pod.status?.phase ?? 'pending'
   if (pod.desired === 'stopped' && (p === 'running' || p === 'starting')) return { label: 'Stopping', tone: 'neutral', busy: true }
   if (pod.desired === 'running' && (p === 'stopped' || p === 'exited') && !pod.status.message) return { label: 'Starting', tone: 'accent', busy: true }
   switch (p) {
     case 'running':
+      if (pod.health?.status === 'unhealthy') return { label: 'Unhealthy', tone: 'danger' }
+      if (pod.health?.status === 'starting') return { label: 'Running (checking)', tone: 'accent' }
       return { label: 'Running', tone: 'success' }
     case 'starting':
       return { label: 'Starting', tone: 'accent', busy: true }
@@ -179,7 +181,7 @@ export function phaseInfo(pod: Pick<Pod, 'status' | 'desired'>): PhaseInfo {
 
 export function isProblem(pod: Pod): boolean {
   const p = pod.status?.phase
-  return p === 'failed' || p === 'unknown' || (p === 'exited' && !!pod.status.exitCode)
+  return p === 'failed' || p === 'unknown' || (p === 'exited' && !!pod.status.exitCode) || (p === 'running' && pod.health?.status === 'unhealthy')
 }
 
 export const ISOLATION: Record<Isolation, { label: string; short: string; tech: string; description: string }> = {
@@ -258,6 +260,7 @@ export function podToSpec(p: Pod): PodSpec {
     template: p.template,
     templateParams: p.templateParams,
     snapshots: p.snapshots,
+    healthCheck: p.healthCheck,
   }
 }
 

@@ -101,8 +101,7 @@ func scheduleCmd() *cobra.Command {
 				return err
 			}
 			spec := map[string]any{}
-			for _, k := range []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
-				"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams"} {
+			for _, k := range specKeys {
 				if v, ok := cur.Pod[k]; ok && v != nil {
 					spec[k] = v
 				}

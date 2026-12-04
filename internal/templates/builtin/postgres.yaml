@@ -39,4 +39,8 @@ pod: |
   ports:
     - name: postgres
       port: 5432
+  healthCheck:
+    type: command
+    command: pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER"
+    graceSeconds: 120
 notes: The password is in the pod secret POSTGRES_PASSWORD (Secrets page, or `cloudify secrets reveal`).

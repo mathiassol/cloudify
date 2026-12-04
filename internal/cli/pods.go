@@ -34,13 +34,19 @@ type podView struct {
 	Ports      []map[string]any  `json:"ports"`
 	Volumes    []map[string]any  `json:"volumes"`
 	Status     podStatus         `json:"status"`
+	Health     *podHealth        `json:"health"`
 	CreatedAt  time.Time         `json:"createdAt"`
 	NodeOnline bool              `json:"nodeOnline"`
 }
 
+// specKeys are the user-editable fields of a pod spec. Commands that change
+// one setting send the whole spec back, so every field must be listed here.
+var specKeys = []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
+	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck"}
+
 func podsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "pods", Aliases: []string{"pod", "p"}, Short: "Manage pods"}
-	cmd.AddCommand(podsLs(), podsGet(), podsCreate(), podsEdit(), podAction("start"), podAction("stop"), podAction("restart"), podsRm(), podsStats(), podsWait())
+	cmd.AddCommand(podsLs(), podsGet(), podsCreate(), podsEdit(), podAction("start"), podAction("stop"), podAction("restart"), podsRm(), podsStats(), podsWait(), podsHealthCmd())
 	return cmd
 }
 
@@ -68,6 +74,9 @@ func podsLs() *cobra.Command {
 					st := p.Status.Phase
 					if p.Status.Message != "" && st != "running" {
 						st += " (" + truncate(p.Status.Message, 40) + ")"
+					}
+					if st == "running" && p.Health != nil && p.Health.Status != "healthy" {
+						st += ", " + healthLabel(p.Health)
 					}
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, st, p.Isolation, p.NodeName, truncate(p.Image, 40), p.Status.IP, ago(p.CreatedAt))
 				}
@@ -117,6 +126,7 @@ type specFlags struct {
 	cpu                                                           float64
 	memory, disk                                                  int
 	noStart                                                       bool
+	health                                                        string
 }
 
 func (f *specFlags) register(cmd *cobra.Command) {
@@ -136,6 +146,7 @@ func (f *specFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.memory, "memory", 0, "memory limit in MB")
 	cmd.Flags().IntVar(&f.disk, "disk", 0, "disk size in GB (VMs)")
 	cmd.Flags().BoolVar(&f.noStart, "no-start", false, "create without starting")
+	cmd.Flags().StringVar(&f.health, "health", "", "health check: http:PORT/PATH, tcp:PORT, cmd:COMMAND or off (see: cloudify pods health)")
 }
 
 // build merges the file spec with flags into a spec map.
@@ -179,6 +190,13 @@ func (f *specFlags) build(cmd *cobra.Command, base map[string]any) (map[string]a
 	set("disk", "diskGB", f.disk)
 	if cmd.Flags().Changed("command") {
 		spec["command"] = []string{"/bin/sh", "-c", f.cmdline}
+	}
+	if cmd.Flags().Changed("health") {
+		hc, err := parseHealth(f.health)
+		if err != nil {
+			return nil, err
+		}
+		spec["healthCheck"] = hc
 	}
 	if len(f.env) > 0 {
 		env := map[string]any{}
@@ -291,8 +309,7 @@ func podsEdit() *cobra.Command {
 				return err
 			}
 			base := map[string]any{}
-			for _, k := range []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
-				"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams"} {
+			for _, k := range specKeys {
 				if v, ok := cur.Pod[k]; ok && v != nil {
 					base[k] = v
 				}

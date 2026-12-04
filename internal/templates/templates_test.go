@@ -79,3 +79,21 @@ func TestAllBuiltinsRender(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplatesShipHealthChecks(t *testing.T) {
+	m := load(t)
+	want := map[string]string{"minecraft-java": "tcp", "postgres": "command", "redis": "tcp", "static-site": "tcp", "node-app": "tcp", "python-app": "tcp"}
+	params := map[string]map[string]any{"node-app": {"repo": "https://github.com/x/y"}, "python-app": {"repo": "https://github.com/x/y"}}
+	for id, typ := range want {
+		r, err := m.builtin[id].Render("app-"+id, params[id])
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if err := r.Spec.Normalize(); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if r.Spec.HealthCheck == nil || r.Spec.HealthCheck.Type != typ {
+			t.Errorf("%s: health check %+v, want %s", id, r.Spec.HealthCheck, typ)
+		}
+	}
+}

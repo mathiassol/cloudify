@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -266,5 +267,35 @@ func TestPatchLiveDoesNotRevive(t *testing.T) {
 	_ = json.Unmarshal(raw, &v)
 	if v.Gen != 117728408495980545 {
 		t.Fatalf("gen = %d", v.Gen)
+	}
+}
+
+func TestExportImportDocs(t *testing.T) {
+	a, b := mem(t, "a"), mem(t, "b")
+	users := NewCollection[user](a, "users")
+	_ = users.Put("u1", user{ID: "u1", Name: "Ann", Age: 3})
+	_ = users.Put("u2", user{ID: "u2", Name: "Bob"})
+	_ = users.Delete("u2")
+	_ = a.Put("local.x", "k", map[string]any{"v": 1})
+	_ = a.Put("big", "x", map[string]any{"gen": json.RawMessage("117728408495980545")})
+	docs, err := a.ExportDocs(func(col string) bool { return col != "local.x" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 2 {
+		t.Fatalf("exported %d docs, want 2 (deleted and excluded left out): %+v", len(docs), docs)
+	}
+	for _, d := range docs {
+		if err := b.ImportDoc(d.Col, d.ID, d.JSON); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, ok, _ := NewCollection[user](b, "users").Get("u1")
+	if !ok || u.Name != "Ann" || u.Age != 3 {
+		t.Fatalf("imported user %+v %v", u, ok)
+	}
+	raw, _, _ := b.GetRaw("big", "x")
+	if !strings.Contains(string(raw), "117728408495980545") {
+		t.Fatalf("number changed: %s", raw)
 	}
 }

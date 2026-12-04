@@ -5,14 +5,18 @@ import { IconInfo, IconSave } from '../../icons'
 import { api } from '../../lib/api'
 import { podPath, podToSpec, useTemplates, wk } from '../../lib/pods'
 import type { DeployPreview, Pod, PodSpec, Template } from '../../lib/workloads'
+import { HealthPanel } from './HealthPanel'
+import { useAuthz } from '../../lib/session'
 import { cleanParams, draftErrors, draftToSpec, hasErrors, initialParams, paramErrors, ParamsForm, SpecForm, specToDraft, type ParamValues } from './SpecForm'
 
 export function SettingsTab({ pod }: { pod: Pod }) {
   const templates = useTemplates(!!pod.template)
   const t = templates.data?.find((x) => x.id === pod.template)
+  const authz = useAuthz()
   return (
     <div className="stack">
-      <Callout icon={IconInfo}>Saving changes recreates the pod, so it restarts. Files in volumes are kept.</Callout>
+      <HealthPanel key={JSON.stringify(pod.healthCheck ?? null)} pod={pod} canManage={authz.can('pods.manage', `pod:${pod.name}`)} />
+      <Callout icon={IconInfo}>Saving the settings below recreates the pod, so it restarts. Files in volumes are kept.</Callout>
       {t && <TemplateSettings pod={pod} template={t} />}
       {/* Remount when the stored spec changes (e.g. after saving template settings). */}
       <AdvancedSettings key={JSON.stringify(podToSpec(pod))} pod={pod} fromTemplate={!!t} />
@@ -75,7 +79,7 @@ function TemplateSettings({ pod, template }: { pod: Pod; template: Template }) {
             const { node: _node, start: _start, ...spec } = preview.spec
             void _node
             void _start
-            await save({ ...spec, name: pod.name, isolation: pod.isolation, description: pod.description, labels: pod.labels, snapshots: pod.snapshots })
+            await save({ ...spec, name: pod.name, isolation: pod.isolation, description: pod.description, labels: pod.labels, snapshots: pod.snapshots, healthCheck: pod.healthCheck ?? spec.healthCheck })
           }}
         >
           Save and restart
