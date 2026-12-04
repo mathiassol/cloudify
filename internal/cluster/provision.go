@@ -309,7 +309,13 @@ exec >>/var/log/cloudify-setup.log 2>&1
 echo "== $(date) Cloudify setup"
 [ -f /etc/cloudify/cloudifyd.json ] && { echo "already set up"; exit 0; }
 url=$(cat /etc/cloudify/setup-url)
-until curl -fsS --retry 3 -o /root/cloudify-join.sh "$url"; do
+if ! command -v curl >/dev/null 2>&1; then
+  if command -v wget >/dev/null 2>&1; then
+    until wget -q -O /root/cloudify-join.sh "$url"; do echo "waiting for $url"; sleep 15; done
+  fi
+  [ -s /root/cloudify-join.sh ] || DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q curl || { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q curl; }
+fi
+until [ -s /root/cloudify-join.sh ] || curl -fsS --retry 3 -o /root/cloudify-join.sh "$url"; do
   # 410: the script was revoked, used up or expired. Retrying cannot help.
   code=$(curl -s -o /dev/null -w '%%{http_code}' "$url" || true)
   [ "$code" = 410 ] && { echo "this setup script is no longer valid; create a new one in the console"; systemctl disable cloudify-setup.service >/dev/null 2>&1; exit 0; }

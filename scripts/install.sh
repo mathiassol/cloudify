@@ -47,6 +47,36 @@ cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; }
 trap cleanup EXIT
 run() { "$@" >>"$LOG" 2>&1; }   # quiet, logged
 
+# Package management that survives real-world first boots: other package
+# managers running (automatic updates, cloud-init), a dpkg run interrupted by
+# a reboot during an earlier install, and flaky mirrors.
+APT_OPTS="-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+dpkg_ready() {
+  i=0
+  while :; do
+    if out=$(dpkg --configure -a --force-confdef --force-confold 2>&1); then
+      [ -n "$out" ] && printf '%s\n' "$out" >>"$LOG"
+      return 0
+    fi
+    printf '%s\n' "$out" >>"$LOG"
+    case "$out" in *lock*) ;; *) return 1 ;; esac
+    i=$((i + 1)); [ "$i" -ge 60 ] && return 1
+    [ "$i" = 1 ] && info "waiting for another package manager to finish (e.g. automatic updates)"
+    sleep 10
+  done
+}
+apt_get() { # apt_get <args>: retries, repairing dpkg in between
+  n=0
+  # shellcheck disable=SC2086
+  until run apt-get $APT_OPTS "$@"; do
+    n=$((n + 1)); [ "$n" -ge 3 ] && return 1
+    dpkg_ready || true
+    # shellcheck disable=SC2086
+    run apt-get $APT_OPTS -f install -y -q || true
+    sleep 10
+  done
+}
+
 printf '\n  %sCloudify%s  %sdeploy anything on your own servers%s\n' "$B" "$R" "$D" "$R"
 [ -n "${CLOUDIFY_JOIN_TOKEN:-}" ] && printf '  %sJoining the cluster at %s%s\n' "$D" "${CLOUDIFY_URL:-?}" "$R"
 
@@ -54,6 +84,17 @@ printf '\n  %sCloudify%s  %sdeploy anything on your own servers%s\n' "$B" "$R" "
 step "Checking this server"
 [ "$(id -u)" = 0 ] || fail "run as root: curl -fsSL <url> | sudo bash"
 : > "$LOG" 2>/dev/null || LOG=/tmp/cloudify-install.log
+# English messages in the log whatever the system language.
+export LC_ALL=C LANG=C
+# One install at a time (e.g. a setup script already running at first boot).
+if command -v flock >/dev/null 2>&1; then
+  exec 9>/run/cloudify-install.lock
+  if ! flock -n 9; then
+    info "another Cloudify install is already running on this server (setup script?); waiting for it"
+    info "follow it with: tail -f /var/log/cloudify-setup.log"
+    flock -w 3600 9 || fail "the other Cloudify install did not finish within an hour"
+  fi
+fi
 command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || fail "systemd is required (containers without systemd are not supported)"
 [ -r /etc/os-release ] || fail "unsupported OS (no /etc/os-release)"
 # Read os-release in a subshell: it defines VERSION, ID, ... which must not leak into this script.
@@ -95,14 +136,17 @@ fi
 step "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 info "containerd, runc, QEMU/KVM, nftables (details in $LOG)"
-run apt-get update -q || fail "apt-get update failed"
-run apt-get install -y -q ca-certificates curl gnupg openssl iproute2 nftables iptables containerd runc \
+if ! dpkg_ready; then
+  fail "the package manager is in a broken state; run: dpkg --configure -a && apt-get -f install, then try again"
+fi
+apt_get update -q || fail "apt-get update failed"
+apt_get install -y -q ca-certificates curl gnupg openssl iproute2 nftables iptables containerd runc \
   "$QEMU" qemu-utils genisoimage || fail "installing packages failed"
 ok "base packages"
 if ! command -v runsc >/dev/null 2>&1; then
   if curl -fsSL https://gvisor.dev/archive.key 2>>"$LOG" | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg 2>>"$LOG" \
      && echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list \
-     && run apt-get update -q && run apt-get install -y -q runsc; then ok "gVisor (sandboxed pods)"
+     && apt_get update -q && apt_get install -y -q runsc; then ok "gVisor (sandboxed pods)"
   else warn "gVisor unavailable: sandboxed pods disabled (containers and VMs still work)"; fi
 else ok "gVisor (sandboxed pods)"; fi
 if ! command -v cloudflared >/dev/null 2>&1; then

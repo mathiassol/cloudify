@@ -1,0 +1,22 @@
+priority: high
+security: false
+summary: The installer now recovers from interrupted package installs, so setup scripts work on providers that reboot servers during setup (e.g. netcup).
+notes: |
+  - **Repairs an interrupted package install:** when an earlier package install was cut off
+    (for example by a provider rebooting the server at the end of its installation), the
+    installer runs `dpkg --configure -a` itself instead of stopping with "dpkg was
+    interrupted".
+  - **Waits for other package managers:** automatic updates or cloud-init holding the package
+    lock on first boot no longer make the install fail.
+  - **One install at a time:** running the join command by hand while a setup script is
+    already installing now waits for it, instead of both breaking each other.
+  - Package installs are retried, and the install log is always in English, whatever the
+    system language.
+  - Setup scripts now also work on minimal images without curl (they fall back to wget or
+    install curl).
+  - Servers stuck in a retry loop from an earlier setup script fix themselves on their next
+    attempt once the cluster runs this version. Nothing needs to be redone on them.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
