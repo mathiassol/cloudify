@@ -303,3 +303,18 @@ func (m *Module) LocalStats(ctx context.Context, name string) (rt.Stats, error) 
 	}
 	return r.Stats(ctx, name)
 }
+
+// ConsoleLog returns the console log file of a pod on this server, and
+// whether it may be truncated once read (its writers append, so truncating
+// does not leave holes; true for containers and sandboxes, not VMs).
+func (m *Module) ConsoleLog(name string) (path string, truncatable bool, ok bool) {
+	p, found := m.Get(name)
+	if !found || p.Node != m.c.NodeID {
+		return "", false, false
+	}
+	r, err := m.runtime(p.Isolation)
+	if err != nil {
+		return "", false, false
+	}
+	return r.LogPath(name), p.Isolation != rt.IsolationVM, true
+}

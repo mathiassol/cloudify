@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -211,14 +212,54 @@ func urlQueryEscape(s string) string {
 }
 
 func logsCmd() *cobra.Command {
-	var follow bool
+	var follow, regex, all bool
 	var tail int
+	var grep, since string
 	cmd := &cobra.Command{
-		Use: "logs <pod>", Short: "Print a pod's console output", Args: cobra.ExactArgs(1),
+		Use: "logs <pod>", Short: "Print a pod's console output, or search its stored history", Args: cobra.ExactArgs(1),
+		Example: `  cloudify logs web -f                          # follow live output
+  cloudify logs web --grep error --since 7d      # search the stored history
+  cloudify logs web --grep 'timeout|refused' --regex --since 24h
+  cloudify logs web --all --since 30d > web.log  # everything kept, with times`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
 			if err != nil {
 				return err
+			}
+			if all {
+				resp, err := c.Raw(cmd.Context(), "GET", "/pods/"+args[0]+"/logs/download?since="+url.QueryEscape(since), nil)
+				if err != nil {
+					return err
+				}
+				defer resp.Body.Close()
+				_, err = io.Copy(os.Stdout, resp.Body)
+				return err
+			}
+			if grep != "" || cmd.Flags().Changed("since") {
+				q := url.Values{"q": {grep}, "since": {since}, "limit": {"5000"}}
+				if regex {
+					q.Set("regex", "1")
+				}
+				var res struct {
+					Matches []struct {
+						Time time.Time `json:"time"`
+						Line string    `json:"line"`
+					} `json:"matches"`
+					Total     int  `json:"total"`
+					Truncated bool `json:"truncated"`
+				}
+				if err := c.Do(cmd.Context(), "GET", "/pods/"+args[0]+"/logs/search?"+q.Encode(), nil, &res); err != nil {
+					return err
+				}
+				return output(res, func() {
+					for i := len(res.Matches) - 1; i >= 0; i-- { // oldest first, like a log
+						m := res.Matches[i]
+						fmt.Printf("%s  %s\n", m.Time.Local().Format("01-02 15:04:05"), m.Line)
+					}
+					if res.Truncated {
+						fmt.Fprintf(os.Stderr, "(showing the newest %d of %d matches; narrow --since or --grep)\n", len(res.Matches), res.Total)
+					}
+				})
 			}
 			path := fmt.Sprintf("/pods/%s/logs?tail=%d", args[0], tail)
 			if follow {
@@ -238,5 +279,9 @@ func logsCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "stream new output")
 	cmd.Flags().IntVarP(&tail, "tail", "n", 200, "lines of history")
+	cmd.Flags().StringVarP(&grep, "grep", "g", "", "search the stored history for this text")
+	cmd.Flags().BoolVar(&regex, "regex", false, "--grep is a regular expression")
+	cmd.Flags().StringVar(&since, "since", "24h", "how far back to search: 2h, 7d, or a time (RFC 3339)")
+	cmd.Flags().BoolVar(&all, "all", false, "print everything stored since --since, with times")
 	return cmd
 }

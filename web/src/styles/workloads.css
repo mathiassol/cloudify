@@ -1429,3 +1429,9 @@
 .share-people > li {
   padding: 10px 14px;
 }
+
+/* log search results */
+.logs__meta { color: var(--muted); font-family: var(--font-ui); font-size: 12px; padding: 0 0 8px; }
+.logline { display: flex; gap: 12px; }
+.logline__time { color: var(--muted); flex: none; user-select: none; }
+.logline mark { background: var(--warning-soft); color: inherit; border-radius: 2px; }

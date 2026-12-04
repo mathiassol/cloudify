@@ -1,0 +1,23 @@
+priority: normal
+security: false
+summary: Log search and retention. Pod output is kept for 7 days (configurable), searchable and downloadable.
+notes: |
+  - **Search a pod's history:**
+    - In the Logs tab, choose Search history: find text or a regular expression in the last
+      hour, day, week, month, or everything kept.
+    - Matches are shown with their time, newest first.
+  - **Download** any time range as a text file with times.
+  - **From the CLI:** `cloudify logs web --grep error --since 7d`, `--regex`, or
+    `--all --since 30d > web.log`.
+  - **Retention:**
+    - Output is kept for 7 days and at most 500 MB per pod (compressed). Change both in
+      Settings → General.
+    - Each server stores its own pods' output locally and compresses finished days.
+    - The console log of a long-running container no longer grows without limit: once
+      Cloudify has copied it, the file is emptied.
+  - New: `cloudify api <method> <path>` calls any API endpoint with your saved login, for
+    scripting.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

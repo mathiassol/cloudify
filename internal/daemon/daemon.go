@@ -16,6 +16,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/edge"
 	"github.com/mathiassol/cloudify/internal/keyring"
+	"github.com/mathiassol/cloudify/internal/logs"
 	"github.com/mathiassol/cloudify/internal/mesh"
 	"github.com/mathiassol/cloudify/internal/metrics"
 	"github.com/mathiassol/cloudify/internal/nodes"
@@ -61,7 +62,7 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 		c.Register(m)
 	}
 	cluster.InstallScript = scripts.Install
-	c.Register(cluster.New(), mesh.New(), access.New(), snapshots.New(), backup.New(), recovery.New(), metrics.New(), updater.New(), notify.New())
+	c.Register(cluster.New(), mesh.New(), access.New(), snapshots.New(), backup.New(), recovery.New(), metrics.New(), logs.New(), updater.New(), notify.New())
 	c.Register(console.New()) // last: catch-all route
 	return n, nil
 }

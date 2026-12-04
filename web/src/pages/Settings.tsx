@@ -11,6 +11,7 @@ import { CloudflarePanel } from '../features/CloudflarePanel'
 import { UpdatesTab } from '../features/updates/UpdatesTab'
 import { NotificationsTab } from '../features/notify/NotificationsTab'
 import { BackupsTab } from '../features/backups/BackupsTab'
+import { LogRetentionPanel } from '../features/pods/LogRetentionPanel'
 
 const PRESETS = [
   { key: '24', label: '1 day' },
@@ -127,6 +128,7 @@ function GeneralSettings() {
         </form>
       )}
       <div style={{ marginTop: 20 }}>
+        <LogRetentionPanel />
         <CloudflarePanel />
       </div>
     </>
