@@ -182,3 +182,46 @@ func nodesScriptsCmd() *cobra.Command {
 	})
 	return cmd
 }
+
+func nodesRmCmd() *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use: "rm <server>", Short: "Remove a server from the cluster (e.g. one that is gone for good)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := client()
+			if err != nil {
+				return err
+			}
+			var res struct {
+				Nodes []struct {
+					ID     string `json:"id"`
+					Name   string `json:"name"`
+					Online bool   `json:"online"`
+					Self   bool   `json:"self"`
+				} `json:"nodes"`
+			}
+			if err := c.Do(cmd.Context(), "GET", "/nodes", nil, &res); err != nil {
+				return err
+			}
+			for _, n := range res.Nodes {
+				if n.ID != args[0] && !strings.EqualFold(n.Name, args[0]) {
+					continue
+				}
+				if n.Online && !force {
+					return fmt.Errorf("%s is online; stop it first, or use --force to remove it anyway", n.Name)
+				}
+				if !confirm(fmt.Sprintf("Remove %s (%s) from the cluster? Its pods stay listed but cannot run until moved.", n.Name, n.ID)) {
+					return nil
+				}
+				if err := c.Do(cmd.Context(), "DELETE", "/cluster/nodes/"+n.ID, nil, nil); err != nil {
+					return err
+				}
+				fmt.Printf("Removed %s.\n", n.Name)
+				return nil
+			}
+			return fmt.Errorf("no server %q (see: cloudify nodes ls)", args[0])
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "remove even if the server is online")
+	return cmd
+}

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +68,12 @@ func (c *capWriter) Write(p []byte) (int, error) {
 		c.truncated = true
 	}
 	return len(p), nil
+}
+
+func (c *capWriter) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
 }
 
 func (m *Module) handleExec(w http.ResponseWriter, r *http.Request) error {
@@ -241,3 +249,36 @@ func parseU16(s string) uint16 {
 	}
 	return uint16(n)
 }
+
+// ExecLocal runs a shell command inside a pod on this server and returns its
+// combined output (capped) and exit code. Used by backup hooks (database
+// dumps, flushing game worlds).
+func (m *Module) ExecLocal(ctx context.Context, podName, shell string, timeout time.Duration) (string, int, error) {
+	p, ok := m.Get(podName)
+	if !ok {
+		return "", -1, api.ErrNotFound
+	}
+	if p.Node != m.c.NodeID {
+		return "", -1, fmt.Errorf("pod %s runs on another server", podName)
+	}
+	rtm, err := m.runtime(p.Isolation)
+	if err != nil {
+		return "", -1, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out := &capWriter{limit: 64 << 10}
+	proc, err := rtm.Exec(ctx, p.Name, rt.ExecRequest{Cmd: []string{"/bin/sh", "-c", shell}, Stdout: out, Stderr: out})
+	if err != nil {
+		return "", -1, err
+	}
+	code, err := proc.Wait(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		_ = proc.Kill(context.Background())
+		return out.String(), -1, fmt.Errorf("timed out after %s", timeout)
+	}
+	return out.String(), code, err
+}
+
+// PodDir is where a pod's data (volumes, VM disk) lives on this server.
+func (m *Module) PodDir(name string) string { return filepath.Join(m.podDir, name) }

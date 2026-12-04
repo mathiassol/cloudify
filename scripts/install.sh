@@ -124,7 +124,7 @@ FREE_GB=$(df -Pk "$DATA" | awk 'NR==2 {print int($4/1048576)}')
 [ "$FREE_GB" -ge 3 ] || fail "at least 3 GB of free disk space is needed in $DATA (found ${FREE_GB} GB)"
 ok "$(nproc) CPU threads, $((MEM_MB/1024)) GB RAM, ${FREE_GB} GB free disk"
 if [ -e /dev/kvm ] || grep -qE 'vmx|svm' /proc/cpuinfo; then ok "hardware virtualization available (VM pods)"; else info "no hardware virtualization: VM pods disabled, containers work"; fi
-if [ -f /etc/cloudify/cloudifyd.json ] && [ "${CLOUDIFY_FORCE:-}" != 1 ]; then
+if [ -s /etc/cloudify/cloudifyd.json ] && [ "${CLOUDIFY_FORCE:-}" != 1 ]; then
   CUR=$(cloudifyd version 2>/dev/null | awk '{print $2}')
   printf '\n%sCloudify %s is already installed on this server.%s\n' "$B" "${CUR:-?}" "$R"
   printf '  Update it from the console (Settings -> Updates) or with: cloudify system update\n'
@@ -257,6 +257,9 @@ KillMode=mixed
 WantedBy=multi-user.target
 UNIT
 run systemctl daemon-reload
+# Flush to disk now: a crash or a provider reboot right after installing must
+# not leave empty unit or binary files behind.
+sync
 ok "systemd service cloudifyd"
 
 # ---------------------------------------------------------------- configure
@@ -264,6 +267,7 @@ step "Setting up"
 if [ -n "${CLOUDIFY_JOIN_TOKEN:-}" ]; then
   "$BIN/cloudifyd" join --url "${CLOUDIFY_URL:-}" --token "$CLOUDIFY_JOIN_TOKEN" --ca-fp "${CLOUDIFY_CA_FP:-}" --peers "${CLOUDIFY_PEERS:-}" --listen "${CLOUDIFY_LISTEN:-}" || fail "join failed"
   run systemctl enable --now cloudifyd || fail "could not start cloudifyd"
+  sync
   printf '\n%s✓ This server is now part of your Cloudify cluster.%s\n' "$B" "$R"
   info "It is an equal peer: if any server goes offline, the others keep running."
   exit 0

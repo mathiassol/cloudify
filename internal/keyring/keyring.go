@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/hkdf"
+
+	"github.com/mathiassol/cloudify/internal/fsutil"
 )
 
 // KeySize is the master key length.
@@ -63,7 +65,7 @@ func LoadOrCreate(path string) (*Keyring, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(path, b, 0o600); err != nil {
+		if err := fsutil.WriteFile(path, b, 0o600); err != nil {
 			return nil, err
 		}
 	} else if err != nil {
@@ -77,7 +79,7 @@ func Save(path string, master []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, master, 0o600)
+	return fsutil.WriteFile(path, master, 0o600)
 }
 
 // Master returns a copy of the master key (for join transfer only).

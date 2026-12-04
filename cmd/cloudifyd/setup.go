@@ -18,6 +18,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/daemon"
 	"github.com/mathiassol/cloudify/internal/edge"
+	"github.com/mathiassol/cloudify/internal/fsutil"
 	"github.com/mathiassol/cloudify/internal/ids"
 )
 
@@ -114,6 +115,7 @@ func runSetupNonInteractive(ctx context.Context, cfgPath, dataDir string, start 
 		if err := exec.Command("systemctl", "enable", "--now", "cloudifyd").Run(); err != nil {
 			return fmt.Errorf("start service: %w", err)
 		}
+		fsutil.SyncAll() // the enable symlink must survive a crash right after setup
 		fmt.Println("✓ cloudifyd started")
 	}
 	return nil

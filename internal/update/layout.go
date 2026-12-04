@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mathiassol/cloudify/internal/fsutil"
 )
 
 // Layout is the on-disk arrangement of installed versions:
@@ -115,7 +117,10 @@ func atomicSymlink(target, link string) error {
 	if err := os.Symlink(target, tmp); err != nil {
 		return err
 	}
-	return os.Rename(tmp, link)
+	if err := os.Rename(tmp, link); err != nil {
+		return err
+	}
+	return fsutil.SyncDir(filepath.Dir(link))
 }
 
 // Prune removes installed versions beyond the newest max, never touching keep.
@@ -157,10 +162,17 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	return fsutil.SyncDir(filepath.Dir(dst))
 }
 
 // ---- journal ----
@@ -219,9 +231,5 @@ func (l Layout) SaveJournal(j *Journal) error {
 		return err
 	}
 	b, _ := json.MarshalIndent(j, "", "  ")
-	tmp := l.journalPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, l.journalPath())
+	return fsutil.WriteFile(l.journalPath(), b, 0o600)
 }

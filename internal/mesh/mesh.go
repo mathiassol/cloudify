@@ -35,6 +35,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/edge"
+	"github.com/mathiassol/cloudify/internal/fsutil"
 	"github.com/mathiassol/cloudify/internal/hardware"
 	"github.com/mathiassol/cloudify/internal/nodes"
 )
@@ -174,7 +175,7 @@ func LoadOrCreateKey(path string) ([32]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return k, err
 	}
-	return k, os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(k[:])+"\n"), 0o600)
+	return k, fsutil.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(k[:])+"\n"), 0o600)
 }
 
 // PublicKeyOf derives the base64 public key for a private key file.
@@ -818,7 +819,7 @@ func WriteBootstrap(dataDir string, peers []Bootstrap) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(p, b, 0o600)
+	return fsutil.WriteFile(p, b, 0o600)
 }
 
 // EndpointsFor derives UDP candidates from peer addresses (host:port).

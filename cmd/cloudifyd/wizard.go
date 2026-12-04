@@ -25,6 +25,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/daemon"
 	"github.com/mathiassol/cloudify/internal/edge"
+	"github.com/mathiassol/cloudify/internal/fsutil"
 	"github.com/mathiassol/cloudify/internal/hardware"
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/version"
@@ -543,6 +544,7 @@ func (w *wizard) apply() error {
 			if out, err := exec.Command("systemctl", "enable", "--now", "cloudifyd").CombinedOutput(); err != nil {
 				return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 			}
+			fsutil.SyncAll() // the enable symlink must survive a crash right after setup
 			return nil
 		}},
 	}

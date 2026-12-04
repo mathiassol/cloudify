@@ -1,0 +1,19 @@
+priority: normal
+security: false
+summary: Setup survives a power loss. Keys, config and service files are written safely, and gone servers can be removed.
+notes: |
+  - **Crash-safe writes:** configuration, keys, certificates, the WireGuard key, SSH keys and
+    the update journal are now written to a temporary file, flushed to disk and renamed. A server
+    that loses power or is hard-reset (for example right after a provider's setup script
+    finishes) no longer comes back with empty files or a disabled service.
+  - **Clear message after an interrupted setup:** if the configuration file is empty, Cloudify
+    says that setup was interrupted and how to run it again, instead of a JSON error.
+  - **Setup scripts** skip a server only when its configuration is really there, so a setup
+    interrupted by a reboot is retried on the next boot.
+  - **Remove a server for good:** `cloudify nodes rm <server>` removes a server that is gone
+    (it refuses online servers unless you add `--force`).
+  - Crash notifications show the exit code of the crashed process.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

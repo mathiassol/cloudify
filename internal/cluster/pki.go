@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/mathiassol/cloudify/internal/fsutil"
 )
 
 // PKI holds the cluster CA and this node's certificate.
@@ -130,7 +132,7 @@ func Bootstrap(keysDir, nodeID, clusterName string) error {
 		return err
 	}
 	for name, b := range map[string][]byte{caCertFile: caPEM, caKeyFile: caKeyPEM, nodeCertFile: certPEM, nodeKeyFile: keyPEM} {
-		if err := os.WriteFile(filepath.Join(keysDir, name), b, 0o600); err != nil {
+		if err := fsutil.WriteFile(filepath.Join(keysDir, name), b, 0o600); err != nil {
 			return err
 		}
 	}
@@ -143,7 +145,7 @@ func WriteJoined(keysDir string, caPEM, caKeyPEM, certPEM, keyPEM []byte) error 
 		return err
 	}
 	for name, b := range map[string][]byte{caCertFile: caPEM, caKeyFile: caKeyPEM, nodeCertFile: certPEM, nodeKeyFile: keyPEM} {
-		if err := os.WriteFile(filepath.Join(keysDir, name), b, 0o600); err != nil {
+		if err := fsutil.WriteFile(filepath.Join(keysDir, name), b, 0o600); err != nil {
 			return err
 		}
 	}

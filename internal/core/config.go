@@ -1,10 +1,14 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/mathiassol/cloudify/internal/fsutil"
 )
 
 // DefaultConfigPath is where cloudifyd reads its node-local config.
@@ -67,6 +71,9 @@ func LoadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return c, fmt.Errorf("%s is empty: setup was interrupted (e.g. a crash right after installing); run the setup or join command again", path)
+	}
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, err
 	}
@@ -87,11 +94,7 @@ func (c Config) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return fsutil.WriteFile(path, b, 0o600)
 }
 
 // Path joins elements under the data directory.

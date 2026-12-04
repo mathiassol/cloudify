@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/mathiassol/cloudify/internal/fsutil"
 )
 
 // loadOrCreateKey returns the node's guest-access SSH key (used to reach VM pods).
@@ -30,7 +32,7 @@ func loadOrCreateKey(path string) (ssh.Signer, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	if err := fsutil.WriteFile(path, b, 0o600); err != nil {
 		return nil, err
 	}
 	return ssh.ParsePrivateKey(b)

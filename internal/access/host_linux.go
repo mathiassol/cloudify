@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/mathiassol/cloudify/internal/fsutil"
 )
 
 type linuxHost struct{}
@@ -67,12 +69,10 @@ func (linuxHost) writeKeys(a account, content string) error {
 		return err
 	}
 	_ = os.Chown(dir, a.UID, a.GID)
-	tmp := keyPath(a) + ".cloudify-tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+	if err := fsutil.WriteFile(keyPath(a), []byte(content), 0o600); err != nil {
 		return err
 	}
-	_ = os.Chown(tmp, a.UID, a.GID)
-	return os.Rename(tmp, keyPath(a))
+	return os.Chown(keyPath(a), a.UID, a.GID)
 }
 
 func sshdBinary() string {
@@ -152,7 +152,7 @@ func (linuxHost) setPasswordLogin(disabled bool) (bool, error) {
 		if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
 			return false, err
 		}
-		if err := os.WriteFile(dropIn, []byte(dropInBody), 0o644); err != nil {
+		if err := fsutil.WriteFile(dropIn, []byte(dropInBody), 0o644); err != nil {
 			return false, err
 		}
 	} else if err := os.Remove(dropIn); err != nil && !errors.Is(err, os.ErrNotExist) {

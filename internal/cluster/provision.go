@@ -307,7 +307,7 @@ cat > /usr/local/sbin/cloudify-setup <<'RUN'
 #!/bin/sh
 exec >>/var/log/cloudify-setup.log 2>&1
 echo "== $(date) Cloudify setup"
-[ -f /etc/cloudify/cloudifyd.json ] && { echo "already set up"; exit 0; }
+[ -s /etc/cloudify/cloudifyd.json ] && { echo "already set up"; exit 0; }
 url=$(cat /etc/cloudify/setup-url)
 if ! command -v curl >/dev/null 2>&1; then
   if command -v wget >/dev/null 2>&1; then
@@ -329,6 +329,7 @@ if ! bash /root/cloudify-join.sh; then
 fi
 rm -f /etc/cloudify/setup-url /root/cloudify-join.sh
 systemctl disable cloudify-setup.service >/dev/null 2>&1 || true
+sync
 echo "== $(date) done"
 RUN
 chmod 0755 /usr/local/sbin/cloudify-setup
@@ -337,7 +338,7 @@ cat > /etc/systemd/system/cloudify-setup.service <<'UNIT'
 Description=Install Cloudify and join the cluster
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=!/etc/cloudify/cloudifyd.json
+ConditionFileNotEmpty=!/etc/cloudify/cloudifyd.json
 StartLimitIntervalSec=0
 
 [Service]
@@ -352,6 +353,7 @@ RestartSec=60
 WantedBy=multi-user.target
 UNIT
 ln -sf ../cloudify-setup.service /etc/systemd/system/multi-user.target.wants/cloudify-setup.service
+sync
 # Already booted (first-boot hooks, cloud-init): start now. Inside an
 # installer chroot this is skipped and the service runs on first boot.
 if [ -d /run/systemd/system ] && ! systemd-detect-virt -q --chroot 2>/dev/null && [ -z "${CLOUDIFY_SETUP_NO_START:-}" ]; then
