@@ -469,3 +469,14 @@ func (m *Module) allocateIP(pod string) (net.IP, error) {
 	}
 	return nil, errors.New("pod subnet exhausted (253 pods per node)")
 }
+
+// ImageRuntime returns the image operations of the runtime for an isolation
+// level on this server (containers and sandboxes; not VMs).
+func (m *Module) ImageRuntime(isolation string) (rt.Images, bool) {
+	r, err := m.runtime(isolation)
+	if err != nil {
+		return nil, false
+	}
+	im, ok := r.(rt.Images)
+	return im, ok
+}

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
-import { Button, Callout, EmptyState, Input, Menu, PageHeader, Panel, Segmented, Table, useToast, type Column } from '../components'
+import { Badge, Button, Callout, EmptyState, Input, Menu, PageHeader, Panel, Segmented, Table, useToast, type Column } from '../components'
 import { IconDeploy, IconMore, IconPlay, IconPods, IconRestart, IconSearch, IconStop, IconWarning } from '../icons'
-import { errorMessage } from '../lib/api'
+import { api, errorMessage } from '../lib/api'
 import { formatCPU, formatMB, isProblem, podPath, usePodAction, usePods } from '../lib/pods'
 import { useAuthz } from '../lib/session'
 import type { Pod } from '../lib/workloads'
@@ -19,6 +20,13 @@ export function Pods() {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const canCreate = authz.can('pods.create')
+  // Pods whose registry has a newer image.
+  const images = useQuery({
+    queryKey: ['images'],
+    queryFn: () => api<{ images: { pod: string; available: boolean }[] }>('/images'),
+    refetchInterval: 60_000,
+  })
+  const newer = new Set((images.data?.images ?? []).filter((i) => i.available).map((i) => i.pod))
 
   const list = pods.data ?? []
   const counts = useMemo(
@@ -57,8 +65,15 @@ export function Pods() {
                 {p.name}
               </span>
             </Link>
-            <div className="mono muted truncate" style={{ fontSize: 12, maxWidth: 320 }}>
-              {p.image}
+            <div className="row" style={{ ['--gap' as string]: '6px', flexWrap: 'nowrap' }}>
+              <span className="mono muted truncate" style={{ fontSize: 12, maxWidth: 320 }}>
+                {p.image}
+              </span>
+              {newer.has(p.name) && (
+                <span title="A newer image is available in the registry">
+                  <Badge tone="accent">update</Badge>
+                </span>
+              )}
             </div>
           </div>
         </div>

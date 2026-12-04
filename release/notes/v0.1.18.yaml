@@ -1,0 +1,25 @@
+priority: normal
+security: false
+summary: Image updates. Cloudify tells you when a pod's image has a newer version and updates it safely, by hand or automatically, rolling back when the new version does not come up.
+notes: |
+  - **New image available:** every server checks its pods' images every 6 hours (also
+    for private registries). The pods list marks pods with an update, the pod page shows
+    it, and a notification is sent ("A newer image is available for a pod").
+  - **Safe updates** (pod page → Update now, or `cloudify images update <pod>`):
+    1. A snapshot of the pod's volumes is taken.
+    2. The running image is kept, and the new one is pulled.
+    3. The pod restarts and must run, and pass its health check if it has one, within
+       5 minutes and stay up.
+    4. Otherwise the previous image and the snapshot are restored, and you are notified.
+  - **Back to the previous image** after a good update: pod page → Back to previous
+    image, or `cloudify images rollback <pod>` (data unchanged).
+  - **Automatic updates per pod:** pod page → Image updates → Change, or
+    `cloudify images policy <pod> --auto --window "0 4 * * *"` to update only at 04:00.
+    Each pod can also be set to notify only (the default), or to never be checked
+    (`--off`). An image that was rolled back is not retried until a newer one appears.
+  - `cloudify images ls [--updates]` and `cloudify images check <pod>`.
+  - VMs and images pinned to a digest (`image@sha256:…`) are not checked.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

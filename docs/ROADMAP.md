@@ -82,6 +82,10 @@ Progress:
 - Private registries (2.4) and scheduled tasks (2.6) shipped in 0.1.17.
   - Registry logins are encrypted, shared by every server, and checked against an image before saving. A self-hosted registry on a private network can use plain HTTP.
   - Tasks run a command, restart, start, stop, snapshot or backup on a cron schedule, on the server that runs the pod. They keep a history and alert on failure.
+- Image updates (2.5) shipped in 0.1.18.
+  - Each server checks its pods' images every 6 hours, using the registry logins.
+  - A pod can update by hand or automatically within a time window.
+  - Every update snapshots first and keeps the previous image. A pod that does not come back running and healthy is rolled back with its data, and people are notified.
 
 Placed elsewhere, each where it fits better:
 - Compose from a Git repo, and services that use `build:` → 3.1.

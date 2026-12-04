@@ -48,7 +48,7 @@ AI agents: run 'cloudify agent-guide' for a concise operating guide.`,
 	root.AddCommand(loginCmd(), logoutCmd(), whoamiCmd(), contextCmd(),
 		podsCmd(), execCmd(), shellCmd(), logsCmd(), cpCmd(), filesCmd(),
 		deployCmd(), templatesCmd(), endpointsCmd(), secretsCmd(), nodesCmd(),
-		usersCmd(), rolesCmd(), invitesCmd(), grantsCmd(), snapshotsCmd(), systemCmd(), selfUpdateCmd(), sshCmd(), sshProxyCmd(), sshConfigCmd(), agentGuideCmd(), forwardCmd(), dnsCmd(), keysCmd(), notifyCmd(), backupsCmd(), apiCmd(), projectsCmd(), composeCmd(), registriesCmd(), schedulesCmd())
+		usersCmd(), rolesCmd(), invitesCmd(), grantsCmd(), snapshotsCmd(), systemCmd(), selfUpdateCmd(), sshCmd(), sshProxyCmd(), sshConfigCmd(), agentGuideCmd(), forwardCmd(), dnsCmd(), keysCmd(), notifyCmd(), backupsCmd(), apiCmd(), projectsCmd(), composeCmd(), registriesCmd(), schedulesCmd(), imagesCmd())
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	if err := root.ExecuteContext(ctx); err != nil {

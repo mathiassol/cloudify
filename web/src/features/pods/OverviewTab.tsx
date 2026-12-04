@@ -11,6 +11,7 @@ import type { DeployedState } from '../../pages/PodDetail'
 import { Notes, Sparkline, usePodStats } from './bits'
 import { prettyOption } from './SpecForm'
 import { EndpointDialog, EndpointStatus, endpointAddress } from '../endpoints/EndpointsPanel'
+import { ImageUpdateCallout, ImageUpdatesPanel } from './ImageUpdates'
 
 type TabKey = 'overview' | 'terminal' | 'files' | 'logs' | 'endpoints' | 'secrets' | 'settings'
 
@@ -55,6 +56,8 @@ export function OverviewTab({ pod, deployed, onTab }: { pod: Pod; deployed: Depl
           </div>
         </Callout>
       )}
+
+      <ImageUpdateCallout pod={pod} />
 
       {shortcuts.length > 0 && (
         <div className="row">
@@ -181,6 +184,7 @@ export function OverviewTab({ pod, deployed, onTab }: { pod: Pod; deployed: Depl
               <dd title={formatDateTime(pod.createdAt)}>{relativeTime(pod.createdAt)}</dd>
             </dl>
           </Panel>
+          <ImageUpdatesPanel pod={pod} />
           <Panel title="Volumes" description="Persistent folders that survive restarts and updates." flush>
             {(pod.volumes ?? []).length ? (
               <ul className="list">

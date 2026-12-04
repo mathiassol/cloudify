@@ -175,3 +175,21 @@ var (
 	ErrNoRootFS    = errors.New("root filesystem not directly accessible")
 	ErrUnavailable = errors.New("runtime unavailable on this host")
 )
+
+// Images is implemented by runtimes that run OCI images (containers and
+// sandboxes), for image updates.
+type Images interface {
+	// ImageDigest returns the digest the local copy of ref points at, or ""
+	// when there is no local copy.
+	ImageDigest(ctx context.Context, ref string) (string, error)
+	// PullImage fetches ref from its registry even when a copy exists and
+	// returns the digest it now points at.
+	PullImage(ctx context.Context, ref string, auth RegistryAuth) (string, error)
+	// PinImage keeps what ref points at now under key, so a pull cannot
+	// remove it; RestoreImage points ref back at the pinned image.
+	PinImage(ctx context.Context, ref, key string) error
+	RestoreImage(ctx context.Context, ref, key string) error
+	UnpinImage(ctx context.Context, key string) error
+	// MovePin renames a pin, replacing the one at to.
+	MovePin(ctx context.Context, from, to string) error
+}
