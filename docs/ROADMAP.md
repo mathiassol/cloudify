@@ -50,8 +50,13 @@ Progress: Phase 1 shipped in 0.1.8 to 0.1.15:
 - metrics history (0.1.14);
 - log search (0.1.15).
 
-Still open from Phase 1: point-in-time database restore (1.2), app templates marking their
-data volumes (1.2), and per-user notification preferences (1.5).
+Moved out of Phase 1, each placed where it fits better:
+- Point-in-time database restore → 4.7.
+- Templates marking their data volumes → 2.3.
+- Per-user notification preferences → 6.5.
+- Outside-in checks for TCP endpoints behind a home router → 5.6.
+- Per-pod network history → 4.6.
+- Logs and history following a moved pod → 4.1.
 
 ## Phase 2: Run anything in minutes (adoption)
 
@@ -62,7 +67,7 @@ app catalog.
 |---|---------|---------------|--------|
 | 2.1 | **Docker Compose import** | Paste or upload a compose file, or point at a Git repo. Services become pods; volumes, environment, healthchecks and depends_on carry over; ports become suggested endpoints. Updating the file updates the stack. | L |
 | 2.2 | **Projects and environments** | Group pods into a project (shared variables and secrets, start, stop and back up together) with environments such as production and staging. | M |
-| 2.3 | **Big app catalog** | Hundreds of one-click apps built on compose import. Categories, search, and community catalogs added by Git URL. Every app shows the resources it needs. | M, ongoing |
+| 2.3 | **Big app catalog** | Hundreds of one-click apps built on compose import. Categories, search, and community catalogs added by Git URL. Every app shows the resources it needs. Apps declare which volume holds their data, their health check and their backup hooks (from 1.2), instead of Cloudify guessing from the image name. | M, ongoing |
 | 2.4 | **Private registries** | Credentials for GHCR, Docker Hub, GitLab and self-hosted registries. | S |
 | 2.5 | **Image updates** | "New image available" per pod. Opt-in automatic updates that snapshot first and roll back if health checks fail. | M |
 | 2.6 | **Scheduled tasks** | Cron-style jobs per pod: run a command, restart, back up (game servers use this too). | S |
@@ -90,12 +95,13 @@ control plane. These need two or more servers, which we now have.
 
 | # | Feature | What it means | Effort |
 |---|---------|---------------|--------|
-| 4.1 | **Move a pod** | One click moves a pod and its data to another server (snapshot, then restore, then switch). | S |
+| 4.1 | **Move a pod** | One click moves a pod and its data to another server (snapshot, then restore, then switch). Its stored logs and usage history move with it (from 1.6/1.8: today they stay on the old server). | S |
 | 4.2 | **Drain a server** | Before maintenance, move every pod off a server, with the downtime estimate shown first. | S |
 | 4.3 | **Continuous volume replication** (opt-in per pod) | Incremental copies to a peer every few minutes, so at most minutes of data are lost. | L |
 | 4.4 | **Automatic failover** (opt-in per pod) | When a server is gone, its stateless pods restart elsewhere and stateful pods restore their latest replica. Split-brain protection: with two servers a third witness (e.g. Cloudflare reachability) confirms the outage before acting. | L |
 | 4.5 | **Replicas and load balancing** | Run N copies of an HTTP app across servers. The tunnel and ingress route only to healthy ones. | M |
-| 4.6 | **Resource limits and placement** | CPU, memory and disk limits per pod, quotas per user or project, and placement rules (pin, spread, labels). | M |
+| 4.6 | **Resource limits and placement** | CPU, memory and disk limits per pod, quotas per user or project, and placement rules (pin, spread, labels). Per-pod network traffic and disk use in the usage history (from 1.6: today only CPU and memory per pod). | M |
+| 4.7 | **Point-in-time database restore** (opt-in, from 1.2) | Continuous WAL (PostgreSQL) and binlog (MySQL/MariaDB) archiving to the backup destination, so a database can be restored to any minute, not only to the last dump. | M |
 
 Done when: you pull the plug on one server and a replicated app is back on the other within
 a minute, with no manual steps.
@@ -109,6 +115,7 @@ a minute, with no manual steps.
 | 5.3 | **IPv6 and UDP gateway** | AAAA records for direct endpoints, and UDP forwarding through a gateway server, like TCP today. | M |
 | 5.4 | **Private networks between pods** | Pods in a project reach each other by name (`db.myproject.internal`) on every server, over the mesh. Isolated from other projects. | M |
 | 5.5 | **Wildcard and custom domains** | `*.apps.example.dev` for preview environments and many apps, plus domains outside Cloudflare. | S |
+| 5.6 | **Outside-in endpoint checks** (from 1.5) | Check TCP endpoints from outside the cluster (for example a small Cloudflare Worker), so ports forwarded on a home router are monitored too. Today they are skipped because a server cannot test its own router from inside. | S |
 
 ## Phase 6: Teams and automation
 
@@ -118,6 +125,7 @@ a minute, with no manual steps.
 | 6.2 | **Project-level permissions** | Grant people access to whole projects and environments, not one pod at a time. Exportable audit log. | S |
 | 6.3 | **Config as code** (opt-in) | Export and import a project as YAML, apply it from Git (GitOps), and a Terraform provider. | M |
 | 6.4 | **MCP server for AI agents** | Every CLI operation as tools for AI assistants, with the same permissions as the user. | S |
+| 6.5 | **Personal notification preferences** (from 1.5) | Each user chooses which alerts reach them personally (their own email, Telegram, ntfy), scoped to the pods and projects they can see. Today channels are shared and set up by admins. | S |
 
 ## Phase 7: Easy to switch to (migration)
 
