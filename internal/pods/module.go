@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,6 +75,11 @@ type Module struct {
 	Secrets    SecretResolver
 	Forwarder  Forwarder
 	Registries rt.RegistryAuth // registry logins (registries module)
+	// LocalImages fetches images built in the cluster from other servers
+	// (builds module).
+	LocalImages interface {
+		Fetch(ctx context.Context, ref string) error
+	}
 	// AuthorizedKey is injected into VM guests for exec/files.
 	AuthorizedKey string
 
@@ -362,6 +368,11 @@ func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error
 	if m.Registries != nil {
 		in.Registries = m.Registries
 	}
+	if strings.HasPrefix(p.Image, rt.LocalImagePrefix) && m.LocalImages != nil {
+		if err := m.LocalImages.Fetch(ctx, p.Image); err != nil {
+			return ip.String(), fmt.Errorf("image %s: %w", p.Image, err)
+		}
+	}
 	if p.NetworkKey() != "" && m.dnsUp.Load() {
 		// Project pods resolve each other through this server's name service.
 		in.DNS = []string{m.net.Gateway.String()}
@@ -493,4 +504,14 @@ func (m *Module) ImageRuntime(isolation string) (rt.Images, bool) {
 	}
 	im, ok := r.(rt.Images)
 	return im, ok
+}
+
+// JobRuntime returns the runtime that runs jobs and stores images here.
+func (m *Module) JobRuntime() (rt.Jobs, bool) {
+	r, err := m.runtime(rt.IsolationContainer)
+	if err != nil {
+		return nil, false
+	}
+	j, ok := r.(rt.Jobs)
+	return j, ok
 }

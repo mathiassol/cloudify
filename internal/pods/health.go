@@ -71,7 +71,9 @@ func (m *Module) healthLoop(ctx context.Context) {
 			}
 			if !tr.started.Equal(*p.Status.StartedAt) {
 				tr.started, tr.fails, tr.lastMsg = *p.Status.StartedAt, 0, ""
-				tr.next = tr.started.Add(time.Duration(p.HealthCheck.GraceSeconds()) * time.Second)
+				// Check from the start: a pass marks the pod healthy at once;
+				// failures only count after the grace period.
+				tr.next = tr.started.Add(2 * time.Second)
 				if p.Health != nil && !p.Health.Since.Before(tr.started) {
 					// Cloudify restarted while the pod kept running: the
 					// recorded state belongs to this run, so keep it.
@@ -137,6 +139,9 @@ func (m *Module) healthResult(p *Pod, tr *healthTrack, err error) {
 			}
 		}
 		return
+	}
+	if time.Since(tr.started) < time.Duration(hc.GraceSeconds())*time.Second {
+		return // still starting: failures do not count yet
 	}
 	tr.fails++
 	msg := err.Error()

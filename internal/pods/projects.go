@@ -500,3 +500,36 @@ func (m *Module) networkGroups() map[string][]string {
 	}
 	return out
 }
+
+// RemoveEnvironment deletes an environment and its pods (preview
+// environments). The caller checks permissions.
+func (m *Module) RemoveEnvironment(project, env string) (int, error) {
+	p, ok := m.GetProject(project)
+	if !ok || !p.hasEnv(env) {
+		return 0, api.ErrNotFound
+	}
+	n := 0
+	for _, pod := range m.List() {
+		if pod.Project == p.ID && pod.Environment == env {
+			if err := m.pods.Delete(pod.Name); err == nil {
+				n++
+			}
+		}
+	}
+	if len(p.Environments) > 1 {
+		envs := p.Environments[:0]
+		for _, e := range p.Environments {
+			if e != env {
+				envs = append(envs, e)
+			}
+		}
+		p.Environments = envs
+		delete(p.Variables, env)
+		p.UpdatedAt = time.Now().UTC()
+		if err := m.projects().Put(p.ID, p); err != nil {
+			return n, err
+		}
+	}
+	m.Kick()
+	return n, nil
+}

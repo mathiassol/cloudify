@@ -160,8 +160,8 @@ func (in *ApplyInput) normalize() error {
 	return nil
 }
 
-func (m *Module) plan(r *http.Request, in ApplyInput) (*Plan, error) {
-	p, err := MakePlan(r.Context(), in.Project, in.Environment, in.Source)
+func (m *Module) plan(ctx context.Context, in ApplyInput) (*Plan, error) {
+	p, err := MakePlan(ctx, in.Project, in.Environment, in.Source)
 	var nv *NeedsVariables
 	if errors.As(err, &nv) {
 		return p, api.E(http.StatusUnprocessableEntity, "needs_variables", "set these variables: %s", strings.Join(nv.Missing, ", ")).WithDetails(p)
@@ -234,7 +234,7 @@ func (m *Module) handlePreview(w http.ResponseWriter, r *http.Request) error {
 	if err := in.normalize(); err != nil {
 		return err
 	}
-	p, err := m.plan(r, in)
+	p, err := m.plan(r.Context(), in)
 	if err != nil {
 		return err
 	}
@@ -252,14 +252,38 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 	if err := api.Decode(r, &in); err != nil {
 		return err
 	}
-	if err := in.normalize(); err != nil {
-		return err
-	}
-	p, err := m.plan(r, in)
+	res, err := m.Apply(r.Context(), authz.From(r.Context()), in)
 	if err != nil {
 		return err
 	}
-	principal := authz.From(r.Context())
+	m.c.Audit(r, "stack.apply", "project:"+in.Project, map[string]any{"environment": res.Stack.Environment, "created": len(res.Created), "updated": len(res.Updated), "removed": len(res.Removed)})
+	api.OK(w, res)
+	return nil
+}
+
+// ApplyResult is what applying a compose file did.
+type ApplyResult struct {
+	Stack     StackView `json:"stack"`
+	Created   []string  `json:"created"`
+	Updated   []string  `json:"updated"`
+	Restarted []string  `json:"restarted"`
+	Removed   []string  `json:"removed"`
+	Plan      *Plan     `json:"plan"`
+}
+
+// Apply creates or updates a project environment from a compose file on
+// behalf of principal (the API, or a Git deploy).
+func (m *Module) Apply(ctx context.Context, principal *authz.Principal, in ApplyInput) (*ApplyResult, error) {
+	if principal == nil || !principal.CanAny(pods.ActCreate) {
+		return nil, api.ErrForbidden
+	}
+	if err := in.normalize(); err != nil {
+		return nil, err
+	}
+	p, err := m.plan(ctx, in)
+	if err != nil {
+		return nil, err
+	}
 	id := stackID(in.Project, in.Environment)
 	var existing *Stack
 	if s, ok, _ := m.stacks.Get(id); ok {
@@ -269,20 +293,20 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 	for _, c := range changes {
 		switch c.Action {
 		case "conflict":
-			return api.Conflict("pod %s already exists outside project %s; rename the project or delete that pod", c.Pod, in.Project)
+			return nil, api.Conflict("pod %s already exists outside project %s; rename the project or delete that pod", c.Pod, in.Project)
 		case "update":
 			if !principal.Can(pods.ActManage, "pod:"+c.Pod) {
-				return api.ErrForbidden
+				return nil, api.ErrForbidden
 			}
 		case "remove":
 			if !principal.Can(pods.ActDelete, "pod:"+c.Pod) {
-				return api.ErrForbidden
+				return nil, api.ErrForbidden
 			}
 		}
 	}
 	// The project and environment.
 	if err := m.ensureProject(in.Project, in.Environment, principal.UserID); err != nil {
-		return err
+		return nil, err
 	}
 	stack := Stack{ID: id, Project: in.Project, Environment: in.Environment, Services: map[string]string{}, DependsOn: map[string][]Depend{},
 		State: StateStarting, Warnings: p.Warnings, Endpoints: p.Endpoints, AppliedAt: time.Now().UTC(), AppliedBy: principal.UserID, App: in.App}
@@ -291,7 +315,7 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 	}
 	sealed, err := m.sealSource(id, in.Source)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stack.Source = sealed
 	// Advanced container options need their own permission; check every pod
@@ -302,7 +326,7 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 			old = cur.Advanced
 		}
 		if err := pods.CheckAdvanced(principal, old, pp.Spec.Advanced); err != nil {
-			return fmt.Errorf("%s: %w", pp.Service, err)
+			return nil, fmt.Errorf("%s: %w", pp.Service, err)
 		}
 	}
 	var created, updated, restarted []string
@@ -317,7 +341,7 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 			spec.Node = "" // never move an existing pod
 			_, restart, err := m.pods.Update(spec)
 			if err != nil {
-				return api.E(http.StatusBadRequest, "apply_failed", "updating %s: %s", spec.Name, err.Error())
+				return nil, api.E(http.StatusBadRequest, "apply_failed", "updating %s: %s", spec.Name, err.Error())
 			}
 			updated = append(updated, spec.Name)
 			if restart {
@@ -328,7 +352,7 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 		start := len(pp.DependsOn) == 0
 		spec.Start = &start
 		if _, err := m.pods.Create(spec, principal.UserID); err != nil {
-			return api.E(http.StatusBadRequest, "apply_failed", "creating %s: %s (pods created so far stay; apply again after fixing)", spec.Name, err.Error())
+			return nil, api.E(http.StatusBadRequest, "apply_failed", "creating %s: %s (pods created so far stay; apply again after fixing)", spec.Name, err.Error())
 		}
 		created = append(created, spec.Name)
 	}
@@ -341,12 +365,10 @@ func (m *Module) handleApply(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if err := m.stacks.Put(id, stack); err != nil {
-		return err
+		return nil, err
 	}
 	m.startInOrder(stack)
-	m.c.Audit(r, "stack.apply", "project:"+in.Project, map[string]any{"environment": in.Environment, "created": len(created), "updated": len(updated), "removed": len(removed)})
-	api.OK(w, map[string]any{"stack": m.view(stack), "created": created, "updated": updated, "restarted": restarted, "removed": removed, "plan": p})
-	return nil
+	return &ApplyResult{Stack: m.view(stack), Created: nonNil(created), Updated: nonNil(updated), Restarted: nonNil(restarted), Removed: nonNil(removed), Plan: p}, nil
 }
 
 func (m *Module) ensureProject(project, env, by string) error {
@@ -573,4 +595,11 @@ func borrows(s pods.Spec) bool {
 		}
 	}
 	return false
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

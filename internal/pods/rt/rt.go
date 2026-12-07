@@ -194,3 +194,40 @@ type Images interface {
 	// MovePin renames a pin, replacing the one at to.
 	MovePin(ctx context.Context, from, to string) error
 }
+
+// LocalImagePrefix names images built in the cluster (never pulled from a
+// registry; copied between servers by Cloudify).
+const LocalImagePrefix = "cloudify.local/"
+
+// JobMount binds a host path into a job.
+type JobMount struct {
+	Source, Dest string
+	ReadOnly     bool
+}
+
+// Job is a one-off container run by Cloudify itself (image builds).
+type Job struct {
+	Name       string // unique container name
+	Image      string
+	Args       []string // full argv (overrides the image's entrypoint)
+	Env        []string
+	Mounts     []JobMount
+	Privileged bool
+	LogPath    string // stdout and stderr
+	Registries RegistryAuth
+}
+
+// Jobs is implemented by runtimes that can run jobs and move images
+// between servers (containerd).
+type Jobs interface {
+	// RunJob runs a job to completion and returns its exit code.
+	RunJob(ctx context.Context, j Job) (int, error)
+	// ImportImage loads an OCI archive and tags it as name; returns its digest.
+	ImportImage(ctx context.Context, r io.Reader, name string) (string, error)
+	// ExportImage writes an image as an OCI archive.
+	ExportImage(ctx context.Context, ref string, w io.Writer) error
+	// HasImage reports whether the image is stored on this server.
+	HasImage(ctx context.Context, ref string) bool
+	// RemoveImage deletes an image from this server.
+	RemoveImage(ctx context.Context, ref string) error
+}

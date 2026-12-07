@@ -1,0 +1,37 @@
+priority: normal
+security: false
+summary: Deploy from Git. Cloudify builds your repository (Dockerfile, compose file or detected language), deploys on push without downtime, rolls back in one click and gives every pull request a preview.
+notes: |
+  - **Git deploys** (new Git page, `cloudify repos add <name> <url>`):
+    - Works with public repositories, an access token, or a deploy key Cloudify
+      generates.
+    - Builds with BuildKit from a Dockerfile; from a compose file, where services with
+      `build:` are built and the rest pulled; or with Railpack when there is no
+      Dockerfile (Node, Python, Go and more are detected).
+    - Each server keeps a build cache. The build log is live in the console and with
+      `cloudify repos logs <name> -f`.
+    - Built images stay in your cluster and are copied to every server. No registry is
+      needed, and a server that lacks an image fetches it from another.
+    - Branches and tags can be deployed, and monorepo folders are supported. A compose
+      file's env files, configs and mounted folders come from the repository.
+  - **Push to deploy:** add the webhook Cloudify shows (`cloudify repos hook <name>`) to
+    GitHub, GitLab, Gitea or Forgejo. Pushes to the branch deploy, and the commit is
+    marked pending, success or failure on the Git host.
+  - **Zero-downtime deploys:**
+    - An app without volumes starts its new version next to the old one.
+    - Once the new version passes its health check, endpoints and the project's `app`
+      name switch to it, and only then does the old version stop.
+    - If the new version does not come up, the old one keeps running.
+  - **Rollback:** any of the last five good builds runs again without rebuilding (deploy
+    history → Roll back, `cloudify repos rollback`).
+  - **Preview environments** (opt-in): every pull request gets environment pr-<n>,
+    optionally at an address like pr-{n}.app.example.com. It is removed when the pull
+    request closes. Pull requests from forks are not deployed.
+  - **Health checks** now run from the start: a pod is healthy as soon as its check
+    passes. Failures still only count after the grace period.
+  - **Deploys that crash on start** fail after three restarts and point at the logs,
+    instead of waiting 15 minutes.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

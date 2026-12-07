@@ -1,7 +1,24 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Badge, Button, Callout, Dialog, EmptyState, Field, Input, Menu, PageHeader, Panel, Segmented, Select, Table, useConfirm, useToast, type Column } from '../components'
+import {
+  Badge,
+  Button,
+  Callout,
+  Dialog,
+  EmptyState,
+  Field,
+  Input,
+  Menu,
+  PageHeader,
+  Panel,
+  Segmented,
+  Select,
+  Table,
+  useConfirm,
+  useToast,
+  type Column,
+} from '../components'
 import { IconAdd, IconEdit, IconLayer, IconMore, IconPlay, IconRestart, IconSave, IconStop, IconTrash, IconWarning } from '../icons'
 import { api, ApiError, errorMessage } from '../lib/api'
 import { useAuthz } from '../lib/session'
@@ -31,7 +48,8 @@ export function ProjectDetail() {
   const refresh = () => qc.invalidateQueries({ queryKey: pk.one(id) })
 
   const act = useMutation({
-    mutationFn: (a: 'start' | 'stop' | 'restart') => api<{ pods: number }>(`/projects/${encodeURIComponent(id)}/${a}?environment=${encodeURIComponent(env)}`, { method: 'POST' }),
+    mutationFn: (a: 'start' | 'stop' | 'restart') =>
+      api<{ pods: number }>(`/projects/${encodeURIComponent(id)}/${a}?environment=${encodeURIComponent(env)}`, { method: 'POST' }),
     onSuccess: (r, a) => {
       refresh()
       toast.success(`${a === 'start' ? 'Starting' : a === 'stop' ? 'Stopping' : 'Restarting'} ${r.pods} pod${r.pods === 1 ? '' : 's'}`)
@@ -119,9 +137,11 @@ export function ProjectDetail() {
       <PageHeader
         title={p.name}
         description={
-          st?.app
-            ? `Deployed from the app catalog (${st.app.replace(/^builtin\//, '')}). ${p.description ?? ''}`.trim()
-            : p.description || `Pods in an environment reach each other by name, for example db or db.${p.id}.internal.`
+          st?.app?.startsWith('repo:')
+            ? `Deployed from Git (${st.app.slice(5)}). ${p.description ?? ''}`.trim()
+            : st?.app
+              ? `Deployed from the app catalog (${st.app.replace(/^builtin\//, '')}). ${p.description ?? ''}`.trim()
+              : p.description || `Pods in an environment reach each other by name, for example db or db.${p.id}.internal.`
         }
         back={{ to: '/projects', label: 'Projects' }}
         actions={
@@ -147,7 +167,11 @@ export function ProjectDetail() {
           <Segmented label="Environment" value={env} onChange={(e) => setParams({ env: e })} options={p.environments.map((e) => ({ key: e, label: e }))} />
         )}
         {st && st.state !== 'running' && (
-          <Callout tone={st.state === 'failed' ? 'danger' : 'accent'} icon={st.state === 'failed' ? IconWarning : IconPlay} title={st.state === 'failed' ? 'Some services could not start' : 'Starting services in order'}>
+          <Callout
+            tone={st.state === 'failed' ? 'danger' : 'accent'}
+            icon={st.state === 'failed' ? IconWarning : IconPlay}
+            title={st.state === 'failed' ? 'Some services could not start' : 'Starting services in order'}
+          >
             {st.message || 'Each service starts once the services it depends on are up.'}
           </Callout>
         )}
@@ -208,7 +232,9 @@ export function ProjectDetail() {
         )}
         <VariablesPanel key={`${env}-${JSON.stringify(p.variables ?? {})}`} project={p} env={env} canManage={canManage} />
       </div>
-      {addingEnv && <AddEnvironmentDialog project={p} onClose={() => setAddingEnv(false)} onAdded={(e) => (setAddingEnv(false), setParams({ env: e }), refresh())} />}
+      {addingEnv && (
+        <AddEnvironmentDialog project={p} onClose={() => setAddingEnv(false)} onAdded={(e) => (setAddingEnv(false), setParams({ env: e }), refresh())} />
+      )}
       {confirmNode}
     </>
   )
@@ -261,12 +287,31 @@ function VariablesPanel({ project, env, canManage }: { project: Project; env: st
       <div className="stack" style={{ ['--gap' as string]: '8px' }}>
         {rows.map((r, i) => (
           <div key={i} className="row" style={{ ['--gap' as string]: '8px', flexWrap: 'nowrap' }}>
-            <Input mono value={r.k} placeholder="NAME" disabled={!canManage} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)))} style={{ maxWidth: 260 }} />
-            <Input mono value={r.v} placeholder="value" disabled={!canManage} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)))} />
-            {canManage && <Button variant="ghost" iconOnly icon={IconTrash} aria-label="Remove variable" onClick={() => setRows(rows.filter((_, j) => j !== i))} />}
+            <Input
+              mono
+              value={r.k}
+              placeholder="NAME"
+              disabled={!canManage}
+              onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)))}
+              style={{ maxWidth: 260 }}
+            />
+            <Input
+              mono
+              value={r.v}
+              placeholder="value"
+              disabled={!canManage}
+              onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)))}
+            />
+            {canManage && (
+              <Button variant="ghost" iconOnly icon={IconTrash} aria-label="Remove variable" onClick={() => setRows(rows.filter((_, j) => j !== i))} />
+            )}
           </div>
         ))}
-        {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>None yet.</div>}
+        {rows.length === 0 && (
+          <div className="muted" style={{ fontSize: 13 }}>
+            None yet.
+          </div>
+        )}
         {canManage && (
           <div>
             <Button size="sm" icon={IconAdd} onClick={() => setRows([...rows, { k: '', v: '' }])}>

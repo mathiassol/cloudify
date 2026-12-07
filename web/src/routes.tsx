@@ -3,6 +3,8 @@
 // hides it (and guards the route) for users without the grant.
 import { Projects } from './pages/Projects'
 import { Apps } from './pages/Apps'
+import { Repos } from './pages/Repos'
+import { RepoDetail } from './pages/RepoDetail'
 import { ProjectDetail } from './pages/ProjectDetail'
 import type { ReactNode } from 'react'
 import type { Authz } from './lib/authz'
@@ -15,6 +17,7 @@ import {
   IconInvites,
   IconKeySquare,
   IconApps,
+  IconCode,
   IconLayer,
   IconNodes,
   IconOverview,
@@ -65,6 +68,8 @@ export const APP_ROUTES: AppRoute[] = [
   { path: '', title: 'Overview', element: <Overview />, nav: { group: 'workloads', icon: IconOverview, end: true } },
   { path: 'pods', title: 'Pods', element: <Pods />, nav: { group: 'workloads', icon: IconPods }, requires: (a) => a.canAny('pods.view') },
   { path: 'pods/:id', title: 'Pod', element: <PodDetail />, requires: (a) => a.canAny('pods.view') },
+  { path: 'repos', title: 'Git', element: <Repos />, nav: { group: 'workloads', icon: IconCode }, requires: (a) => a.canAny('pods.view') },
+  { path: 'repos/:id', title: 'Repository', element: <RepoDetail />, requires: (a) => a.canAny('pods.view') },
   { path: 'apps', title: 'Apps', element: <Apps />, nav: { group: 'workloads', icon: IconApps }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects', title: 'Projects', element: <Projects />, nav: { group: 'workloads', icon: IconLayer }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects/:id', title: 'Project', element: <ProjectDetail />, requires: (a) => a.canAny('pods.view') },

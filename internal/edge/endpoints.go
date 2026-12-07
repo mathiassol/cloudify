@@ -403,3 +403,35 @@ func (m *Module) List() []Endpoint {
 	l, _ := m.endpoints.List()
 	return l
 }
+
+// Retarget points every endpoint of one pod at another (zero-downtime
+// deploys switch traffic this way). It returns how many endpoints moved.
+func (m *Module) Retarget(from, to string) (int, error) {
+	all, err := m.endpoints.List()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range all {
+		if e.Pod != from {
+			continue
+		}
+		if _, err := m.endpoints.PatchLive(e.ID, map[string]any{"pod": to}); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
+// EndpointsOf lists the endpoints that point at a pod.
+func (m *Module) EndpointsOf(pod string) []Endpoint {
+	all, _ := m.endpoints.List()
+	var out []Endpoint
+	for _, e := range all {
+		if e.Pod == pod {
+			out = append(out, e)
+		}
+	}
+	return out
+}

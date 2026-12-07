@@ -308,3 +308,14 @@ func (m *Module) janitor(ctx context.Context) {
 		}
 	}
 }
+
+// PrincipalForUser returns the current permissions of a user by id, for work
+// done on their behalf without a request (deploys started by a Git push).
+// It reports false for unknown or disabled users.
+func (m *Module) PrincipalForUser(id string) (*authz.Principal, bool) {
+	u, ok, err := m.users.Get(id)
+	if err != nil || !ok || u.Disabled {
+		return nil, false
+	}
+	return m.principalFor(&u), true
+}

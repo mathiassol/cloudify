@@ -118,8 +118,22 @@ Why: this is the headline feature of Coolify, Dokploy, Railway and Render.
 | 3.3 | **Zero-downtime deploys** | Start the new version, wait for its health check, switch traffic, then stop the old one. One-click rollback to any earlier deploy. | M |
 | 3.4 | **Preview environments** (opt-in) | Each pull request gets its own temporary app on its own subdomain, removed when the PR closes. | M |
 | 3.5 | **Built-in registry** | Built images are stored in the cluster and replicated, so any server can run them. | M |
+| 3.6 | **Git host accounts** (from 3.1–3.4) | Connect a GitHub (GitHub App), GitLab or Gitea/Forgejo account once (OAuth) and pick repositories from a list instead of pasting URLs and tokens. Webhooks and deploy keys are set up automatically, and the preview's address is posted on the pull request. Pull requests from forks can be deployed after someone approves them. Needs real accounts on each host to build and test. | M |
 
 Done when: `git push` turns into a live, health-checked HTTPS deploy without opening the console.
+
+Progress:
+- 3.1–3.5 shipped in 0.1.21 (`cloudify repos`, a Git page in the console).
+  - Builds use BuildKit (Dockerfile, a compose file's `build:`, or Railpack when there is no Dockerfile), with a build cache per server.
+  - Images live in the cluster and are copied to every server, with no registry needed.
+  - Push webhooks work from GitHub, GitLab, Gitea and Forgejo, and commit statuses are reported back.
+  - Single-image apps deploy without downtime and roll back to any of the last five builds.
+  - Each pull request gets its own environment.
+- Verified on lab servers with public repositories (`test/e2e/repos-e2e.sh`): no failed request during a deploy or a rollback.
+
+Placed elsewhere:
+- Zero-downtime deploys for compose stacks and for apps with volumes → 4.5 (they restart in place today).
+- Connecting accounts, automatic webhook setup, preview links on pull requests and approved fork previews → 3.6.
 
 ## Phase 4: Survive server loss (the multi-server advantage)
 
@@ -132,7 +146,7 @@ control plane. These need two or more servers, which we now have.
 | 4.2 | **Drain a server** | Before maintenance, move every pod off a server, with the downtime estimate shown first. | S |
 | 4.3 | **Continuous volume replication** (opt-in per pod) | Incremental copies to a peer every few minutes, so at most minutes of data are lost. | L |
 | 4.4 | **Automatic failover** (opt-in per pod) | When a server is gone, its stateless pods restart elsewhere and stateful pods restore their latest replica. Split-brain protection: with two servers a third witness (e.g. Cloudflare reachability) confirms the outage before acting. | L |
-| 4.5 | **Replicas and load balancing** | Run N copies of an HTTP app across servers. The tunnel and ingress route only to healthy ones. Compose `scale`/`replicas` map to it (from 2.1: today one copy runs). | M |
+| 4.5 | **Replicas and load balancing** | Run N copies of an HTTP app across servers. The tunnel and ingress route only to healthy ones. Compose `scale`/`replicas` map to it (from 2.1: today one copy runs). Rolling, zero-downtime deploys for compose stacks and apps with volumes build on it (from 3.3: today those restart in place). | M |
 | 4.6 | **Resource limits and placement** | CPU, memory and disk limits per pod, quotas per user or project, and placement rules (pin, spread, labels). Per-pod network traffic and disk use in the usage history (from 1.6: today only CPU and memory per pod). | M |
 | 4.7 | **Point-in-time database restore** (opt-in, from 1.2) | Continuous WAL (PostgreSQL) and binlog (MySQL/MariaDB) archiving to the backup destination, so a database can be restored to any minute, not only to the last dump. | M |
 

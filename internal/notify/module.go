@@ -56,6 +56,8 @@ var Catalog = []Kind{
 	{"node.online", "servers", "A server is back online"},
 	{"disk.low", "disk", "A server is running out of disk space"},
 	{"disk.ok", "disk", "Disk space is back to normal"},
+	{"deploy.failed", "pods", "A deploy from Git failed"},
+	{"deploy.ok", "pods", "Deploys from Git work again"},
 	{"task.failed", "pods", "A scheduled task failed"},
 	{"task.ok", "pods", "A scheduled task works again"},
 	{"image.available", "pods", "A newer image is available for a pod"},

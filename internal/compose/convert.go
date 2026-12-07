@@ -36,6 +36,9 @@ type Source struct {
 	// Variables fill ${VARS} the file needs (they win over .env).
 	Variables map[string]string `json:"variables,omitempty"`
 	Profiles  []string          `json:"profiles,omitempty"`
+	// Images are images Cloudify built for services with build: (Git
+	// deploys), by service name.
+	Images map[string]string `json:"images,omitempty"`
 }
 
 // Planned is one service as a pod.
@@ -274,14 +277,16 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 		p := Planned{Service: n}
 		spec := pods.Spec{Name: podOf(n), Project: project, Environment: env, Image: s.Image, Isolation: rt.IsolationContainer}
 		note := func(f string, a ...any) { p.Notes = append(p.Notes, fmt.Sprintf(f, a...)) }
-		if s.Image == "" {
+		if built := src.Images[n]; built != "" && s.Build != nil {
+			spec.Image = built
+			note("built from the repository")
+		} else if s.Image == "" {
 			if s.Build != nil {
-				return nil, fmt.Errorf("service %s is built from source (build:) and has no image; building comes with Git deploys. Build and push the image, then set image:", n)
+				return nil, fmt.Errorf("service %s is built from source (build:); deploy the repository with a Git deploy (cloudify repos), or build and push the image and set image:", n)
 			}
 			return nil, fmt.Errorf("service %s has no image", n)
-		}
-		if s.Build != nil {
-			note("build: is ignored; the image %s is used", s.Image)
+		} else if s.Build != nil {
+			note("build: is ignored; the image %s is used (a Git deploy builds it)", s.Image)
 		}
 		// Names other services use.
 		aliases := []string{dnsLabel(n)}
@@ -417,6 +422,15 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 				}
 				if content, ok := src.Files[rel]; ok {
 					spec.Files = append(spec.Files, rt.File{Path: v.Target, Content: content})
+					continue
+				}
+				// A folder whose files came along (a Git deploy, or uploads):
+				// mount each file, read-only.
+				if under := filesUnder(src.Files, rel); len(under) > 0 {
+					for _, f := range under {
+						spec.Files = append(spec.Files, rt.File{Path: path.Join(v.Target, strings.TrimPrefix(f, rel+"/")), Content: src.Files[f]})
+					}
+					note("./%s → %s: its %d files are mounted read-only", rel, v.Target, len(under))
 					continue
 				}
 				vol := dnsLabel(strings.ReplaceAll(rel, "/", "-"))
@@ -903,4 +917,16 @@ func ParseHealthLabel(v string) (*pods.HealthCheck, error) {
 		return nil, err
 	}
 	return hc, nil
+}
+
+// filesUnder lists the files below a folder (relative paths), sorted.
+func filesUnder(files map[string]string, dir string) []string {
+	var out []string
+	for f := range files {
+		if strings.HasPrefix(f, dir+"/") {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
