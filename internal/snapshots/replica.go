@@ -22,6 +22,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/api"
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
@@ -146,7 +147,7 @@ func (m *Module) gcHeld(recs []Replica) {
 func (m *Module) pickHolder(p pods.Pod, r Replica) (string, error) {
 	ok := func(id string) bool {
 		n, found := m.nodes.Get(id)
-		return found && id != p.Node && !n.Removed && m.reachable(id)
+		return found && id != p.Node && !n.Removed && n.Has(nodes.FeatureReplication) && m.reachable(id)
 	}
 	// The chosen server, unless the pod itself now runs there (after a move
 	// or a failover): then any other server.

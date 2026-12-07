@@ -419,13 +419,14 @@ func binlogPosition(dump string) (string, int64, error) {
 
 // ---- restore ----
 
-// pitrPick chooses the backup to start from: the newest one taken at least a
-// minute before the target time.
+// pitrPick chooses the backup to start from: the newest one taken by the
+// target time (a snapshot is stamped after its dump and base backup are
+// done, so the database was consistent before that moment).
 func pitrPick(snaps []Snapshot, target time.Time) *Snapshot {
 	var best *Snapshot
 	for i := range snaps {
 		s := &snaps[i]
-		if !s.Time.Before(target.Add(-time.Minute)) {
+		if s.Time.After(target) {
 			continue
 		}
 		if best == nil || s.Time.After(best.Time) {

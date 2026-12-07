@@ -46,17 +46,40 @@ type Node struct {
 	PublicIP    string        `json:"publicIp,omitempty"`
 	// PublicDirect: the public IP is on this server itself (no NAT router),
 	// so it can accept incoming connections without port forwarding.
-	PublicDirect bool              `json:"publicDirect,omitempty"`
-	Version      string            `json:"version,omitempty"` // set by the node itself (omitted by the join record)
-	JoinedAt     time.Time         `json:"joinedAt"`
-	LastSeen     time.Time         `json:"lastSeen"`
-	Labels       map[string]string `json:"labels,omitempty"`
+	PublicDirect bool   `json:"publicDirect,omitempty"`
+	Version      string `json:"version,omitempty"` // set by the node itself (omitted by the join record)
+	// Features this node's version supports (set by the node itself), so
+	// servers on an older version are left out of what they cannot do.
+	Features []string          `json:"features,omitempty"`
+	JoinedAt time.Time         `json:"joinedAt"`
+	LastSeen time.Time         `json:"lastSeen"`
+	Labels   map[string]string `json:"labels,omitempty"`
 	// Mesh (WireGuard) identity and how to reach this node.
 	WGPublicKey   string   `json:"wgPublicKey,omitempty"`
 	MeshEndpoints []string `json:"meshEndpoints,omitempty"` // UDP candidates ip:port
 	RelayHost     string   `json:"relayHost,omitempty"`     // Cloudflare relay hostname
 	Cordoned      bool     `json:"cordoned,omitempty"`
 	Removed       bool     `json:"removed,omitempty"`
+}
+
+// Features of this version (see Node.Features).
+const (
+	FeatureMoves       = "moves"       // receives moved pods
+	FeatureReplication = "replication" // holds continuous copies
+	FeatureReplicas    = "replicas"    // manages pod copies and surges
+)
+
+// Features is what this build supports.
+var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas}
+
+// Has reports whether the node's version supports a feature.
+func (n *Node) Has(f string) bool {
+	for _, x := range n.Features {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // Online reports heartbeat freshness.
@@ -142,6 +165,7 @@ func (m *Module) register(ctx context.Context) error {
 	}
 	n.Hardware = hw
 	n.Version = version.Version
+	n.Features = Features
 	n.LanIP = hardware.PrimaryIPv4()
 	n.PublicIP = hw.PublicIP
 	n.PublicDirect = n.PublicIP != "" && hardware.IsLocalIP(n.PublicIP)

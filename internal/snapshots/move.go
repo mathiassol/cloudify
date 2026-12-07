@@ -169,6 +169,9 @@ func (m *Module) Plan(podName, target string) (*MovePlan, error) {
 	if to.Cordoned {
 		return nil, api.E(http.StatusConflict, "node_cordoned", "%s takes no new pods (it is cordoned)", to.Name)
 	}
+	if !to.Has(nodes.FeatureMoves) {
+		return nil, api.E(http.StatusConflict, "node_outdated", "%s runs an older Cloudify (%s) that cannot receive pods; update it first", to.Name, to.Version)
+	}
 	plan := &MovePlan{From: p.Node, To: to.ID, ToName: to.Name}
 	if from, ok := m.nodes.Get(p.Node); ok {
 		plan.FromName = from.Name

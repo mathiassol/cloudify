@@ -25,7 +25,7 @@ import { api, errorMessage } from '../../lib/api'
 import { formatDateTime, relativeTime } from '../../lib/format'
 import { formatBytes, podPath, useNodes } from '../../lib/pods'
 import { useAuthz } from '../../lib/session'
-import { bk, retentionLabel, scheduleLabel, type BackupSnapshot, type Plan, type PodBackup } from '../../lib/backups'
+import { bk, retentionLabel, scheduleLabel, type BackupSnapshot, type Plan, type PodBackup, type PointInTime } from '../../lib/backups'
 import type { Pod } from '../../lib/workloads'
 import { RunsTable, RunStatusBadge } from './bits'
 
@@ -224,7 +224,15 @@ export function PodBackupsTab({ pod }: { pod: Pod }) {
           <RunsTable runs={q.data.runs} />
         </Panel>
       )}
-      {restoring && <RestoreDialog pod={pod} snapshot={restoring} snapshots={snaps.data?.snapshots ?? []} onClose={() => setRestoring(null)} />}
+      {restoring && (
+        <RestoreDialog
+          pod={pod}
+          snapshot={restoring}
+          snapshots={snaps.data?.snapshots ?? []}
+          pitr={q.data?.pointInTime?.active && q.data.plan?.pointInTime ? q.data.pointInTime : undefined}
+          onClose={() => setRestoring(null)}
+        />
+      )}
     </div>
   )
 }
@@ -248,8 +256,9 @@ function PlanPanel({ pod, data, canManage }: { pod: Pod; data: PodBackup; canMan
         preHook: v.preHook ?? '',
         postHook: v.postHook ?? '',
         verify: v.verify,
+        pointInTime: !!v.pointInTime,
       }
-    : { ...DEFAULT_PLAN, pod: pod.name, destination: ready[0]?.id ?? '' }
+    : { ...DEFAULT_PLAN, pod: pod.name, destination: ready[0]?.id ?? '', pointInTime: false }
   const [p, setP] = useState<Plan>(initial)
   const dirty = JSON.stringify(p) !== JSON.stringify(initial)
   const isNew = !data.plan
@@ -266,6 +275,8 @@ function PlanPanel({ pod, data, canManage }: { pod: Pod; data: PodBackup; canMan
         preHook: p.preHook,
         postHook: p.postHook,
         verify: p.verify,
+        pointInTime: p.pointInTime,
+        windowDays: v?.windowDays,
       }
       return api(`${podPath(pod.name)}/backup`, { method: 'PUT', body })
     },
@@ -379,6 +390,18 @@ function PlanPanel({ pod, data, canManage }: { pod: Pod; data: PodBackup; canMan
             )}
           </Callout>
         )}
+        {app?.pointInTime && (
+          <>
+            <Switch
+              checked={!!p.pointInTime}
+              disabled={!canManage || p.dumps === 'off'}
+              onChange={(on) => setP({ ...p, pointInTime: on })}
+              label="Restore to any moment"
+              description={`Keeps the database's change log between backups (uploaded every two minutes, for ${v?.windowDays || 7} days), so a restore can stop at any moment, not only at a backup. Turning it on restarts the database once.`}
+            />
+            {data.pointInTime && p.pointInTime && <PointInTimeStatus st={data.pointInTime} />}
+          </>
+        )}
         <Switch
           checked={p.verify}
           disabled={!canManage}
@@ -422,7 +445,44 @@ function PlanPanel({ pod, data, canManage }: { pod: Pod; data: PodBackup; canMan
   )
 }
 
-function RestoreDialog({ pod, snapshot, snapshots, onClose }: { pod: Pod; snapshot: BackupSnapshot; snapshots: BackupSnapshot[]; onClose: () => void }) {
+function PointInTimeStatus({ st }: { st: PointInTime }) {
+  if (st.error) {
+    return (
+      <Callout tone="warning" icon={IconWarning} title="The change log is not being kept">
+        {st.error}
+      </Callout>
+    )
+  }
+  if (!st.active) return <p className="muted" style={{ fontSize: 13 }}>{st.message ? `Turning on: ${st.message}.` : 'Turning on…'}</p>
+  return (
+    <p className="muted" style={{ fontSize: 13 }}>
+      Change log uploaded {st.shippedAt ? relativeTime(st.shippedAt).toLowerCase() : 'soon'}. Any moment after the first backup since{' '}
+      {st.activeSince ? formatDateTime(st.activeSince) : 'now'} can be restored.
+    </p>
+  )
+}
+
+/** "2026-12-07T15:04" in local time, for a datetime-local input. */
+function localInput(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+function RestoreDialog({
+  pod,
+  snapshot,
+  snapshots,
+  pitr,
+  onClose,
+}: {
+  pod: Pod
+  snapshot: BackupSnapshot
+  snapshots: BackupSnapshot[]
+  pitr?: PointInTime
+  onClose: () => void
+}) {
+  const [from, setFrom] = useState<'backup' | 'moment'>(pitr ? 'moment' : 'backup')
+  const [moment, setMoment] = useState(() => localInput(new Date(Date.now() - 10 * 60_000)))
   const qc = useQueryClient()
   const toast = useToast()
   const authz = useAuthz()
@@ -436,7 +496,13 @@ function RestoreDialog({ pod, snapshot, snapshots, onClose }: { pod: Pod; snapsh
   const ok = mode === 'copy' ? as.trim() !== '' && as.trim() !== pod.name : typed.trim() === pod.name
   const restore = useMutation({
     mutationFn: () =>
-      api(`${podPath(pod.name)}/backup/restore`, { method: 'POST', body: { snapshot: snap.id, as: mode === 'copy' ? as.trim() : '', node } }),
+      api(`${podPath(pod.name)}/backup/restore`, {
+        method: 'POST',
+        body:
+          from === 'moment'
+            ? { targetTime: new Date(moment).toISOString(), as: mode === 'copy' ? as.trim() : '', node }
+            : { snapshot: snap.id, as: mode === 'copy' ? as.trim() : '', node },
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: bk.pod(pod.name) })
       toast.success('Restore started', mode === 'copy' ? `${as.trim()} is being created.` : `${pod.name} is stopped and restored.`)
@@ -469,15 +535,38 @@ function RestoreDialog({ pod, snapshot, snapshots, onClose }: { pod: Pod; snapsh
             {errorMessage(restore.error)}
           </Callout>
         )}
-        <Field label="Backup">
-          <Select value={snapId} onChange={(e) => setSnapId(e.target.value)}>
-            {snapshots.map((s) => (
-              <option key={s.id} value={s.id}>
-                {formatDateTime(s.time)} ({formatBytes(s.size ?? 0)})
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {pitr && (
+          <div className="field">
+            <span className="field__label">Restore from</span>
+            <Segmented
+              label="Restore from"
+              value={from}
+              onChange={setFrom}
+              options={[
+                { key: 'moment', label: 'A moment' },
+                { key: 'backup', label: 'A backup' },
+              ]}
+            />
+          </div>
+        )}
+        {from === 'moment' ? (
+          <Field
+            label="Moment"
+            hint={`Your local time. The database comes back exactly as it was then${pitr?.shippedAt ? `; the change log reaches ${formatDateTime(pitr.shippedAt)}` : ''}.`}
+          >
+            <Input type="datetime-local" value={moment} onChange={(e) => setMoment(e.target.value)} />
+          </Field>
+        ) : (
+          <Field label="Backup">
+            <Select value={snapId} onChange={(e) => setSnapId(e.target.value)}>
+              {snapshots.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {formatDateTime(s.time)} ({formatBytes(s.size ?? 0)})
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <div className="field">
           <span className="field__label">Restore</span>
           <Segmented
@@ -512,7 +601,9 @@ function RestoreDialog({ pod, snapshot, snapshots, onClose }: { pod: Pod; snapsh
         {mode === 'replace' && (
           <>
             <Callout tone="warning" icon={IconWarning}>
-              The pod is stopped and its data replaced with the backup from {relativeTime(snap.time).toLowerCase()}. Changes since then are lost.
+              The pod is stopped and its data replaced with{' '}
+              {from === 'moment' ? `the database as it was at ${moment ? formatDateTime(new Date(moment).toISOString()) : '…'}` : `the backup from ${relativeTime(snap.time).toLowerCase()}`}.
+              Changes since then are lost.
             </Callout>
             <Field label={<>Type <span className="mono">{pod.name}</span> to confirm</>}>
               <Input mono autoComplete="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} />

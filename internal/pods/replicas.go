@@ -59,8 +59,8 @@ func (m *Module) Instances(name string) []Pod {
 func (m *Module) replicaLeader(now time.Time) bool {
 	lowest := ""
 	for _, n := range m.nodes.List() {
-		if n.Removed || !(n.ID == m.c.NodeID || n.Online(now)) {
-			continue
+		if n.Removed || !(n.ID == m.c.NodeID || n.Online(now)) || (n.ID != m.c.NodeID && !n.Has(nodes.FeatureReplicas)) {
+			continue // servers on an older version do not manage copies
 		}
 		if lowest == "" || n.ID < lowest {
 			lowest = n.ID

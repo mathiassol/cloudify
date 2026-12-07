@@ -41,6 +41,19 @@ export interface Plan {
   preHook?: string
   postHook?: string
   verify: boolean
+  /** Keep the database's change log between backups (restore to any moment). */
+  pointInTime?: boolean
+  windowDays?: number
+}
+
+/** State of a pod's change-log shipping (point-in-time restore). */
+export interface PointInTime {
+  engine: 'postgres' | 'mysql' | ''
+  active: boolean
+  activeSince?: string
+  shippedAt?: string
+  message?: string
+  error?: string
 }
 
 export type RunStatus = 'running' | 'ok' | 'failed'
@@ -97,7 +110,8 @@ export interface BackupsOverview {
 export interface PodBackup {
   plan?: PlanView
   runs: Run[]
-  app?: { name: string; dump: boolean; excluded?: string[] }
+  app?: { name: string; dump: boolean; excluded?: string[]; pointInTime?: boolean }
+  pointInTime?: PointInTime
   destinations: { id: string; name: string; type: DestinationType; ready: boolean }[]
 }
 

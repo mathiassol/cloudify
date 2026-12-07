@@ -176,6 +176,14 @@ Progress (lab-verified; the real cluster's second server is left alone while ano
   - Quotas per user or project (`cloudify quotas`, Settings → Quotas) cap pods, CPU, memory and disk budgets.
   - A container pod's disk budget alerts at 90%.
   - The usage history shows per-pod network traffic and volume size.
+- 4.7 (`cloudify backups enable --point-in-time`, `cloudify backups restore --to-time`, "Restore to any moment" on a pod's Backups tab):
+  - PostgreSQL archives its WAL into its own volume, each backup adds a base backup, and a restore replays WAL to the chosen moment.
+  - MySQL and MariaDB keep binary logs; each dump records its position, and a restore imports the dump and replays the logs.
+  - Change logs are uploaded every two minutes and kept 7 days by default.
+  - Verified by `test/e2e/pitr-e2e.sh`: both engines restored to a moment between two inserts.
+- Found and fixed on the way: a server that lost its last writes in a power cut kept outdated cluster state for good; it now gets them back from its peers when it returns.
+
+Phase 4 is done in the lab. It shipped in 0.1.23, installed only on the first real server while the second is in use by another agent.
 
 Still open from Phase 4 (placed here so they are not lost):
 - Continuous replication of VM pods (they keep using snapshots: a VM disk would need dirty-block tracking).

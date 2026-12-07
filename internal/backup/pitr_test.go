@@ -33,7 +33,7 @@ func TestBinlogPosition(t *testing.T) {
 func TestPITRPick(t *testing.T) {
 	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	snaps := []Snapshot{{ID: "a", Time: base}, {ID: "b", Time: base.Add(2 * time.Hour)}, {ID: "c", Time: base.Add(4 * time.Hour)}}
-	for target, want := range map[time.Duration]string{3 * time.Hour: "b", 2*time.Hour + 30*time.Second: "a", 10 * time.Hour: "c", 0: ""} {
+	for target, want := range map[time.Duration]string{3 * time.Hour: "b", 2*time.Hour + 30*time.Second: "b", 10 * time.Hour: "c", 0: "a", -time.Minute: ""} {
 		got := pitrPick(snaps, base.Add(target))
 		if (got == nil && want != "") || (got != nil && got.ID != want) {
 			t.Errorf("target +%v: got %v, want %q", target, got, want)

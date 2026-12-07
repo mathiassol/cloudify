@@ -50,7 +50,7 @@ func (m *Module) drainPlan() []DrainStep {
 	}
 	var others []nodes.Node
 	for _, n := range all {
-		if n.ID != m.c.NodeID && !n.Removed && m.reachable(n.ID) {
+		if n.ID != m.c.NodeID && !n.Removed && n.Has(nodes.FeatureMoves) && m.reachable(n.ID) {
 			others = append(others, n)
 		}
 	}

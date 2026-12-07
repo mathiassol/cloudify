@@ -1,0 +1,38 @@
+priority: normal
+security: false
+summary: Survive losing a server - move and drain servers, keep live copies of volumes, fail over automatically, run pods as several copies, and restore databases to any moment.
+notes: |
+  - **Move a pod** to another server with its volumes, logs and usage history
+    (`cloudify pods move`, or Move in the pod's menu). Pods that share a volume move
+    together. A dry run shows how much data will be copied.
+  - **Drain a server** before maintenance (`cloudify nodes drain`, or "Move all pods away"
+    on the Servers page). Its pods move one group at a time, and new pods stay off it.
+  - **Copy an environment with its data** (`cloudify projects env add ... --with-data`).
+  - **Continuous copies of volumes** on another server, every few minutes (`cloudify
+    replication`, or a pod's Snapshots tab). Only changes travel; the pod pauses for a
+    few milliseconds so each copy is consistent.
+  - **Automatic failover** (opt-in per pod): when a server is gone, its pods start
+    elsewhere, a pod with volumes from its latest copy. To tell a dead server from a broken
+    link, a majority of servers (or Cloudflare, with two servers) must agree. A server that
+    loses contact stops its failover pods first.
+  - **Copies of a pod** (`--replicas`, or Copies in its settings), spread over the
+    servers. Endpoints balance over the healthy copies, and changes roll out one copy at a
+    time. Compose `deploy.replicas` and `scale` use it. Compose services without volumes
+    now update without downtime.
+  - **Placement and quotas:**
+    - Pods can require server labels (`cloudify nodes label`), stay pinned to their server,
+      or spread out.
+    - Quotas cap what a user or project uses (`cloudify quotas`, Settings → Quotas).
+    - A container pod's disk budget alerts at 90%.
+    - The usage history shows each pod's network traffic and volume size.
+  - **Point-in-time database restore** (opt-in, PostgreSQL, MySQL and MariaDB):
+    `cloudify backups enable db --point-in-time` keeps the database's change log between
+    backups, and `cloudify backups restore db --to-time "10m ago"` brings it back as it was
+    then. Turning it on restarts the database once.
+  - **Fix:** a server that lost its last writes in a power cut could keep outdated settings
+    for good. It now gets them back from the other servers when it returns.
+  - **Fix:** setting a secret for a pod on another server failed.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

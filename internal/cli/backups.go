@@ -57,17 +57,19 @@ type backupPlan struct {
 		Weekly  int `json:"weekly"`
 		Monthly int `json:"monthly"`
 	} `json:"retention"`
-	Mode       string     `json:"mode"`
-	Dumps      string     `json:"dumps"`
-	PreHook    string     `json:"preHook"`
-	PostHook   string     `json:"postHook"`
-	Verify     bool       `json:"verify"`
-	PodExists  bool       `json:"podExists"`
-	App        string     `json:"app"`
-	LastRun    *backupRun `json:"lastRun"`
-	LastOK     *backupRun `json:"lastOk"`
-	LastVerify *backupRun `json:"lastVerify"`
-	NextAt     time.Time  `json:"nextAt"`
+	Mode        string     `json:"mode"`
+	Dumps       string     `json:"dumps"`
+	PreHook     string     `json:"preHook"`
+	PostHook    string     `json:"postHook"`
+	Verify      bool       `json:"verify"`
+	PointInTime bool       `json:"pointInTime"`
+	WindowDays  int        `json:"windowDays"`
+	PodExists   bool       `json:"podExists"`
+	App         string     `json:"app"`
+	LastRun     *backupRun `json:"lastRun"`
+	LastOK      *backupRun `json:"lastOk"`
+	LastVerify  *backupRun `json:"lastVerify"`
+	NextAt      time.Time  `json:"nextAt"`
 }
 
 type backupSnapshot struct {
@@ -349,7 +351,8 @@ func backupsCmd() *cobra.Command {
 	// enable / disable
 	var to, every, mode, dumps, pre, post string
 	var hour, keepLast, keepDaily, keepWeekly, keepMonthly int
-	var verify, noVerify bool
+	var verify, noVerify, pitr, noPitr bool
+	var windowDays int
 	enable := &cobra.Command{
 		Use: "enable <pod>", Short: "Back up a pod on a schedule (or change its plan)", Args: cobra.ExactArgs(1),
 		Example: `  cloudify backups enable db --to b2                     # daily at 03:00 UTC, database dump detected
@@ -434,12 +437,22 @@ func backupsCmd() *cobra.Command {
 			if noVerify {
 				pl.Verify = false
 			}
+			if pitr {
+				pl.PointInTime = true
+			}
+			if noPitr {
+				pl.PointInTime = false
+			}
+			if fl.Changed("window-days") {
+				pl.WindowDays = windowDays
+			}
 			var res struct {
 				Plan backupPlan `json:"plan"`
 			}
 			if err := c.Do(cmd.Context(), "PUT", "/pods/"+args[0]+"/backup", map[string]any{
 				"destination": pl.Destination, "enabled": pl.Enabled, "everyHours": pl.EveryHours, "hour": pl.Hour,
 				"retention": pl.Retention, "mode": pl.Mode, "dumps": pl.Dumps, "preHook": pl.PreHook, "postHook": pl.PostHook, "verify": pl.Verify,
+				"pointInTime": pl.PointInTime, "windowDays": pl.WindowDays,
 			}, &res); err != nil {
 				return err
 			}
@@ -456,6 +469,9 @@ func backupsCmd() *cobra.Command {
 				}
 				if cur.Plan == nil {
 					fmt.Println("The first backup starts within a minute. Follow it with: cloudify backups ls")
+				}
+				if p.PointInTime {
+					fmt.Println("Point-in-time restore is on: the database's change log is uploaded every two minutes (the pod may restart once to turn it on).")
 				}
 			})
 		},
@@ -474,6 +490,9 @@ func backupsCmd() *cobra.Command {
 	ef.StringVar(&post, "post", "", "command to run in the pod after the backup")
 	ef.BoolVar(&verify, "verify", false, "test-restore the latest backup weekly (default for new plans)")
 	ef.BoolVar(&noVerify, "no-verify", false, "do not test-restore weekly")
+	ef.BoolVar(&pitr, "point-in-time", false, "keep the database's change log between backups, to restore to any moment (PostgreSQL, MySQL, MariaDB)")
+	ef.BoolVar(&noPitr, "no-point-in-time", false, "stop keeping the change log")
+	ef.IntVar(&windowDays, "window-days", 0, "how many days back point-in-time restore reaches (default 7)")
 	cmd.AddCommand(enable)
 
 	cmd.AddCommand(&cobra.Command{
@@ -579,20 +598,28 @@ func backupsCmd() *cobra.Command {
 	snaps.Flags().StringVar(&fromDest, "from", "", "destination (lists every pod's backups there)")
 	cmd.AddCommand(snaps)
 
-	var snapID, as, node, rFrom string
+	var snapID, as, node, rFrom, toTime string
 	var rWait bool
 	restore := &cobra.Command{
 		Use: "restore <pod>", Short: "Restore a pod from a backup (in place, on another server, or as a new pod)", Args: cobra.ExactArgs(1),
 		Example: `  cloudify backups restore db                       # latest backup, in place
   cloudify backups restore db --snapshot 4f2a9c1e --as db-copy
   cloudify backups restore mc --node Netcup#1       # move it to another server
-  cloudify backups restore web --from b2            # a pod that no longer exists (e.g. on a new cluster)`,
+  cloudify backups restore web --from b2            # a pod that no longer exists (e.g. on a new cluster)
+  cloudify backups restore db --to-time "10m ago"   # a database as it was ten minutes ago`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
 			if err != nil {
 				return err
 			}
 			body := map[string]any{"snapshot": snapID, "as": as, "node": node}
+			if toTime != "" {
+				t, err := parseWhen(toTime)
+				if err != nil {
+					return err
+				}
+				body["targetTime"] = t.UTC().Format(time.RFC3339)
+			}
 			path := "/pods/" + args[0] + "/backup/restore"
 			if rFrom != "" {
 				d, err := findDest(cmd.Context(), rFrom)
@@ -624,6 +651,7 @@ func backupsCmd() *cobra.Command {
 	}
 	rf := restore.Flags()
 	rf.StringVar(&snapID, "snapshot", "", "backup id (default: the latest)")
+	rf.StringVar(&toTime, "to-time", "", "restore a database to this moment: RFC 3339 (2026-12-07T15:04:00Z), \"15:04\" today, or \"10m ago\" (needs --point-in-time on the plan)")
 	rf.StringVar(&as, "as", "", "restore into a new pod with this name")
 	rf.StringVar(&node, "node", "", "server to restore onto (default: the pod's server)")
 	rf.StringVar(&rFrom, "from", "", "destination to restore from (default: the pod's plan)")
@@ -715,4 +743,29 @@ func waitRun(ctx context.Context, c *Client, id string) error {
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// parseWhen reads a moment: RFC 3339, "15:04" (today, local time) or "10m ago".
+func parseWhen(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	if d, ok := strings.CutSuffix(s, " ago"); ok {
+		if dur, err := time.ParseDuration(strings.TrimSpace(d)); err == nil && dur > 0 {
+			return time.Now().Add(-dur), nil
+		}
+	}
+	for _, layout := range []string{"15:04", "15:04:05"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			now := time.Now()
+			return time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local), nil
+		}
+	}
+	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02 15:04:05"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("cannot read %q as a time: use 2026-12-07T15:04:00Z, \"15:04\" or \"10m ago\"", s)
 }
