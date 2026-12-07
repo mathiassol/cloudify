@@ -49,10 +49,20 @@ func (m *Module) drainPlan() []DrainStep {
 		reserved[p.Node] += p.MemoryMB
 	}
 	var others []nodes.Node
+	outdated := 0
 	for _, n := range all {
-		if n.ID != m.c.NodeID && !n.Removed && n.Has(nodes.FeatureMoves) && m.reachable(n.ID) {
-			others = append(others, n)
+		if n.ID == m.c.NodeID || n.Removed || !m.reachable(n.ID) {
+			continue
 		}
+		if !n.Has(nodes.FeatureMoves) {
+			outdated++
+			continue
+		}
+		others = append(others, n)
+	}
+	noTarget := "no other server can run it"
+	if len(others) == 0 && outdated > 0 {
+		noTarget = "the other servers run an older Cloudify; update them first"
 	}
 	seen := map[string]bool{}
 	var steps []DrainStep
@@ -74,7 +84,7 @@ func (m *Module) drainPlan() []DrainStep {
 		}
 		to, err := pods.Pick(pods.Spec{Isolation: p.Isolation, Placement: p.Placement}, others, reserved, time.Now())
 		if err != nil {
-			st.Error = "no other server can run it"
+			st.Error = noTarget
 			steps = append(steps, st)
 			continue
 		}
