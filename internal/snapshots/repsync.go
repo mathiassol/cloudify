@@ -252,11 +252,10 @@ func diffPass(base string, roots []string, man *repManifest, fw *frameWriter) er
 					}
 					old = nil
 				}
-				var prev []hash16
-				if old != nil && old.Kind == 'f' {
-					prev = old.Chunks
+				if old != nil && old.Kind != 'f' {
+					old = nil
 				}
-				e, err := sendFile(p, rel, fi, mode, uid, gid, ino, prev, buf, fw)
+				e, err := sendFile(p, rel, fi, mode, uid, gid, ino, old, buf, fw)
 				if err != nil {
 					if errors.Is(err, fs.ErrNotExist) {
 						return nil
@@ -316,16 +315,27 @@ func deleteUnder(man *repManifest, rel string, fw *frameWriter) error {
 	return fw.frame(frameHeader{Op: "del", Path: rel}, nil)
 }
 
-// sendFile streams the chunks of a file that differ from prev.
-func sendFile(p, rel string, fi os.FileInfo, mode uint32, uid, gid int, ino uint64, prev []hash16, buf []byte, fw *frameWriter) (*repEntry, error) {
+// sendFile streams the chunks of a file that differ from what the peer has
+// (old, nil for a new file). A file whose content and attributes turn out
+// unchanged sends nothing (a "racy" file is often re-read for nothing).
+func sendFile(p, rel string, fi os.FileInfo, mode uint32, uid, gid int, ino uint64, old *repEntry, buf []byte, fw *frameWriter) (*repEntry, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 	e := &repEntry{Kind: 'f', Mode: mode, UID: uid, GID: gid, Size: fi.Size(), MTime: fi.ModTime().UnixNano(), Ino: ino}
-	if err := fw.frame(frameHeader{Op: "file", Path: rel, Mode: mode, UID: uid, GID: gid, MTime: e.MTime, Size: e.Size}, nil); err != nil {
-		return nil, err
+	var prev []hash16
+	if old != nil {
+		prev = old.Chunks
+	}
+	started := false
+	start := func() error {
+		if started {
+			return nil
+		}
+		started = true
+		return fw.frame(frameHeader{Op: "file", Path: rel, Mode: mode, UID: uid, GID: gid, MTime: e.MTime, Size: e.Size}, nil)
 	}
 	var size int64
 	for i := 0; ; i++ {
@@ -337,6 +347,9 @@ func sendFile(p, rel string, fi os.FileInfo, mode uint32, uid, gid int, ino uint
 			e.Chunks = append(e.Chunks, h)
 			size += int64(n)
 			if i >= len(prev) || prev[i] != h {
+				if err := start(); err != nil {
+					return nil, err
+				}
 				if err := fw.frame(frameHeader{Op: "chunk", I: i}, buf[:n]); err != nil {
 					return nil, err
 				}
@@ -351,8 +364,15 @@ func sendFile(p, rel string, fi os.FileInfo, mode uint32, uid, gid int, ino uint
 	}
 	// The file may have grown or shrunk while it was read: record what was sent.
 	e.Size = size
-	if err := fw.frame(frameHeader{Op: "end", Size: size}, nil); err != nil {
-		return nil, err
+	if old == nil || size != old.Size || mode != old.Mode || uid != old.UID || gid != old.GID {
+		if err := start(); err != nil {
+			return nil, err
+		}
+	}
+	if started {
+		if err := fw.frame(frameHeader{Op: "end", Size: size}, nil); err != nil {
+			return nil, err
+		}
 	}
 	return e, nil
 }
