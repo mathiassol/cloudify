@@ -225,3 +225,37 @@ func (m *Module) PeerRoutes(r chi.Router) {
 		w.WriteHeader(http.StatusOK)
 	})
 }
+
+// sweep removes cluster-built images on this server that no pod uses and no
+// repo keeps (left behind by removed repos or a server that was offline).
+func (m *Module) sweep(ctx context.Context) {
+	jobs, ok := m.pm.JobRuntime()
+	if !ok {
+		return
+	}
+	lister, ok := jobs.(rt.LocalImageLister)
+	if !ok {
+		return
+	}
+	local, err := lister.ListLocalImages(ctx)
+	if err != nil || len(local) == 0 {
+		return
+	}
+	used := map[string]bool{}
+	for _, p := range m.pm.List() {
+		used[p.Image] = true
+	}
+	repos, _ := m.repos.List()
+	for _, r := range repos {
+		for ref := range m.kept(r.ID) {
+			used[ref] = true
+		}
+	}
+	for _, ref := range local {
+		if !used[ref] {
+			if err := jobs.RemoveImage(ctx, ref); err == nil {
+				m.log.Info("removed an unused built image", "image", ref)
+			}
+		}
+	}
+}

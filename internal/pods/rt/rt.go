@@ -231,3 +231,8 @@ type Jobs interface {
 	// RemoveImage deletes an image from this server.
 	RemoveImage(ctx context.Context, ref string) error
 }
+
+// LocalImages lists the images built in the cluster that are stored here.
+type LocalImageLister interface {
+	ListLocalImages(ctx context.Context) ([]string, error)
+}

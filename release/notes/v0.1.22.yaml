@@ -1,0 +1,12 @@
+priority: normal
+security: false
+summary: Built images that nothing uses any more are removed from every server.
+notes: |
+  - **Fix:** removing a repository with its pods left copies of its built images on the
+    other servers. Every server now removes, once an hour, built images that no pod uses
+    and no repository keeps for rollbacks.
+  - Removing a repository with its pods also removes its project once it is empty.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

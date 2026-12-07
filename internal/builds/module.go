@@ -104,6 +104,7 @@ func (m *Module) Start(ctx context.Context) error {
 		defer m.wg.Done()
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
+		lastSweep := time.Now().Add(-50 * time.Minute) // first sweep ten minutes after start
 		for {
 			select {
 			case <-ctx.Done():
@@ -112,6 +113,10 @@ func (m *Module) Start(ctx context.Context) error {
 			case <-m.kick:
 			}
 			m.work(ctx)
+			if time.Since(lastSweep) > time.Hour {
+				lastSweep = time.Now()
+				m.sweep(ctx)
+			}
 		}
 	}()
 	return nil

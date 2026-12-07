@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -195,4 +196,24 @@ func withCgroupRW(_ context.Context, _ oci.Client, _ *containers.Container, s *o
 	}
 	s.Mounts = append(kept, specs.Mount{Destination: "/sys/fs/cgroup", Type: "cgroup2", Source: "cgroup2", Options: []string{"nosuid", "noexec", "nodev", "rw"}})
 	return nil
+}
+
+// ListLocalImages lists cluster-built images (cloudify.local/...) stored here.
+func (r *Runtime) ListLocalImages(ctx context.Context) ([]string, error) {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return nil, err
+	}
+	imgs, err := c.ImageService().List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, im := range imgs {
+		if strings.HasPrefix(im.Name, rt.LocalImagePrefix) {
+			out = append(out, im.Name)
+		}
+	}
+	return out, nil
 }
