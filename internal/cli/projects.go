@@ -154,9 +154,11 @@ func projectsCmd() *cobra.Command {
 
 	env := &cobra.Command{Use: "env", Short: "Add or remove environments"}
 	var from string
+	var withData bool
 	add := &cobra.Command{
 		Use: "add <project> <environment>", Short: "Add an environment (optionally copying another one's pods)", Args: cobra.ExactArgs(2),
-		Example: `  cloudify projects env add shop staging --from production   # same pods, fresh data`,
+		Example: `  cloudify projects env add shop staging --from production               # same pods, fresh data
+  cloudify projects env add shop staging --from production --with-data   # and a copy of the data`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
 			if err != nil {
@@ -165,10 +167,12 @@ func projectsCmd() *cobra.Command {
 			var res struct {
 				Created []string `json:"created"`
 			}
-			if err := c.Do(cmd.Context(), "POST", "/projects/"+args[0]+"/environments", map[string]any{"name": args[1], "from": from}, &res); err != nil {
+			if err := c.Do(cmd.Context(), "POST", "/projects/"+args[0]+"/environments", map[string]any{"name": args[1], "from": from, "data": withData}, &res); err != nil {
 				return err
 			}
-			if len(res.Created) > 0 {
+			if len(res.Created) > 0 && withData {
+				fmt.Printf("Added %s with copies of %s's pods: %s. Their data is being copied; each starts when its copy is in.\n", args[1], from, strings.Join(res.Created, ", "))
+			} else if len(res.Created) > 0 {
 				fmt.Printf("Added %s with copies of %s's pods: %s (settings copied, data starts empty).\n", args[1], from, strings.Join(res.Created, ", "))
 			} else {
 				fmt.Printf("Added environment %s.\n", args[1])
@@ -177,6 +181,7 @@ func projectsCmd() *cobra.Command {
 		},
 	}
 	add.Flags().StringVar(&from, "from", "", "copy the pods of this environment")
+	add.Flags().BoolVar(&withData, "with-data", false, "also copy the volumes (each copy runs on the same server as its original)")
 	var envDeletePods bool
 	envRm := &cobra.Command{
 		Use: "rm <project> <environment>", Short: "Remove an environment", Args: cobra.ExactArgs(2),

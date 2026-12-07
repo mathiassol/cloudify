@@ -270,6 +270,8 @@ export function podToSpec(p: Pod): PodSpec {
     shmMB: p.shmMB,
     files: p.files,
     advanced: p.advanced,
+    replicas: p.replicas,
+    placement: p.placement,
   }
 }
 

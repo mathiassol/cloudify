@@ -533,7 +533,7 @@ func nodesCmd() *cobra.Command {
 				w.Flush()
 			})
 		},
-	}, nodesAddCmd(), nodesPendingCmd(), nodesDecideCmd("approve"), nodesDecideCmd("deny"), nodesScriptsCmd(), nodesRmCmd())
+	}, nodesAddCmd(), nodesPendingCmd(), nodesDecideCmd("approve"), nodesDecideCmd("deny"), nodesScriptsCmd(), nodesRmCmd(), nodesCordonCmd(true), nodesCordonCmd(false), nodesDrainCmd(), nodesLabelCmd())
 	return cmd
 }
 

@@ -13,6 +13,7 @@ import { NotificationsTab } from '../features/notify/NotificationsTab'
 import { BackupsTab } from '../features/backups/BackupsTab'
 import { LogRetentionPanel } from '../features/pods/LogRetentionPanel'
 import { RegistriesTab } from '../features/registries/RegistriesTab'
+import { QuotasTab } from '../features/quotas/QuotasTab'
 
 const PRESETS = [
   { key: '24', label: '1 day' },
@@ -21,7 +22,7 @@ const PRESETS = [
   { key: 'custom', label: 'Custom' },
 ] as const
 
-export type SettingsTab = 'general' | 'backups' | 'notifications' | 'registries' | 'updates'
+export type SettingsTab = 'general' | 'backups' | 'notifications' | 'registries' | 'quotas' | 'updates'
 
 /** Settings page with sub-tabs; each tab has its own route (/settings, /settings/updates). */
 export function Settings({ tab = 'general' }: { tab?: SettingsTab }) {
@@ -42,11 +43,12 @@ export function Settings({ tab = 'general' }: { tab?: SettingsTab }) {
           { key: 'backups', label: 'Backups', hidden: !general },
           { key: 'notifications', label: 'Notifications', hidden: !general },
           { key: 'registries', label: 'Registries', hidden: !general },
+          { key: 'quotas', label: 'Quotas', hidden: !general },
           { key: 'updates', label: 'Updates', hidden: !updates },
         ]}
       />
       <div className="tab-panel" role="tabpanel">
-        {tab === 'general' ? <GeneralSettings /> : tab === 'backups' ? <BackupsTab /> : tab === 'notifications' ? <NotificationsTab /> : tab === 'registries' ? <RegistriesTab /> : <UpdatesTab />}
+        {tab === 'general' ? <GeneralSettings /> : tab === 'backups' ? <BackupsTab /> : tab === 'notifications' ? <NotificationsTab /> : tab === 'registries' ? <RegistriesTab /> : tab === 'quotas' ? <QuotasTab /> : <UpdatesTab />}
       </div>
     </>
   )

@@ -46,11 +46,11 @@ type podView struct {
 // one setting send the whole spec back, so every field must be listed here.
 var specKeys = []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
 	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck",
-	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced"}
+	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced", "replicas", "placement"}
 
 func podsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "pods", Aliases: []string{"pod", "p"}, Short: "Manage pods"}
-	cmd.AddCommand(podsLs(), podsGet(), podsCreate(), podsEdit(), podAction("start"), podAction("stop"), podAction("restart"), podsRm(), podsStats(), podsWait(), podsHealthCmd())
+	cmd.AddCommand(podsLs(), podsGet(), podsCreate(), podsEdit(), podAction("start"), podAction("stop"), podAction("restart"), podsRm(), podsStats(), podsWait(), podsHealthCmd(), podsMove())
 	return cmd
 }
 
@@ -128,11 +128,14 @@ type specFlags struct {
 	file, image, isolation, node, restart, workdir, cmdline, desc string
 	env, volumes, ports, secrets                                  []string
 	cpu                                                           float64
-	memory, disk                                                  int
+	memory, disk, replicas                                        int
 	noStart                                                       bool
 	health                                                        string
 	project, environment                                          string
 	aliases                                                       []string
+	needsLabels                                                   []string
+	pin                                                           bool
+	spread                                                        string
 	// Advanced container options (need the pods.advanced permission).
 	privileged, hostNetwork, readOnly, init              bool
 	capAdd, capDrop, devices, sysctls, ulimits, addHosts []string
@@ -154,6 +157,10 @@ func (f *specFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&f.secrets, "secret", nil, "inject secret NAME[:ENV] (repeatable)")
 	cmd.Flags().Float64Var(&f.cpu, "cpu", 0, "CPU cores limit")
 	cmd.Flags().IntVar(&f.memory, "memory", 0, "memory limit in MB")
+	cmd.Flags().StringArrayVar(&f.needsLabels, "needs-label", nil, "run only on servers with this label KEY=VALUE (repeatable; set labels with cloudify nodes label)")
+	cmd.Flags().BoolVar(&f.pin, "pin", false, "keep the pod on its server: draining and failover leave it there")
+	cmd.Flags().StringVar(&f.spread, "spread", "", "spread group: pods of the same group prefer different servers")
+	cmd.Flags().IntVar(&f.replicas, "replicas", 0, "run this many copies spread over the servers (each with its own volumes; endpoints balance over them)")
 	cmd.Flags().IntVar(&f.disk, "disk", 0, "disk size in GB (VMs)")
 	cmd.Flags().BoolVar(&f.noStart, "no-start", false, "create without starting")
 	cmd.Flags().StringVar(&f.project, "project", "", "project to put the pod in (its pods reach each other by name)")
@@ -262,6 +269,33 @@ func (f *specFlags) build(cmd *cobra.Command, base map[string]any) (map[string]a
 	set("cpu", "cpu", f.cpu)
 	set("memory", "memoryMB", f.memory)
 	set("disk", "diskGB", f.disk)
+	set("replicas", "replicas", f.replicas)
+	if cmd.Flags().Changed("needs-label") || cmd.Flags().Changed("pin") || cmd.Flags().Changed("spread") {
+		pl := map[string]any{}
+		if old, ok := spec["placement"].(map[string]any); ok {
+			for k, v := range old {
+				pl[k] = v
+			}
+		}
+		if cmd.Flags().Changed("needs-label") {
+			labels := map[string]string{}
+			for _, kv := range f.needsLabels {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok || k == "" {
+					return nil, fmt.Errorf("--needs-label wants KEY=VALUE, got %q", kv)
+				}
+				labels[k] = v
+			}
+			pl["labels"] = labels
+		}
+		if cmd.Flags().Changed("pin") {
+			pl["pin"] = f.pin
+		}
+		if cmd.Flags().Changed("spread") {
+			pl["spread"] = f.spread
+		}
+		spec["placement"] = pl
+	}
 	if cmd.Flags().Changed("command") {
 		spec["command"] = []string{"/bin/sh", "-c", f.cmdline}
 	}

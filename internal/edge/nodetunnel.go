@@ -154,3 +154,30 @@ func (m *Module) nodeTunnelLoop(ctx context.Context) {
 		}
 	}
 }
+
+// NodeTunnelHealthy asks Cloudflare whether another node's relay tunnel is
+// connected: a witness for failover between two servers that cannot reach
+// each other (a server whose tunnel is up is alive, just cut off from us).
+func (m *Module) NodeTunnelHealthy(ctx context.Context, nodeID string) (bool, error) {
+	s := m.Settings()
+	if s.CFToken == "" || s.ZoneID == "" || s.AccountID == "" {
+		return false, errors.New("cloudflare is not configured")
+	}
+	cf, err := m.CF()
+	if err != nil {
+		return false, err
+	}
+	recs, err := cf.ListDNS(ctx, s.ZoneID, relayHostFor(nodeID, s.ZoneName), "CNAME")
+	if err != nil {
+		return false, err
+	}
+	if len(recs) == 0 {
+		return false, errors.New("that server has no relay tunnel")
+	}
+	id := strings.TrimSuffix(recs[0].Content, ".cfargotunnel.com")
+	t, err := cf.GetTunnel(ctx, s.AccountID, id)
+	if err != nil {
+		return false, err
+	}
+	return t.Status == "healthy" || t.Status == "degraded", nil
+}

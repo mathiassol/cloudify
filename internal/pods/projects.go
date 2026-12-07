@@ -1,6 +1,7 @@
 package pods
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mathiassol/cloudify/internal/api"
 	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
@@ -332,6 +334,9 @@ func (m *Module) handleAddEnvironment(w http.ResponseWriter, r *http.Request) er
 	var in struct {
 		Name string `json:"name"`
 		From string `json:"from,omitempty"`
+		// Data copies the volumes too (each copy runs on its source's
+		// server, and starts once its data is in).
+		Data bool `json:"data,omitempty"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return err
@@ -345,6 +350,9 @@ func (m *Module) handleAddEnvironment(w http.ResponseWriter, r *http.Request) er
 	}
 	if in.From != "" && !p.hasEnv(in.From) {
 		return api.BadRequest("no environment %q to copy from", in.From)
+	}
+	if in.Data && (in.From == "" || m.DataCopier == nil) {
+		return api.BadRequest("copying data needs an environment to copy from")
 	}
 	p.Environments = append(p.Environments, env)
 	if vars, ok := p.Variables[in.From]; ok && in.From != "" {
@@ -362,28 +370,112 @@ func (m *Module) handleAddEnvironment(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	var created []string
+	var copies []dataCopy
 	if in.From != "" {
 		by := authz.From(r.Context()).UserID
+		var srcs []Pod
+		names := map[string]string{} // source pod -> its copy
 		for _, src := range m.List() {
-			if src.Project != p.ID || src.Environment != in.From {
-				continue
+			if src.Project == p.ID && src.Environment == in.From && src.ReplicaOf == "" {
+				srcs = append(srcs, src)
+				names[src.Name] = envPodName(src, env)
 			}
+		}
+		for _, src := range srcs {
 			if err := CheckAdvanced(authz.From(r.Context()), nil, src.Advanced); err != nil {
 				return err
 			}
 			spec := specOf(src)
-			spec.Name = envPodName(src, env)
+			spec.Name = names[src.Name]
 			spec.Environment = env
 			spec.Node = ""
+			// Shared volumes point at the copy of their owner, not the original.
+			spec.Volumes = append([]rt.Volume(nil), src.Volumes...)
+			for i, v := range spec.Volumes {
+				if n, ok := names[v.From]; ok {
+					spec.Volumes[i].From = n
+				}
+			}
+			if in.Data {
+				spec.Node = src.Node
+				start := false
+				copies = append(copies, dataCopy{src: src.Name, dst: spec.Name, start: *spec.Start})
+				spec.Start = &start
+			}
 			if _, err := m.Create(spec, by); err != nil {
 				return api.E(http.StatusConflict, "copy_failed", "copying %s: %s", src.Name, err.Error())
 			}
 			created = append(created, spec.Name)
 		}
 	}
+	if len(copies) > 0 {
+		go m.copyEnvData(copies)
+	}
 	m.c.Audit(r, "project.environment.add", "project:"+p.ID, map[string]any{"environment": env, "from": in.From, "pods": len(created)})
 	api.JSON(w, http.StatusCreated, map[string]any{"project": ProjectView{Project: p, Pods: m.visiblePods(r, p.ID)}, "created": created})
 	return nil
+}
+
+type dataCopy struct {
+	src, dst string
+	start    bool
+}
+
+// copyEnvData fills the copies of an environment's pods with their sources'
+// data, then starts those that should run.
+func (m *Module) copyEnvData(copies []dataCopy) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+	defer cancel()
+	failed := map[string]bool{}
+	for _, c := range copies {
+		p, ok := m.Get(c.src)
+		if !ok || !ownsData(p) {
+			continue
+		}
+		// A copy created on another server reaches this one a moment later.
+		for i := 0; i < 60; i++ {
+			if _, ok := m.Get(c.dst); ok {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		if err := m.DataCopier.CopyData(ctx, c.src, c.dst); err != nil {
+			m.log.Warn("copy environment data", "from", c.src, "to", c.dst, "err", err)
+			failed[c.dst] = true
+			if p, ok := m.Get(c.dst); ok {
+				m.setStatus(&p, Status{Phase: PhaseStopped, Message: "could not copy data from " + c.src + ": " + err.Error()})
+			}
+		}
+	}
+	// Start only once every copy is in: a pod borrowing a volume must not
+	// mount it before its data arrives.
+	for _, c := range copies {
+		if !c.start || failed[c.dst] {
+			continue
+		}
+		borrowsFailed := false
+		if p, ok := m.Get(c.dst); ok {
+			for _, v := range p.Volumes {
+				borrowsFailed = borrowsFailed || failed[v.From]
+			}
+		}
+		if !borrowsFailed {
+			_ = m.SetDesired(c.dst, DesiredRunning)
+		}
+	}
+}
+
+// ownsData reports whether a pod has data of its own to copy.
+func ownsData(p Pod) bool {
+	if p.Isolation == rt.IsolationVM {
+		return true
+	}
+	for _, v := range p.Volumes {
+		if v.From == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // envPodName names the copy of a pod in another environment.
@@ -406,7 +498,7 @@ func specOf(p Pod) Spec {
 		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB, Advanced: p.Advanced,
 		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Secrets: p.Secrets,
 		Restart: p.Restart, Labels: p.Labels, Project: p.Project, Environment: p.Environment, Aliases: append([]string(nil), p.Aliases...),
-		Snapshots: p.Snapshots, HealthCheck: p.HealthCheck, Template: p.Template, TemplateParams: p.TemplateParams, Start: &start}
+		Snapshots: p.Snapshots, HealthCheck: p.HealthCheck, Template: p.Template, TemplateParams: p.TemplateParams, Replicas: p.Replicas, Placement: p.Placement, Start: &start}
 }
 
 func (m *Module) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request) error {
@@ -533,3 +625,7 @@ func (m *Module) RemoveEnvironment(project, env string) (int, error) {
 	m.Kick()
 	return n, nil
 }
+
+// SpecOf turns a pod back into an editable spec (for modules that change
+// one setting and send the rest back).
+func SpecOf(p Pod) Spec { return specOf(p) }

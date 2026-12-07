@@ -133,7 +133,11 @@ export interface Pod {
   labels?: Record<string, string>
   snapshots?: SnapshotPolicy
   healthCheck?: HealthCheck
+  replicas?: number
+  placement?: Placement
   health?: HealthState
+  replicaOf?: string
+  surge?: boolean
   project?: string
   environment?: string
   aliases?: string[]
@@ -176,6 +180,8 @@ export interface PodSpec {
   templateParams?: Record<string, unknown>
   snapshots?: SnapshotPolicy
   healthCheck?: HealthCheck
+  replicas?: number
+  placement?: Placement
   project?: string
   environment?: string
   aliases?: string[]
@@ -371,6 +377,16 @@ export interface Hardware {
   runtimes: { container: boolean; sandbox: boolean; vm: boolean }
   cgroupV2: boolean
   detectedAt: string
+}
+
+/** Which servers a pod may run on. */
+export interface Placement {
+  /** Server labels its server must have. */
+  labels?: Record<string, string>
+  /** Stays on its server: draining and failover leave it there. */
+  pin?: boolean
+  /** Pods of the same group prefer different servers. */
+  spread?: string
 }
 
 export interface NodeView {

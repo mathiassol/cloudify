@@ -339,7 +339,9 @@ func (m *Module) Apply(ctx context.Context, principal *authz.Principal, in Apply
 		spec := pp.Spec
 		if _, ok := m.pods.Get(spec.Name); ok {
 			spec.Node = "" // never move an existing pod
-			_, restart, err := m.pods.Update(spec)
+			// Services without volumes update without downtime (a temporary
+			// copy serves while they restart); the others restart in place.
+			_, restart, err := m.pods.UpdateRolling(spec)
 			if err != nil {
 				return nil, api.E(http.StatusBadRequest, "apply_failed", "updating %s: %s", spec.Name, err.Error())
 			}

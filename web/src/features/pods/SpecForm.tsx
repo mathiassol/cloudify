@@ -16,6 +16,12 @@ export interface SpecDraft {
   cpu: string
   memoryMB: string
   diskGB: string
+  /** Copies to run (empty or 1: one). */
+  replicas: string
+  /** Placement: "disk=ssd, gpu=yes". */
+  needsLabels: string
+  pin: boolean
+  spread: string
   restart: RestartPolicy
   command: string
   workingDir: string
@@ -47,6 +53,10 @@ export function emptyDraft(): SpecDraft {
     cpu: '',
     memoryMB: '',
     diskGB: '',
+    replicas: '',
+    needsLabels: '',
+    pin: false,
+    spread: '',
     restart: 'always',
     command: '',
     workingDir: '',
@@ -67,6 +77,12 @@ export function specToDraft(s: PodSpec): SpecDraft {
     cpu: s.cpu ? String(s.cpu) : '',
     memoryMB: s.memoryMB ? String(s.memoryMB) : '',
     diskGB: s.diskGB ? String(s.diskGB) : '',
+    replicas: s.replicas && s.replicas > 1 ? String(s.replicas) : '',
+    needsLabels: Object.entries(s.placement?.labels ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', '),
+    pin: !!s.placement?.pin,
+    spread: s.placement?.spread ?? '',
     restart: s.restart ?? 'always',
     command: joinCommand(s.command),
     workingDir: s.workingDir ?? '',
@@ -103,6 +119,15 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   if (Number(d.cpu) > 0) spec.cpu = Number(d.cpu)
   if (Number(d.memoryMB) > 0) spec.memoryMB = Math.round(Number(d.memoryMB))
   if (Number(d.diskGB) > 0) spec.diskGB = Math.round(Number(d.diskGB))
+  if (Number(d.replicas) > 1) spec.replicas = Math.round(Number(d.replicas))
+  const labels = parseLabels(d.needsLabels)
+  if (Object.keys(labels).length || d.pin || d.spread.trim()) {
+    spec.placement = {
+      ...(Object.keys(labels).length ? { labels } : {}),
+      ...(d.pin ? { pin: true } : {}),
+      ...(d.spread.trim() ? { spread: d.spread.trim().toLowerCase() } : {}),
+    }
+  }
   const cmd = splitCommand(d.command)
   if (cmd.length) spec.command = cmd
   if (d.workingDir.trim()) spec.workingDir = d.workingDir.trim()
@@ -137,12 +162,30 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   return spec
 }
 
+/** "disk=ssd, gpu=yes" → { disk: 'ssd', gpu: 'yes' } (entries without = are skipped). */
+function parseLabels(s: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of s.split(/[,\s]+/)) {
+    const i = part.indexOf('=')
+    if (i > 0) out[part.slice(0, i)] = part.slice(i + 1)
+  }
+  return out
+}
+
 export function draftErrors(d: SpecDraft, mode: 'create' | 'edit') {
   const e: Record<string, string | null> = {}
   e.name = mode === 'create' ? podNameError(d.name.trim().toLowerCase()) : null
   e.image = !d.image.trim() && d.isolation !== 'vm' ? 'Enter an image, e.g. nginx:alpine.' : null
   e.memoryMB = d.memoryMB && !(Number(d.memoryMB) > 0) ? 'Enter a number of megabytes.' : null
   e.cpu = d.cpu && !(Number(d.cpu) > 0) ? 'Enter a number of cores.' : null
+  e.needsLabels = d.needsLabels.split(/[,\s]+/).some((p) => p && !/^[^=\s]+=/.test(p)) ? 'Write labels as key=value, separated by commas.' : null
+  e.spread = d.spread.trim() && !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(d.spread.trim().toLowerCase()) ? 'Use lowercase letters, digits and -.' : null
+  e.replicas =
+    d.replicas && !(Number(d.replicas) >= 1 && Number(d.replicas) <= 20)
+      ? 'Run 1 to 20 copies.'
+      : Number(d.replicas) > 1 && d.volumes.some((v) => v.from)
+        ? 'A pod that uses another pod’s volume runs one copy.'
+        : null
   e.ports = d.ports.some((p) => p.port && !(Number(p.port) >= 1 && Number(p.port) <= 65535)) ? 'Ports are 1 to 65535.' : null
   e.volumes = d.volumes.some((v) => v.path.trim() && (!v.path.startsWith('/') || v.path.trim() === '/')) ? 'Volume paths are absolute, like /data.' : null
   e.env = d.env.some((x) => x.k && /[=\s]/.test(x.k)) ? 'Variable names can’t contain spaces or =.' : null
@@ -223,12 +266,49 @@ export function SpecForm({
           <Field label="Memory (MB)" optional hint={vm ? 'Defaults to 2048.' : 'Empty means no cap.'} error={show('memoryMB')}>
             <Input type="number" min={0} step={256} value={d.memoryMB} onChange={(e) => set('memoryMB', e.target.value)} placeholder={vm ? '2048' : 'No cap'} />
           </Field>
-          {vm && (
+          {!vm && (
+            <Field
+              label="Copies"
+              optional
+              hint={
+                d.volumes.length
+                  ? 'Spread over the servers; endpoints balance over them. Each copy has its own volumes.'
+                  : 'Spread over the servers; endpoints balance over them, and a server can go without downtime.'
+              }
+              error={show('replicas')}
+            >
+              <Input type="number" min={1} max={20} value={d.replicas} onChange={(e) => set('replicas', e.target.value)} placeholder="1" />
+            </Field>
+          )}
+          {vm ? (
             <Field label="Disk (GB)" optional hint="Defaults to 20.">
               <Input type="number" min={4} value={d.diskGB} onChange={(e) => set('diskGB', e.target.value)} placeholder="20" />
             </Field>
+          ) : (
+            <Field label="Disk budget (GB)" optional hint="For its volumes. You are told at 90%; the pod keeps running.">
+              <Input type="number" min={1} value={d.diskGB} onChange={(e) => set('diskGB', e.target.value)} placeholder="No budget" />
+            </Field>
           )}
         </div>
+      </section>
+
+      <section className="form-section">
+        <h3 className="form-section__title">Placement</h3>
+        <p className="form-section__desc">Which servers it may run on. Label servers under Servers.</p>
+        <div className="form-grid">
+          <Field label="Only on servers labelled" optional hint="key=value, separated by commas." error={show('needsLabels')}>
+            <Input mono value={d.needsLabels} onChange={(e) => set('needsLabels', e.target.value)} placeholder="disk=ssd" />
+          </Field>
+          <Field label="Spread group" optional hint="Pods of the same group prefer different servers." error={show('spread')}>
+            <Input mono value={d.spread} onChange={(e) => set('spread', e.target.value)} placeholder="none" />
+          </Field>
+        </div>
+        <Switch
+          checked={d.pin}
+          onChange={(v) => set('pin', v)}
+          label="Keep on its server"
+          description="Draining the server and automatic failover leave it where it is. Moving it by hand still works."
+        />
       </section>
 
       <section className="form-section">

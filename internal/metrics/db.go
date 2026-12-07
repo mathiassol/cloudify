@@ -152,3 +152,49 @@ func (d *DB) Query(prefix string, res int, since time.Time) (map[string][]Point,
 	}
 	return out, rows.Err()
 }
+
+// Row is one stored point with its series and resolution (moving history).
+type Row struct {
+	S   string  `json:"s"`
+	Res int     `json:"r"`
+	T   int64   `json:"t"`
+	V   float64 `json:"v"`
+}
+
+// Export returns every point of the series with the given prefix.
+func (d *DB) Export(prefix string) ([]Row, error) {
+	rows, err := d.db.Query(`SELECT series, res, ts, v FROM points WHERE series>=? AND series<?`, prefix, prefix+"\xff")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Row
+	for rows.Next() {
+		var r Row
+		if err := rows.Scan(&r.S, &r.Res, &r.T, &r.V); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Import stores points, keeping any already present for the same time.
+func (d *DB) Import(rows []Row) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	st, err := tx.Prepare(`INSERT OR IGNORE INTO points(series,res,ts,v) VALUES(?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	for _, r := range rows {
+		if _, err := st.Exec(r.S, r.Res, r.T, r.V); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

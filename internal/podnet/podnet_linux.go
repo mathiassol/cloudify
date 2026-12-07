@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -348,4 +349,26 @@ func (n *Network) DeleteTap(name string) error {
 		return nil
 	}
 	return netlink.LinkDel(l)
+}
+
+// Traffic returns the bytes a pod received and sent so far (counted on the
+// host side of its veth or tap, where they are reversed).
+func (n *Network) Traffic(name string) (rx, tx uint64, ok bool) {
+	for _, prefix := range []string{"cfv", "cft"} {
+		dir := filepath.Join("/sys/class/net", hostIfName(prefix, name), "statistics")
+		hostRx, err1 := readCounter(filepath.Join(dir, "rx_bytes"))
+		hostTx, err2 := readCounter(filepath.Join(dir, "tx_bytes"))
+		if err1 == nil && err2 == nil {
+			return hostTx, hostRx, true
+		}
+	}
+	return 0, 0, false
+}
+
+func readCounter(p string) (uint64, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 }

@@ -458,8 +458,14 @@ func (m *Module) handlePod(w http.ResponseWriter, r *http.Request) error {
 			if k.Dump != "" {
 				app["excluded"] = k.dataVolumes(p)
 			}
+			app["pointInTime"] = pitrEngine(p) != ""
 			out["app"] = app
 		}
+	}
+	if st, ok, _ := m.pitrStates().Get(pod); ok {
+		// Restorable from when logging became active (and a backup exists
+		// since) up to the last shipped change log.
+		out["pointInTime"] = st
 	}
 	dl, _ := m.dests.List()
 	type opt struct {
@@ -503,6 +509,18 @@ func (m *Module) handleSetPlan(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := normalizePlan(&pl); err != nil {
 		return api.BadRequest("%s", err.Error())
+	}
+	if pl.PointInTime {
+		p, _ := m.pods.Get(pod)
+		if pitrEngine(p) == "" {
+			return api.BadRequest("point-in-time restore works for PostgreSQL, MySQL and MariaDB images")
+		}
+		if pl.Dumps == "off" {
+			return api.BadRequest("point-in-time restore needs database dumps on")
+		}
+	}
+	if pl.WindowDays < 0 || pl.WindowDays > 35 {
+		return api.BadRequest("keep the change log 1 to 35 days")
 	}
 	pl.UpdatedAt, pl.UpdatedBy = m.Now().UTC(), authz.From(r.Context()).UserID
 	if err := m.plans.Put(pod, pl); err != nil {

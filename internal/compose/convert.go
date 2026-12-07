@@ -631,8 +631,33 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 		if strings.HasPrefix(s.NetworkMode, "service:") || strings.HasPrefix(s.NetworkMode, "container:") {
 			warn("%s: sharing another service's network namespace is not supported; it gets its own address", n)
 		}
-		if s.Scale != nil && *s.Scale > 1 || (s.Deploy != nil && s.Deploy.Replicas != nil && *s.Deploy.Replicas > 1) {
-			warn("%s: runs one copy; replicas come with load balancing", n)
+		copies := 0
+		if s.Scale != nil {
+			copies = *s.Scale
+		}
+		if s.Deploy != nil && s.Deploy.Replicas != nil {
+			copies = *s.Deploy.Replicas
+		}
+		if copies > 1 {
+			shared := false
+			for _, v := range spec.Volumes {
+				shared = shared || v.From != ""
+			}
+			switch {
+			case spec.Advanced != nil && spec.Advanced.HostNetwork:
+				warn("%s: runs one copy (it uses the server's network)", n)
+			case shared:
+				warn("%s: runs one copy (it shares a volume with another service, and copies run on other servers)", n)
+			default:
+				if copies > pods.MaxReplicas {
+					warn("%s: %d replicas asked; runs %d", n, copies, pods.MaxReplicas)
+					copies = pods.MaxReplicas
+				}
+				spec.Replicas = copies
+				if len(spec.Volumes) > 0 {
+					warn("%s: runs %d copies spread over the servers; each has its own volumes", n, copies)
+				}
+			}
 		}
 		if len(s.SecurityOpt) > 0 || s.Pid == "host" || s.Ipc == "host" {
 			note("security options and host pid/ipc are ignored")
@@ -642,6 +667,22 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 		}
 		p.Spec = spec
 		plan.Pods = append(plan.Pods, p)
+	}
+	// A service whose volume another service uses runs one copy: the copies
+	// would each have their own volume, which the other service never sees.
+	lent := map[string]bool{}
+	for _, pp := range plan.Pods {
+		for _, v := range pp.Spec.Volumes {
+			if v.From != "" {
+				lent[v.From] = true
+			}
+		}
+	}
+	for i := range plan.Pods {
+		if sp := &plan.Pods[i].Spec; sp.Replicas > 1 && lent[sp.Name] {
+			warn("%s: runs one copy (another service uses its volume)", plan.Pods[i].Service)
+			sp.Replicas = 0
+		}
 	}
 	for _, ref := range envFileRefs(src.Compose) {
 		if _, ok := src.Files[ref]; !ok && !(ref == ".env" && src.DotEnv != "") {

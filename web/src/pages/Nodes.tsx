@@ -19,7 +19,7 @@ import {
   Tabs,
   useToast,
 } from '../components'
-import { IconActivity, IconAdd, IconEdit, IconLock, IconMore, IconNodes, IconUnlock, IconWarning } from '../icons'
+import { IconActivity, IconAdd, IconEdit, IconLock, IconMore, IconNodes, IconRoute, IconUnlock, IconWarning } from '../icons'
 import { api, errorMessage } from '../lib/api'
 import { relativeTime } from '../lib/format'
 import { formatMB, isMissingRoute, podPath, usePods, useNodes, wk } from '../lib/pods'
@@ -28,6 +28,7 @@ import type { JoinToken, NodeView, Pod } from '../lib/workloads'
 import { PhaseBadge } from '../features/pods/bits'
 import { MetricsPanel } from '../features/metrics/MetricsPanel'
 import { PendingJoins, SetupScriptForm, SetupScripts } from '../features/nodes/Provisioning'
+import { DrainDialog, DrainStatus } from '../features/nodes/Drain'
 
 export function Nodes() {
   const authz = useAuthz()
@@ -91,6 +92,8 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
   const qc = useQueryClient()
   const toast = useToast()
   const [renaming, setRenaming] = useState(false)
+  const [draining, setDraining] = useState(false)
+  const [labelling, setLabelling] = useState(false)
   const patch = useMutation({
     mutationFn: (body: Record<string, unknown>) => api<{ node: NodeView }>(`/nodes/${encodeURIComponent(n.id)}`, { method: 'PATCH', body }),
     onSuccess: () => qc.invalidateQueries({ queryKey: wk.nodes }),
@@ -116,6 +119,17 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
             {osLine || hw.hostname}
             {meshLabel(n) && <span className="muted"> · {meshLabel(n)}</span>}
           </div>
+          {Object.keys(n.labels ?? {}).length > 0 && (
+            <div className="row" style={{ ['--gap' as string]: '4px', marginTop: 4 }}>
+              {Object.entries(n.labels ?? {}).map(([k, v]) => (
+                <Badge key={k}>
+                  <span className="mono">
+                    {k}={v}
+                  </span>
+                </Badge>
+              ))}
+            </div>
+          )}
         </div>
         <Button size="sm" variant="ghost" icon={IconActivity} onClick={() => setHistory(true)}>
           History
@@ -126,14 +140,17 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
             trigger={(t) => <Button {...t} variant="ghost" size="sm" iconOnly icon={IconMore} aria-label={`Actions for ${n.name}`} />}
             items={[
               { label: 'Rename', icon: IconEdit, onSelect: () => setRenaming(true) },
+              { label: 'Labels…', icon: IconEdit, onSelect: () => setLabelling(true) },
               n.cordoned
                 ? { label: 'Allow new pods', icon: IconUnlock, onSelect: () => patch.mutate({ cordoned: false }) }
                 : { label: 'Stop scheduling new pods', icon: IconLock, onSelect: () => patch.mutate({ cordoned: true }) },
+              { label: 'Move all pods away…', icon: IconRoute, onSelect: () => setDraining(true), hidden: !n.online || pods.length === 0 },
             ]}
           />
         )}
       </div>
 
+      <DrainStatus node={n} />
       <div className="node-card__body">
         <div className="node-spec">
           <span className="node-spec__label">CPU</span>
@@ -200,6 +217,8 @@ function NodeCard({ node: n, pods, canManage }: { node: NodeView; pods: Pod[]; c
       <div className="node-card__foot muted">
         Version {n.version || 'unknown'}, joined {relativeTime(n.joinedAt).toLowerCase()}
       </div>
+      {draining && <DrainDialog node={n} onClose={() => setDraining(false)} />}
+      {labelling && <LabelsDialog node={n} onClose={() => setLabelling(false)} onSave={(labels) => patch.mutateAsync({ labels })} />}
       {renaming && <RenameDialog node={n} onClose={() => setRenaming(false)} onSave={(name) => patch.mutateAsync({ name })} />}
       {history && (
         <Dialog open wide onClose={() => setHistory(false)} title={`${n.name}: usage history`}>
@@ -379,4 +398,54 @@ function meshLabel(n: NodeView): string {
   if (n.self || !p) return ''
   const label = meshPaths[p] ?? p
   return n.peer?.rttMs ? `${label}, ${Math.round(n.peer.rttMs)} ms` : label
+}
+
+function LabelsDialog({ node, onClose, onSave }: { node: NodeView; onClose: () => void; onSave: (labels: Record<string, string>) => Promise<unknown> }) {
+  const [text, setText] = useState(
+    Object.entries(node.labels ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', '),
+  )
+  const [busy, setBusy] = useState(false)
+  const parts = text.split(/[,\s]+/).filter(Boolean)
+  const bad = parts.some((p) => !/^[^=\s]+=/.test(p))
+  return (
+    <Dialog
+      open
+      onClose={() => !busy && onClose()}
+      title={`Labels of ${node.name}`}
+      description="Pods can require labels to run only on matching servers (Placement in a pod's settings)."
+      onSubmit={async () => {
+        if (bad) return
+        const labels: Record<string, string> = {}
+        for (const p of parts) {
+          const i = p.indexOf('=')
+          labels[p.slice(0, i)] = p.slice(i + 1)
+        }
+        setBusy(true)
+        try {
+          await onSave(labels)
+          onClose()
+        } catch {
+          /* toast shown by mutation */
+        } finally {
+          setBusy(false)
+        }
+      }}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={busy} disabled={bad}>
+            Save labels
+          </Button>
+        </>
+      }
+    >
+      <Field label="Labels" hint="key=value, separated by commas, e.g. disk=ssd, region=eu." error={bad ? 'Write each label as key=value.' : undefined}>
+        <Input autoFocus mono value={text} onChange={(e) => setText(e.target.value)} placeholder="disk=ssd" />
+      </Field>
+    </Dialog>
+  )
 }

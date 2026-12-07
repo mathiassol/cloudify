@@ -68,6 +68,9 @@ type Module struct {
 	IsLocalIP  func(ip string) bool
 	// RemoteDial reaches pods hosted on other nodes.
 	RemoteDial PodDialer
+	// PeerAlive reports whether another server answers on the peer API
+	// (cluster module).
+	PeerAlive func(ctx context.Context, nodeID string) bool
 	// CFBase overrides the Cloudflare API base URL (tests).
 	CFBase string
 	// NoTunnel prevents starting cloudflared (setup wizard).
@@ -131,6 +134,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.dynDNSLoop(ctx)
 	go m.ensureTunnel(ctx)
 	go m.nodeTunnelLoop(ctx)
+	go m.livenessLoop(ctx)
 	return nil
 }
 

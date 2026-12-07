@@ -91,8 +91,28 @@ func (s *session) run(parent context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Until a session with this peer has run a while since startup, claim
+	// only our own changes that were on disk at startup: the peer then
+	// sends back any of ours we lost in a power cut (it skips what we have).
+	s.m.mu.Lock()
+	repaired := s.m.repaired[s.peer]
+	s.m.mu.Unlock()
+	if !repaired && s.m.bootSelf < vv[s.m.c.NodeID] {
+		vv[s.m.c.NodeID] = s.m.bootSelf
+	}
 	if err := s.send(ctx, syncMsg{Type: "hello", Node: s.m.c.NodeID, VV: vv}); err != nil {
 		return err
+	}
+	if !repaired {
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Minute):
+				s.m.mu.Lock()
+				s.m.repaired[s.peer] = true
+				s.m.mu.Unlock()
+			}
+		}()
 	}
 	changes, unsub := s.m.c.Store.Subscribe()
 	defer unsub()

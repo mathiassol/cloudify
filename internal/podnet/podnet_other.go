@@ -35,3 +35,5 @@ func (n *Network) SetPeers([][]net.IP) error             { return nil }
 func (n *Network) CreateTap(string) (string, error)      { return "", errUnsupported }
 func (n *Network) DeleteTap(string) error                { return nil }
 func NetnsPath(name string) string                       { return "" }
+
+func (n *Network) Traffic(string) (rx, tx uint64, ok bool) { return 0, 0, false }

@@ -252,9 +252,17 @@ type summary struct {
 
 // backup runs restic backup and returns its summary.
 func (r *repo) backup(ctx context.Context, host string, tags []string, paths []string) (*summary, error) {
+	return r.backupExcept(ctx, host, tags, paths, nil)
+}
+
+// backupExcept is backup leaving out paths matching the exclude patterns.
+func (r *repo) backupExcept(ctx context.Context, host string, tags []string, paths, exclude []string) (*summary, error) {
 	args := []string{"backup", "--json", "--host", host}
 	for _, t := range tags {
 		args = append(args, "--tag", t)
+	}
+	for _, e := range exclude {
+		args = append(args, "--exclude", e)
 	}
 	args = append(args, paths...)
 	ctx, cancel := context.WithCancel(ctx)

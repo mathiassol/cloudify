@@ -22,6 +22,7 @@ func podRes(r *http.Request) string { return "pod:" + chi.URLParam(r, "id") }
 // Routes mounts the pod API.
 func (m *Module) Routes(r chi.Router) {
 	m.projectRoutes(r)
+	m.quotaRoutes(r)
 	r.Route("/pods", func(r chi.Router) {
 		r.Use(authz.Authenticated)
 		r.Get("/", api.Handler(m.handleList))
@@ -155,6 +156,9 @@ func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
 	if spec.Start != nil && !*spec.Start {
 		p.Desired = DesiredStopped
 	}
+	if err := m.checkQuotas(p, nil); err != nil {
+		return nil, err
+	}
 	if err := m.pods.Put(p.Name, p); err != nil {
 		return nil, err
 	}
@@ -182,12 +186,51 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) schedule(spec Spec) (string, error) {
 	all := m.nodes.List()
 	podsByNode := map[string]int{}
-	if l, err := m.pods.List(); err == nil {
-		for _, p := range l {
-			podsByNode[p.Node] += p.MemoryMB
-		}
+	l, _ := m.pods.List()
+	for _, p := range l {
+		podsByNode[p.Node] += p.MemoryMB
+	}
+	if spec.Node == "" && spec.Placement != nil && spec.Placement.Spread != "" {
+		return PickSpread(spec, all, podsByNode, SpreadCounts(l, spec.Placement.Spread), time.Now())
 	}
 	return Pick(spec, all, podsByNode, time.Now())
+}
+
+// SpreadCounts counts the pods of a spread group per server.
+func SpreadCounts(all []Pod, group string) map[string]int {
+	out := map[string]int{}
+	for _, p := range all {
+		if p.Placement != nil && p.Placement.Spread == group {
+			out[p.Node]++
+		}
+	}
+	return out
+}
+
+// PickSpread is Pick preferring the servers with the fewest pods counted.
+func PickSpread(spec Spec, all []nodes.Node, reservedMB, counts map[string]int, now time.Time) (string, error) {
+	sorted := append([]nodes.Node(nil), all...)
+	sort.SliceStable(sorted, func(i, j int) bool { return counts[sorted[i].ID] < counts[sorted[j].ID] })
+	for i := 0; i < len(sorted); {
+		j := i
+		for j < len(sorted) && counts[sorted[j].ID] == counts[sorted[i].ID] {
+			j++
+		}
+		if id, err := Pick(spec, sorted[i:j], reservedMB, now); err == nil {
+			return id, nil
+		}
+		i = j
+	}
+	return Pick(spec, all, reservedMB, now)
+}
+
+func labelList(l map[string]string) string {
+	var out []string
+	for k, v := range l {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return strings.Join(out, ", ")
 }
 
 // Pick chooses the best node: explicit choice, else the online, uncordoned
@@ -209,6 +252,9 @@ func Pick(spec Spec, all []nodes.Node, reservedMB map[string]int, now time.Time)
 				if !supports(n) {
 					return "", api.BadRequest("node %s cannot run %s pods", n.Name, spec.Isolation)
 				}
+				if !spec.Placement.Allows(n.Labels) {
+					return "", api.BadRequest("server %s lacks the labels the pod needs (%s)", n.Name, labelList(spec.Placement.Labels))
+				}
 				return n.ID, nil
 			}
 		}
@@ -216,7 +262,7 @@ func Pick(spec Spec, all []nodes.Node, reservedMB map[string]int, now time.Time)
 	}
 	best, bestFree := "", -1<<31
 	for _, n := range all {
-		if n.Cordoned || !n.Online(now) || !supports(n) {
+		if n.Cordoned || !n.Online(now) || !supports(n) || !spec.Placement.Allows(n.Labels) {
 			continue
 		}
 		free := n.Hardware.MemoryMB - reservedMB[n.ID]
@@ -225,6 +271,9 @@ func Pick(spec Spec, all []nodes.Node, reservedMB map[string]int, now time.Time)
 		}
 	}
 	if best == "" {
+		if spec.Placement != nil && len(spec.Placement.Labels) > 0 {
+			return "", api.E(http.StatusUnprocessableEntity, "no_node", "no online server has the labels %s and can run %s pods", labelList(spec.Placement.Labels), spec.Isolation)
+		}
 		return "", api.E(http.StatusUnprocessableEntity, "no_node", "no online node can run %s pods", spec.Isolation)
 	}
 	return best, nil
@@ -234,6 +283,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 	p, err := m.getPod(r)
 	if err != nil {
 		return err
+	}
+	if err := replicaGuard(*p); err != nil {
+		return api.E(http.StatusConflict, "replica_copy", "%s", err.Error())
 	}
 	var spec Spec
 	if err := api.Decode(r, &spec); err != nil {
@@ -279,6 +331,9 @@ func (m *Module) Update(spec Spec) (*Pod, bool, error) {
 	}
 	np := *p
 	spec.apply(&np)
+	if err := m.checkQuotas(np, p); err != nil {
+		return nil, false, err
+	}
 	restart := runtimeChanged(p, &np)
 	if restart {
 		np.Generation = int64(m.c.Store.Clock().Now())
@@ -296,11 +351,19 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := replicaGuard(*p); err != nil {
+		return api.E(http.StatusConflict, "replica_copy", "%s", err.Error())
+	}
 	if users := m.volumeUsers(p.Name); len(users) > 0 {
 		return api.E(http.StatusConflict, "volume_in_use", "%s's volumes are shared with %s; delete those first", p.Name, strings.Join(users, ", "))
 	}
 	if err := m.pods.Delete(p.Name); err != nil {
 		return err
+	}
+	for _, c := range m.Instances(p.Name) {
+		if c.ReplicaOf == p.Name {
+			_ = m.pods.Delete(c.Name)
+		}
 	}
 	m.Kick()
 	m.c.Bus.Publish(coreEvent("pod.deleted", p))

@@ -342,3 +342,8 @@ func (n *Node) MeshIP() string {
 	}
 	return fmt.Sprintf("10.88.0.%d", n.SubnetIndex)
 }
+
+// SetCordoned marks a server as taking no new pods (or taking them again).
+func (m *Module) SetCordoned(id string, v bool) error {
+	return m.col.Patch(id, map[string]any{"cordoned": v})
+}

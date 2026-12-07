@@ -222,7 +222,7 @@ export function OverviewTab({ pod, deployed, onTab }: { pod: Pod; deployed: Depl
           )}
         </div>
       </div>
-      <MetricsPanel kind="pod" id={pod.name} />
+      <MetricsPanel kind="pod" id={pod.name} diskBudgetGB={pod.isolation !== 'vm' ? pod.diskGB : undefined} />
       {hint && <EndpointDialog open onClose={() => setHint(null)} pod={pod} hint={hint} />}
     </div>
   )

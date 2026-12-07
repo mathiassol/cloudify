@@ -52,16 +52,24 @@ type Snapshot struct {
 
 // Module implements core.Module.
 type Module struct {
-	c       *core.Core
-	log     *slog.Logger
-	col     store.Collection[Snapshot]
-	pods    *pods.Module
-	nodes   *nodes.Module
-	cluster *cluster.Module
-	dir     string
-	podDir  string
-	mu      sync.Map // pod -> *sync.Mutex
-	cancel  context.CancelFunc
+	c        *core.Core
+	log      *slog.Logger
+	col      store.Collection[Snapshot]
+	moves    store.Collection[Move]
+	drains   store.Collection[Drain]
+	replicas store.Collection[Replica]
+	pods     *pods.Module
+	nodes    *nodes.Module
+	cluster  *cluster.Module
+	dir      string
+	podDir   string
+	repDir   string
+	// prefetched: images pulled for replicas held here (image -> time).
+	prefetched sync.Map
+	repFails   sync.Map // pod -> failed replication cycles in a row
+	repFailing sync.Map // pods alerted as failing
+	mu         sync.Map // pod -> *sync.Mutex
+	cancel     context.CancelFunc
 }
 
 // New returns the module.
@@ -72,20 +80,27 @@ func (m *Module) Name() string { return "snapshots" }
 func (m *Module) Init(c *core.Core) error {
 	m.c, m.log = c, c.Log.With("module", "snapshots")
 	m.col = store.NewCollection[Snapshot](c.Store, "snapshots")
+	m.moves = store.NewCollection[Move](c.Store, "moves")
+	m.drains = store.NewCollection[Drain](c.Store, "drains")
+	m.replicas = store.NewCollection[Replica](c.Store, "replicas")
 	m.pods, _ = c.Module("pods").(*pods.Module)
 	m.nodes, _ = c.Module("nodes").(*nodes.Module)
 	m.cluster, _ = c.Module("cluster").(*cluster.Module)
 	if m.pods == nil || m.nodes == nil {
 		return errors.New("snapshots: pods and nodes modules required")
 	}
+	m.pods.DataCopier = m
 	m.dir = c.Cfg.DataPath("snapshots")
 	m.podDir = c.Cfg.DataPath("pods")
+	m.repDir = c.Cfg.DataPath("replication")
 	return nil
 }
 
 func (m *Module) Start(ctx context.Context) error {
 	ctx, m.cancel = context.WithCancel(ctx)
 	go m.loop(ctx)
+	go m.replicaLoop(ctx)
+	go m.failoverLoop(ctx)
 	return nil
 }
 
@@ -120,6 +135,18 @@ type manifest struct {
 
 // Take snapshots a local pod and replicates it per policy.
 func (m *Module) Take(ctx context.Context, podName, reason string) (*Snapshot, error) {
+	return m.take(ctx, podName, reason, true, false)
+}
+
+// TakeLocal takes a snapshot that stays on this server (moves and copies
+// fetch it themselves). With pause, a running container is frozen while its
+// volumes are read, so the copy is consistent (like a power cut, which
+// databases recover from).
+func (m *Module) TakeLocal(ctx context.Context, podName, reason string, pause bool) (*Snapshot, error) {
+	return m.take(ctx, podName, reason, false, pause)
+}
+
+func (m *Module) take(ctx context.Context, podName, reason string, replicate, pause bool) (*Snapshot, error) {
 	p, ok := m.pods.Get(podName)
 	if !ok {
 		return nil, api.ErrNotFound
@@ -155,6 +182,13 @@ func (m *Module) Take(ctx context.Context, podName, reason string) (*Snapshot, e
 	}
 	_, _ = tw.Write(mb)
 	base := filepath.Join(m.podDir, podName)
+	if pause && p.Isolation != rt.IsolationVM && p.Status.Phase == pods.PhaseRunning {
+		if pr, ok := m.pods.Pauser(p.Isolation); ok {
+			if err := pr.Pause(ctx, podName); err == nil {
+				defer func() { _ = pr.Resume(context.Background(), podName) }()
+			}
+		}
+	}
 	for _, v := range p.Volumes {
 		if v.From != "" {
 			continue // a shared volume belongs to the pod that owns it
@@ -196,8 +230,10 @@ func (m *Module) Take(ctx context.Context, podName, reason string) (*Snapshot, e
 		return nil, err
 	}
 	m.log.Info("snapshot taken", "pod", podName, "id", id, "size", st.Size())
-	m.replicate(ctx, &snap, policy(p).Copies)
-	m.prune(ctx, podName, policy(p).Keep)
+	if replicate {
+		m.replicate(ctx, &snap, policy(p).Copies)
+		m.prune(ctx, podName, policy(p).Keep)
+	}
 	return &snap, nil
 }
 
@@ -382,21 +418,54 @@ func (m *Module) Restore(ctx context.Context, snapID string) (*pods.Pod, error) 
 	if !ok {
 		return nil, api.ErrNotFound
 	}
+	spec, err := m.prepare(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	// Restoring a pod that lived on another server: bring its history along
+	// when that server still answers.
+	if cur, ok := m.pods.Get(s.Pod); ok && cur.Node != "" && cur.Node != m.c.NodeID {
+		hctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		m.pullHistory(hctx, s.Pod, cur.Node)
+		cancel()
+	}
+	if err := m.activate(&spec, pods.DesiredRunning, "restored from snapshot "+s.ID); err != nil {
+		return nil, err
+	}
+	// Running pods that borrow this pod's volumes still mount the replaced
+	// directories; restart them so they see the restored data.
+	for _, p := range m.pods.List() {
+		if p.Node != m.c.NodeID || p.Desired != pods.DesiredRunning {
+			continue
+		}
+		for _, v := range p.Volumes {
+			if v.From == s.Pod {
+				_ = m.pods.Act(p.Name, "restart")
+				break
+			}
+		}
+	}
+	m.log.Info("pod restored", "pod", s.Pod, "snapshot", s.ID)
+	return &spec, nil
+}
+
+// prepare fetches a snapshot and unpacks it into the pod's directory here,
+// stopping the pod first when it runs here (an in-place restore).
+func (m *Module) prepare(ctx context.Context, s Snapshot) (pods.Pod, error) {
+	var spec pods.Pod
 	lk := m.lock(s.Pod)
 	lk.Lock()
 	defer lk.Unlock()
 	if err := m.ensureLocal(ctx, &s); err != nil {
-		return nil, err
+		return spec, err
 	}
-	var spec pods.Pod
 	if err := json.Unmarshal(s.Spec, &spec); err != nil {
-		return nil, err
+		return spec, err
 	}
 	cur, exists := m.pods.Get(s.Pod)
-	// Stop the local instance first if the pod is here (in-place restore).
 	if exists && cur.Node == m.c.NodeID {
 		if err := m.pods.SetDesired(s.Pod, pods.DesiredStopped); err != nil {
-			return nil, err
+			return spec, err
 		}
 		m.pods.WaitStopped(ctx, s.Pod, 90*time.Second)
 	}
@@ -410,7 +479,7 @@ func (m *Module) Restore(ctx context.Context, snapID string) (*pods.Pod, error) 
 		_ = os.Remove(filepath.Join(base, "vm", "disk.qcow2"))
 	}
 	if err := extract(m.path(s.Pod, s.ID), base); err != nil {
-		return nil, fmt.Errorf("extract: %w", err)
+		return spec, fmt.Errorf("extract: %w", err)
 	}
 	for _, raw := range s.Secrets {
 		var doc map[string]any
@@ -420,16 +489,35 @@ func (m *Module) Restore(ctx context.Context, snapID string) (*pods.Pod, error) 
 			}
 		}
 	}
+	return spec, nil
+}
+
+// activate assigns a prepared pod to this server.
+func (m *Module) activate(spec *pods.Pod, desired, message string) error {
 	spec.Node = m.c.NodeID
-	spec.Desired = pods.DesiredRunning
+	spec.Desired = desired
 	spec.Generation = int64(m.c.Store.Clock().Now())
-	spec.Status = pods.Status{Phase: pods.PhasePending, UpdatedAt: time.Now().UTC(), Message: "restored from snapshot " + s.ID}
+	spec.Status = pods.Status{Phase: pods.PhasePending, UpdatedAt: time.Now().UTC(), Message: message}
 	spec.UpdatedAt = time.Now().UTC()
-	if err := m.pods.Restore(spec); err != nil {
-		return nil, err
+	return m.pods.Restore(*spec)
+}
+
+// HistoryPuller is a module that keeps per-pod history on the pod's server
+// (logs, metrics) and can copy it from another server.
+type HistoryPuller interface {
+	PullPodHistory(ctx context.Context, pod, from string) error
+}
+
+// pullHistory copies a pod's logs and metrics from another server; failures
+// only cost history, so they are logged.
+func (m *Module) pullHistory(ctx context.Context, pod, from string) {
+	for _, mod := range m.c.Modules() {
+		if hp, ok := mod.(HistoryPuller); ok {
+			if err := hp.PullPodHistory(ctx, pod, from); err != nil {
+				m.log.Warn("copy pod history", "pod", pod, "from", from, "module", mod.Name(), "err", err)
+			}
+		}
 	}
-	m.log.Info("pod restored", "pod", s.Pod, "snapshot", s.ID)
-	return &spec, nil
 }
 
 // ensureLocal fetches the archive from a peer if this node lacks a copy.
@@ -562,6 +650,9 @@ func (m *Module) Routes(r chi.Router) {
 	})
 	r.With(authz.Authenticated, authz.Require(pods.ActManage, podRes)).Post("/pods/{id}/restore", api.Handler(m.handleRestore))
 	r.With(authz.Authenticated).Delete("/snapshots/{snap}", api.Handler(m.handleDelete))
+	m.moveRoutes(r)
+	m.drainRoutes(r)
+	m.replicaRoutes(r)
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
@@ -699,6 +790,10 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 
 // PeerRoutes stores/serves archive copies for other nodes.
 func (m *Module) PeerRoutes(r chi.Router) {
+	m.movePeerRoutes(r)
+	m.copyPeerRoutes(r)
+	m.replicaPeerRoutes(r)
+	m.failoverPeerRoutes(r)
 	r.Put("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
 		pod := r.URL.Query().Get("pod")
 		if !api.ValidName(pod) || !api.ValidName(chi.URLParam(r, "id")) {

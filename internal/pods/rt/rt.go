@@ -236,3 +236,9 @@ type Jobs interface {
 type LocalImageLister interface {
 	ListLocalImages(ctx context.Context) ([]string, error)
 }
+
+// Pauser freezes a running workload briefly (crash-consistent snapshots).
+type Pauser interface {
+	Pause(ctx context.Context, name string) error
+	Resume(ctx context.Context, name string) error
+}

@@ -39,6 +39,13 @@ type Module struct {
 	dialing  map[string]bool
 	lastAddr map[string]string // node id -> address that worked
 	lastSync map[string]time.Time
+	// bootSelf is this server's own newest change on disk at startup. A
+	// power cut can lose the last commits here after peers received them;
+	// the first session with each peer asks for our own changes since
+	// bootSelf, so they come back (see session.run). repaired notes peers
+	// that already did.
+	bootSelf store.HLC
+	repaired map[string]bool
 
 	server  *http.Server
 	cancel  context.CancelFunc
@@ -50,7 +57,7 @@ type Module struct {
 // New returns the module.
 func New() *Module {
 	return &Module{sessions: map[string]map[*session]bool{}, dialing: map[string]bool{}, lastAddr: map[string]string{},
-		lastSync: map[string]time.Time{}, clients: map[string]*http.Client{}}
+		lastSync: map[string]time.Time{}, clients: map[string]*http.Client{}, repaired: map[string]bool{}}
 }
 
 func (m *Module) Name() string { return "cluster" }
@@ -73,11 +80,15 @@ func (m *Module) Init(c *core.Core) error {
 		return err
 	}
 	m.pki = pki
+	if vv, err := c.Store.VersionVector(); err == nil {
+		m.bootSelf = vv[c.NodeID]
+	}
 	if m.pods != nil {
 		m.pods.Forwarder = m
 	}
 	if m.edge != nil {
 		m.edge.RemoteDial = m.RemoteDial
+		m.edge.PeerAlive = m.PeerAlive
 	}
 	m.nodes.PeerStatus = m.PeerStatus
 	return nil

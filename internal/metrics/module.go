@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
 
 // SampleEvery is how often counters are read (shortened in tests).
@@ -23,14 +25,20 @@ var SampleEvery = 15 * time.Second
 
 // Module collects and serves metrics history.
 type Module struct {
-	c       *core.Core
-	log     *slog.Logger
-	db      *DB
-	pods    *pods.Module
-	cluster *cluster.Module
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	cpus    int
+	c           *core.Core
+	log         *slog.Logger
+	db          *DB
+	pods        *pods.Module
+	cluster     *cluster.Module
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	cpus        int
+	podDisk     sync.Map // pod -> bytes in its volumes (measured every DiskEvery)
+	diskMu      sync.Mutex
+	diskAlerted sync.Map // pods over 90% of their disk budget
+	// received: pods whose history arrived from another server (time), so
+	// prune does not drop it before the pod is reassigned here.
+	received sync.Map
 }
 
 // New returns the module.
@@ -93,7 +101,9 @@ func (m *Module) collect(ctx context.Context) {
 	defer t.Stop()
 	var prevHost hostSample
 	var prevAt time.Time
-	prevPods := map[string]float64{} // pod -> cumulative CPU seconds
+	prevPods := map[string]float64{}  // pod -> cumulative CPU seconds
+	prevNet := map[string][2]uint64{} // pod -> received, sent bytes so far
+	var lastDisk time.Time
 	cur := &bucket{sum: map[string]float64{}, n: map[string]int{}}
 	lastPrune := time.Now()
 	for {
@@ -144,6 +154,16 @@ func (m *Module) collect(ctx context.Context) {
 					cur.add(prefix+"cpu", (st.CPUSeconds-prev)/dt) // cores in use
 				}
 				prevPods[p.Name] = st.CPUSeconds
+				if rx, tx, ok := m.pods.LocalTraffic(p.Name); ok {
+					if prev, ok := prevNet[p.Name]; ok && dt > 0 && rx >= prev[0] && tx >= prev[1] {
+						cur.add(prefix+"rx", float64(rx-prev[0])/dt)
+						cur.add(prefix+"tx", float64(tx-prev[1])/dt)
+					}
+					prevNet[p.Name] = [2]uint64{rx, tx}
+				}
+				if d, ok := m.podDisk.Load(p.Name); ok {
+					cur.add(prefix+"disk", d.(float64))
+				}
 				cur.add(prefix+"mem", float64(st.MemoryBytes))
 				if st.MemoryLimit > 0 && st.MemoryLimit < 1<<60 {
 					cur.add(prefix+"memLimit", float64(st.MemoryLimit))
@@ -152,7 +172,14 @@ func (m *Module) collect(ctx context.Context) {
 			for name := range prevPods {
 				if !seen[name] {
 					delete(prevPods, name)
+					delete(prevNet, name)
 				}
+			}
+			// Volume sizes take a walk over the files: every ten minutes, in
+			// the background.
+			if now.Sub(lastDisk) > DiskEvery {
+				lastDisk = now
+				go m.measureDisks()
 			}
 		}
 		prevHost, prevAt = host, now
@@ -192,8 +219,15 @@ func (m *Module) prune(now time.Time) {
 		var s string
 		if rows.Scan(&s) == nil {
 			if parts := strings.SplitN(s, ":", 3); len(parts) == 3 {
-				if _, ok := m.pods.Get(parts[1]); !ok {
+				p, ok := m.pods.Get(parts[1])
+				switch {
+				case !ok:
 					gone[parts[1]] = true
+				case p.Node != "" && p.Node != m.c.NodeID:
+					// Moved away; the new server took the history along.
+					if t, ok := m.received.Load(parts[1]); !ok || time.Since(t.(time.Time)) > time.Hour {
+						gone[parts[1]] = true
+					}
 				}
 			}
 		}
@@ -262,4 +296,57 @@ func (m *Module) handlePod(w http.ResponseWriter, r *http.Request) error {
 		return api.ErrNotFound
 	}
 	return m.serve(w, r, p.Node, "pod:"+p.Name+":")
+}
+
+// DiskEvery is how often pod volume sizes are measured.
+var DiskEvery = 10 * time.Minute
+
+func (m *Module) measureDisks() {
+	if !m.diskMu.TryLock() {
+		return
+	}
+	defer m.diskMu.Unlock()
+	seen := map[string]bool{}
+	for _, p := range m.pods.List() {
+		if p.Node != m.c.NodeID {
+			continue
+		}
+		seen[p.Name] = true
+		m.podDisk.Store(p.Name, float64(m.pods.LocalDiskUsage(p)))
+	}
+	m.podDisk.Range(func(k, _ any) bool {
+		if !seen[k.(string)] {
+			m.podDisk.Delete(k)
+		}
+		return true
+	})
+	m.checkDiskBudgets()
+}
+
+// checkDiskBudgets alerts when a container pod's volumes outgrow its disk
+// budget (DiskGB). Containers share the server's disk, so the budget is
+// watched rather than enforced: you are told at 90%.
+func (m *Module) checkDiskBudgets() {
+	for _, p := range m.pods.List() {
+		if p.Node != m.c.NodeID || p.Isolation == rt.IsolationVM || p.DiskGB <= 0 {
+			continue
+		}
+		v, ok := m.podDisk.Load(p.Name)
+		if !ok {
+			continue
+		}
+		used, budget := v.(float64), float64(p.DiskGB)*(1<<30)
+		_, alerted := m.diskAlerted.Load(p.Name)
+		switch {
+		case used >= 0.9*budget && !alerted:
+			m.diskAlerted.Store(p.Name, true)
+			m.c.RaiseAlert(core.Alert{Kind: "pod.disk_budget", Severity: core.SeverityWarning, Key: "diskbudget:" + p.Name, Resource: "pod:" + p.Name,
+				Link: "/pods/" + p.Name, Title: fmt.Sprintf("%s uses %.1f of its %d GB disk budget", p.Name, used/(1<<30), p.DiskGB),
+				Message: "Raise the budget in its settings, or clean up its volumes. Cloudify does not stop the pod."})
+		case used < 0.85*budget && alerted:
+			m.diskAlerted.Delete(p.Name)
+			m.c.RaiseAlert(core.Alert{Kind: "pod.disk_ok", Severity: core.SeverityInfo, Key: "diskbudget:" + p.Name, Resolved: true, Resource: "pod:" + p.Name,
+				Link: "/pods/" + p.Name, Title: fmt.Sprintf("%s is back within its disk budget", p.Name)})
+		}
+	}
 }

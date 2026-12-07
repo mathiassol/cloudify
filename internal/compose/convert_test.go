@@ -290,3 +290,48 @@ services:
 		}
 	}
 }
+
+func TestReplicas(t *testing.T) {
+	p := plan(t, "x", Source{Compose: `
+services:
+  api:
+    image: nginx
+    deploy: {replicas: 3}
+  worker:
+    image: busybox
+    scale: 2
+    volumes: [cache:/cache]
+  files:
+    image: busybox
+    deploy: {replicas: 2}
+    volumes: [shared:/data]
+  reader:
+    image: busybox
+    volumes: [shared:/data]
+volumes: {cache: {}, shared: {}}
+`})
+	s := byService(p)
+	if s["api"].Spec.Replicas != 3 {
+		t.Errorf("api replicas = %d, want 3", s["api"].Spec.Replicas)
+	}
+	if s["worker"].Spec.Replicas != 2 {
+		t.Errorf("worker replicas = %d, want 2", s["worker"].Spec.Replicas)
+	}
+	// files and reader share a volume: neither runs copies.
+	if s["files"].Spec.Replicas > 1 || s["reader"].Spec.Replicas > 1 {
+		t.Errorf("a service sharing a volume runs copies: files %d, reader %d", s["files"].Spec.Replicas, s["reader"].Spec.Replicas)
+	}
+	// One of files/reader borrows the other's volume: whichever borrows runs one copy.
+	for _, n := range []string{"files", "reader"} {
+		sp := s[n].Spec
+		for _, v := range sp.Volumes {
+			if v.From != "" && sp.Replicas > 1 {
+				t.Errorf("%s borrows a volume but runs %d copies", n, sp.Replicas)
+			}
+		}
+	}
+	all := strings.Join(p.Warnings, "\n")
+	if !strings.Contains(all, "each has its own volumes") {
+		t.Errorf("no note about per-copy volumes:\n%s", all)
+	}
+}

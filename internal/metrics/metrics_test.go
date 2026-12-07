@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -70,5 +71,32 @@ func TestRange(t *testing.T) {
 	}
 	if _, _, err := Range("1y"); err == nil {
 		t.Error("1y accepted")
+	}
+}
+
+func TestExportImport(t *testing.T) {
+	a, err := OpenDB(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := OpenDB(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	_ = a.Write(60, map[string]float64{"pod:web:cpu": 1, "pod:webapp:cpu": 9, "node:cpu": 5})
+	_ = a.Write(120, map[string]float64{"pod:web:cpu": 2})
+	_ = b.Write(120, map[string]float64{"pod:web:cpu": 7}) // already here: kept
+	rows, err := a.Export("pod:web:")
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("export %v %v", rows, err)
+	}
+	if err := b.Import(rows); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := b.Query("pod:web:", ResMinute, time.Unix(0, 0))
+	if len(got["cpu"]) != 2 || got["cpu"][0].V != 1 || got["cpu"][1].V != 7 {
+		t.Fatalf("got %v", got)
 	}
 }

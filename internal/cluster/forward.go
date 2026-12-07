@@ -201,3 +201,14 @@ func PeerID(r *http.Request) string { id, _ := r.Context().Value(peerCtxKey{}).(
 
 // Connected reports whether a live link to nodeID exists.
 func (m *Module) Connected(nodeID string) bool { return m.connected(nodeID) }
+
+// PeerAlive reports whether a server answers on the peer API (any HTTP
+// answer counts, even from an older version without the route).
+func (m *Module) PeerAlive(ctx context.Context, nodeID string) bool {
+	resp, err := m.PeerDo(ctx, nodeID, http.MethodGet, "/peer/failover/ping", nil)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return true
+}

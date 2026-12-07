@@ -5,6 +5,7 @@ import {
   Badge,
   Button,
   Callout,
+  Checkbox,
   Dialog,
   EmptyState,
   Field,
@@ -327,8 +328,10 @@ function VariablesPanel({ project, env, canManage }: { project: Project; env: st
 function AddEnvironmentDialog({ project, onClose, onAdded }: { project: Project; onClose: () => void; onAdded: (env: string) => void }) {
   const [name, setName] = useState('staging')
   const [from, setFrom] = useState(project.environments[0] ?? '')
+  const [data, setData] = useState(false)
   const add = useMutation({
-    mutationFn: () => api(`/projects/${encodeURIComponent(project.id)}/environments`, { method: 'POST', body: { name: name.trim(), from } }),
+    mutationFn: () =>
+      api(`/projects/${encodeURIComponent(project.id)}/environments`, { method: 'POST', body: { name: name.trim(), from, data: !!from && data } }),
     onSuccess: () => onAdded(name.trim()),
   })
   const valid = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name.trim()) && !project.environments.includes(name.trim())
@@ -359,7 +362,7 @@ function AddEnvironmentDialog({ project, onClose, onAdded }: { project: Project;
         <Field label="Name">
           <Input mono value={name} onChange={(e) => setName(e.target.value.toLowerCase())} />
         </Field>
-        <Field label="Copy pods from" hint="Same images and settings, with empty data. Shared variables are copied too.">
+        <Field label="Copy pods from" hint="Same images and settings. Shared variables are copied too.">
           <Select value={from} onChange={(e) => setFrom(e.target.value)}>
             <option value="">Nothing (start empty)</option>
             {project.environments.map((e) => (
@@ -369,6 +372,14 @@ function AddEnvironmentDialog({ project, onClose, onAdded }: { project: Project;
             ))}
           </Select>
         </Field>
+        {from && (
+          <Checkbox
+            checked={data}
+            onChange={setData}
+            label="Copy the data too"
+            description={`Each copy gets a snapshot of its original’s volumes and runs on the same server. ${from} keeps running; each pod is paused for a moment while its data is read.`}
+          />
+        )}
       </div>
     </Dialog>
   )

@@ -29,7 +29,20 @@ const cores = (v: number) => (v < 0.1 ? `${Math.round(v * 1000) / 10}%` : `${v.t
 const last = (s?: TimePoint[]) => (s && s.length ? s[s.length - 1].v : undefined)
 
 /** CPU, memory, disk and network history of a server or a pod. */
-export function MetricsPanel({ kind, id, title = 'Usage history', flush }: { kind: 'node' | 'pod'; id: string; title?: string; flush?: boolean }) {
+export function MetricsPanel({
+  kind,
+  id,
+  title = 'Usage history',
+  flush,
+  diskBudgetGB,
+}: {
+  kind: 'node' | 'pod'
+  id: string
+  title?: string
+  flush?: boolean
+  /** A container pod's disk budget, drawn on its volumes chart. */
+  diskBudgetGB?: number
+}) {
   const [range, setRange] = useState<RangeKey>('24h')
   const q = useQuery({
     queryKey: ['metrics', kind, id, range],
@@ -82,6 +95,26 @@ export function MetricsPanel({ kind, id, title = 'Usage history', flush }: { kin
         reference={last(s.memLimit) ? { value: last(s.memLimit)!, label: `limit ${formatBytes(last(s.memLimit)!)}` } : undefined}
         series={[{ key: 'mem', label: 'Memory', points: s.mem ?? [], color: 'var(--chart-1)' }]}
       />
+      {(s.rx?.length ?? 0) > 0 && (
+        <TimeChart
+          title="Network"
+          {...common}
+          format={rate}
+          series={[
+            { key: 'rx', label: 'In', points: s.rx ?? [], color: 'var(--chart-1)' },
+            { key: 'tx', label: 'Out', points: s.tx ?? [], color: 'var(--chart-2)' },
+          ]}
+        />
+      )}
+      {(s.disk?.length ?? 0) > 0 && (
+        <TimeChart
+          title="Volumes"
+          {...common}
+          format={(v) => formatBytes(v)}
+          reference={diskBudgetGB ? { value: diskBudgetGB * 2 ** 30, label: `budget ${diskBudgetGB} GB` } : undefined}
+          series={[{ key: 'disk', label: 'Volumes', points: s.disk ?? [], color: 'var(--chart-1)' }]}
+        />
+      )}
     </div>
   )
 

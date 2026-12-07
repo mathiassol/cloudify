@@ -90,12 +90,23 @@ type Pod struct {
 	Snapshots      *SnapshotPolicy   `json:"snapshots,omitempty"`
 	HealthCheck    *HealthCheck      `json:"healthCheck,omitempty"`
 	Health         *HealthState      `json:"health,omitempty"` // written by the pod's server
-	Desired        string            `json:"desired"`
-	Generation     int64             `json:"generation"`
-	Status         Status            `json:"status"`
-	CreatedAt      time.Time         `json:"createdAt"`
-	CreatedBy      string            `json:"createdBy,omitempty"`
-	UpdatedAt      time.Time         `json:"updatedAt"`
+	// Replicas is how many copies of the pod run (0 and 1 mean one). The
+	// extra copies are pods of their own named <name>-r2, <name>-r3, ...
+	// with ReplicaOf set; Cloudify creates, updates and removes them.
+	Replicas  int        `json:"replicas,omitempty"`
+	ReplicaOf string     `json:"replicaOf,omitempty"`
+	Placement *Placement `json:"placement,omitempty"`
+	// Surge marks a zero-downtime update of a single-copy pod in progress:
+	// a temporary second copy serves while the pod restarts with Pending.
+	Surge      bool      `json:"surge,omitempty"`
+	Pending    *Spec     `json:"pending,omitempty"`
+	SurgeAt    int64     `json:"surgeAt,omitempty"` // unix seconds the surge began
+	Desired    string    `json:"desired"`
+	Generation int64     `json:"generation"`
+	Status     Status    `json:"status"`
+	CreatedAt  time.Time `json:"createdAt"`
+	CreatedBy  string    `json:"createdBy,omitempty"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // Resource is the authz resource string.
@@ -139,6 +150,10 @@ type Spec struct {
 	HealthCheck    *HealthCheck      `json:"healthCheck,omitempty"`
 	Template       string            `json:"template,omitempty"`
 	TemplateParams map[string]any    `json:"templateParams,omitempty"`
+	// Replicas runs this many copies spread over the servers (default one).
+	Replicas int `json:"replicas,omitempty"`
+	// Placement says which servers the pod may run on.
+	Placement *Placement `json:"placement,omitempty"`
 	// Start defaults to true.
 	Start *bool `json:"start,omitempty"`
 }
@@ -303,6 +318,32 @@ func (s *Spec) Normalize() error {
 			s.Aliases[i] = a
 		}
 	}
+	if s.Replicas < 0 || s.Replicas > MaxReplicas {
+		return api.BadRequest("replicas must be 1 to %d", MaxReplicas)
+	}
+	if s.Placement != nil {
+		for k := range s.Placement.Labels {
+			if k == "" || strings.ContainsAny(k, " =") {
+				return api.BadRequest("placement label %q is not a valid name", k)
+			}
+		}
+		if s.Placement.Spread != "" && !api.ValidName(s.Placement.Spread) {
+			return api.BadRequest("spread group must be a DNS label")
+		}
+		if len(s.Placement.Labels) == 0 && !s.Placement.Pin && s.Placement.Spread == "" {
+			s.Placement = nil
+		}
+	}
+	if s.Replicas > 1 && s.Isolation == rt.IsolationVM {
+		return api.BadRequest("VM pods run as a single copy")
+	}
+	if s.Replicas > 1 {
+		for _, v := range s.Volumes {
+			if v.From != "" {
+				return api.BadRequest("a pod with copies cannot use another pod's volume (%s from %s): copies run on other servers", v.Name, v.From)
+			}
+		}
+	}
 	if s.HealthCheck != nil {
 		if err := s.HealthCheck.Normalize(); err != nil {
 			return api.BadRequest("health check: %s", err.Error())
@@ -323,10 +364,40 @@ func (s *Spec) apply(p *Pod) {
 	p.CPU, p.MemoryMB, p.DiskGB = s.CPU, s.MemoryMB, s.DiskGB
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
-	p.HealthCheck = s.HealthCheck
+	p.HealthCheck, p.Replicas, p.Placement = s.HealthCheck, s.Replicas, s.Placement
 	p.Project, p.Environment, p.Aliases = s.Project, s.Environment, s.Aliases
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
 }
+
+// Placement says which servers a pod may run on.
+type Placement struct {
+	// Labels are server labels its server must have (e.g. disk=ssd).
+	Labels map[string]string `json:"labels,omitempty"`
+	// Pin keeps the pod on its server: draining a server and automatic
+	// failover leave it there (moving it by hand still works).
+	Pin bool `json:"pin,omitempty"`
+	// Spread names a group: pods of the same group prefer different servers.
+	Spread string `json:"spread,omitempty"`
+}
+
+// Allows reports whether a server's labels satisfy the placement.
+func (pl *Placement) Allows(labels map[string]string) bool {
+	if pl == nil {
+		return true
+	}
+	for k, v := range pl.Labels {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// Pinned reports whether a pod stays on its server.
+func (p *Pod) Pinned() bool { return p.Placement != nil && p.Placement.Pin }
+
+// MaxReplicas caps the copies of one pod.
+const MaxReplicas = 20
 
 // DefaultEnvironment is a project's first environment.
 const DefaultEnvironment = "production"

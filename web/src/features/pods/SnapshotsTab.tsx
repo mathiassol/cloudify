@@ -24,6 +24,7 @@ import { formatDateTime, pluralise, relativeTime } from '../../lib/format'
 import { formatBytes, podPath, podToSpec, useNodes, wk } from '../../lib/pods'
 import { useAuthz } from '../../lib/session'
 import type { NodeView, Pod, Snapshot, SnapshotPolicy } from '../../lib/workloads'
+import { ReplicationPanel } from './ReplicationPanel'
 
 interface SnapshotsResponse {
   snapshots: Snapshot[]
@@ -173,6 +174,7 @@ export function SnapshotsTab({ pod }: { pod: Pod }) {
           />
         )}
       </Panel>
+      <ReplicationPanel pod={pod} nodes={nodes.data} canManage={canManage} />
       {q.data && <PolicyPanel key={JSON.stringify(q.data.policy)} pod={pod} policy={q.data.policy} nodes={nodes.data} canManage={canManage} />}
       {restoring && <RestoreDialog pod={pod} snapshot={restoring} snapshots={list} nodes={nodes.data} nodeName={nodeName} onClose={() => setRestoring(null)} />}
       {confirmNode}

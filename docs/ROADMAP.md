@@ -153,6 +153,38 @@ control plane. These need two or more servers, which we now have.
 Done when: you pull the plug on one server and a replicated app is back on the other within
 a minute, with no manual steps.
 
+Progress (lab-verified; the real cluster's second server is left alone while another agent works on it):
+- 4.1 and 4.2 (`cloudify pods move`, `cloudify nodes drain`, Move and "Move all pods away" in the console):
+  - A move stops the pod, copies its volumes, logs and metrics history, and starts it on the other server. Pods sharing a volume move together; a stopped pod stays stopped. If anything fails before the switch, the pod starts again where it was.
+  - A dry run shows the data size first.
+  - `cloudify projects env add … --with-data` copies an environment with its data.
+  - Verified by `test/e2e/move-e2e.sh`: Postgres rows, logs and metrics survive a move, the old server drops its copy, and a drained server ends empty and cordoned.
+- 4.3 and 4.4 (`cloudify replication`, and a "Copy on another server" panel in a pod's Snapshots tab):
+  - Changed 1 MiB chunks are copied every few minutes. The pod pauses for milliseconds at the end of each copy, so the copy is consistent. The copy's server pre-pulls the image.
+  - With failover on, a pod with volumes starts from its copy when its server is gone, and a pod without volumes starts elsewhere.
+  - A majority of servers (or Cloudflare, with two servers) must agree the server is gone, and a cut-off server stops its failover pods first.
+  - Verified by `test/e2e/failover-e2e.sh` on three servers:
+    - Postgres is back with every row 46–51 s after its server is switched off.
+    - Copying resumes to the third server.
+    - A cut-off server fences in 17 s, before the 30 s takeover.
+- 4.5 (`--replicas`, and Copies in a pod's settings):
+  - Copies are spread over servers and endpoints balance over the healthy ones. Changes roll one copy at a time, and copies on a lost server start elsewhere.
+  - Compose `deploy.replicas` and `scale` map to copies.
+  - Compose services without volumes update without downtime: a temporary copy serves while they restart.
+  - Verified by `test/e2e/replicas-e2e.sh`.
+- 4.6: pods can require server labels (`--needs-label`, `cloudify nodes label`), be pinned (drain and failover leave them alone) or join a spread group.
+  - Quotas per user or project (`cloudify quotas`, Settings → Quotas) cap pods, CPU, memory and disk budgets.
+  - A container pod's disk budget alerts at 90%.
+  - The usage history shows per-pod network traffic and volume size.
+
+Still open from Phase 4 (placed here so they are not lost):
+- Continuous replication of VM pods (they keep using snapshots: a VM disk would need dirty-block tracking).
+- Failover for pods that share volumes (they must move as a group; today failover is refused for them).
+- Two-server failover is verified only with the majority rule on three lab servers; the Cloudflare witness for two servers needs a run against real Cloudflare.
+- Moves with near-zero downtime: copy while running using replication, then stop and copy only the last changes.
+- UDP endpoints of a pod with copies go to the original only.
+- Disk budgets are watched, not enforced: enforcing needs filesystem project quotas.
+
 ## Phase 5: Networking polish
 
 | # | Feature | What it means | Effort |

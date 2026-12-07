@@ -298,9 +298,14 @@ func (m *Module) housekeeping(now time.Time) {
 			}
 		}
 		enforce(dir, time.Duration(s.RetentionDays)*24*time.Hour, int64(s.MaxMBPerPod)<<20, now)
-		if len(days(dir)) == 0 {
-			if _, ok := m.pods.Get(e.Name()); !ok {
-				_ = os.RemoveAll(dir) // a deleted pod whose logs have expired
+		p, ok := m.pods.Get(e.Name())
+		if len(days(dir)) == 0 && !ok {
+			_ = os.RemoveAll(dir) // a deleted pod whose logs have expired
+		} else if ok && p.Node != "" && p.Node != m.c.NodeID {
+			// The pod moved away and its new server pulled the logs. Wait an
+			// hour so a pull in progress here (this server receiving) is safe.
+			if fi, err := os.Stat(dir); err == nil && now.Sub(fi.ModTime()) > time.Hour {
+				_ = os.RemoveAll(dir)
 			}
 		}
 	}

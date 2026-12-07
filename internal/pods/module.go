@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -53,6 +54,11 @@ type SecretResolver interface {
 	Resolve(ctx context.Context, pod string, refs []SecretRef) (env map[string]string, files map[string][]byte, err error)
 }
 
+// DataCopier fills pod dst's own volumes with a consistent copy of src's.
+type DataCopier interface {
+	CopyData(ctx context.Context, src, dst string) error
+}
+
 // Forwarder proxies an API request to the node that owns a pod (cluster module).
 type Forwarder interface {
 	Forward(w http.ResponseWriter, r *http.Request, nodeID string)
@@ -72,8 +78,12 @@ type Module struct {
 	netErr   error
 	dnsUp    atomic.Bool // the pod name service is listening
 
-	Secrets    SecretResolver
-	Forwarder  Forwarder
+	Secrets   SecretResolver
+	Forwarder Forwarder
+	// DataCopier copies a pod's volume data into another pod on the same
+	// server (snapshots module); used to copy environments with data.
+	DataCopier DataCopier
+	fenced     sync.Map        // pod -> true while fenced (see SetFenced)
 	Registries rt.RegistryAuth // registry logins (registries module)
 	// LocalImages fetches images built in the cluster from other servers
 	// (builds module).
@@ -163,6 +173,7 @@ func (m *Module) Start(ctx context.Context) error {
 	m.wg.Add(1)
 	go m.loop(ctx)
 	go m.healthLoop(ctx)
+	go m.replicaLoop(ctx)
 	return nil
 }
 
@@ -278,10 +289,18 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 		return
 	}
 	upToDate := st.Generation == p.Generation
-	switch p.Desired {
+	desired, fenced := p.Desired, m.Fenced(p.Name)
+	if fenced {
+		desired = DesiredStopped
+	}
+	switch desired {
 	case DesiredStopped:
 		if st.Phase == rt.PhaseRunning {
-			if err := r.Stop(ctx, p.Name, 30*time.Second); err != nil {
+			grace := 30 * time.Second
+			if fenced {
+				grace = 5 * time.Second // another server may start it any moment
+			}
+			if err := r.Stop(ctx, p.Name, grace); err != nil {
 				m.setStatus(p, Status{Phase: PhaseFailed, Message: "stop: " + err.Error()})
 				return
 			}
@@ -289,7 +308,11 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 		if !upToDate && st.Phase != rt.PhaseMissing {
 			_ = r.Remove(ctx, p.Name)
 		}
-		m.setStatus(p, Status{Phase: PhaseStopped, IP: p.Status.IP, ObservedGeneration: p.Generation, Restarts: p.Status.Restarts})
+		msg := ""
+		if fenced {
+			msg = "stopped: this server lost contact with the cluster, and the pod may start elsewhere (failover)"
+		}
+		m.setStatus(p, Status{Phase: PhaseStopped, IP: p.Status.IP, ObservedGeneration: p.Generation, Restarts: p.Status.Restarts, Message: msg})
 		return
 	default:
 		if st.Phase == rt.PhaseRunning && upToDate {
@@ -514,4 +537,68 @@ func (m *Module) JobRuntime() (rt.Jobs, bool) {
 	}
 	j, ok := r.(rt.Jobs)
 	return j, ok
+}
+
+// Pauser returns the pause/resume operations for an isolation level here.
+func (m *Module) Pauser(isolation string) (rt.Pauser, bool) {
+	r, err := m.runtime(isolation)
+	if err != nil {
+		return nil, false
+	}
+	p, ok := r.(rt.Pauser)
+	return p, ok
+}
+
+// SetFenced stops (or lets run again) a local pod without changing its
+// desired state: a server cut off from the cluster stops pods that another
+// server may start from their copy (failover), so two never run at once.
+func (m *Module) SetFenced(name string, on bool) {
+	if on {
+		if _, was := m.fenced.LoadOrStore(name, true); !was {
+			m.log.Warn("pod fenced: lost contact with the cluster", "pod", name)
+		}
+	} else if _, was := m.fenced.LoadAndDelete(name); was {
+		m.log.Info("pod unfenced", "pod", name)
+	}
+	m.Kick()
+}
+
+// Fenced reports whether a pod is fenced here.
+func (m *Module) Fenced(name string) bool {
+	_, ok := m.fenced.Load(name)
+	return ok
+}
+
+// LocalTraffic returns the bytes a local pod received and sent so far.
+func (m *Module) LocalTraffic(name string) (rx, tx uint64, ok bool) {
+	if m.net == nil {
+		return 0, 0, false
+	}
+	return m.net.Traffic(name)
+}
+
+// LocalDiskUsage returns the bytes in a local pod's own volumes (and VM
+// disk). It walks the files, so call it sparingly.
+func (m *Module) LocalDiskUsage(p Pod) int64 {
+	base := filepath.Join(m.podDir, p.Name)
+	var n int64
+	walk := func(dir string) {
+		_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if fi, err := d.Info(); err == nil {
+					n += fi.Size()
+				}
+			}
+			return nil
+		})
+	}
+	for _, v := range p.Volumes {
+		if v.From == "" {
+			walk(filepath.Join(base, "volumes", v.Name))
+		}
+	}
+	if p.Isolation == rt.IsolationVM {
+		walk(filepath.Join(base, "vm"))
+	}
+	return n
 }

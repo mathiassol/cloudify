@@ -217,3 +217,39 @@ func (r *Runtime) ListLocalImages(ctx context.Context) ([]string, error) {
 	}
 	return out, nil
 }
+
+// Pause freezes a running container (its processes stop until Resume).
+func (r *Runtime) Pause(ctx context.Context, name string) error {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	cont, err := c.LoadContainer(ctx, name)
+	if err != nil {
+		return err
+	}
+	t, err := cont.Task(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return t.Pause(ctx)
+}
+
+// Resume continues a paused container.
+func (r *Runtime) Resume(ctx context.Context, name string) error {
+	ctx = ns(ctx)
+	c, err := r.cli()
+	if err != nil {
+		return err
+	}
+	cont, err := c.LoadContainer(ctx, name)
+	if err != nil {
+		return err
+	}
+	t, err := cont.Task(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return t.Resume(ctx)
+}

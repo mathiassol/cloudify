@@ -75,6 +75,10 @@ var proxies sync.Map // endpoint id -> *httputil.ReverseProxy
 
 func (m *Module) proxyHTTP(w http.ResponseWriter, r *http.Request, ep Endpoint) {
 	pod, ok := m.pods.Get(ep.Pod)
+	if ok && pod.Replicas > 1 {
+		m.proxyBalanced(w, r, ep)
+		return
+	}
 	if !ok || pod.Status.Phase != pods.PhaseRunning {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Retry-After", "10")
@@ -160,7 +164,7 @@ func (m *Module) refresh() {
 		}
 		// Pods on this node get kernel forwarding (survives cloudifyd restarts);
 		// pods elsewhere are relayed in userspace over the peer link.
-		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT && (p.Advanced == nil || !p.Advanced.HostNetwork) {
+		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT && (p.Advanced == nil || !p.Advanced.HostNetwork) && p.Replicas <= 1 {
 			rules = append(rules, dnatRule{Proto: e.Kind, Port: e.PublicPort, PodIP: p.Status.IP, PodPrt: e.Port})
 			dnatEPs = append(dnatEPs, e)
 			continue
@@ -275,7 +279,13 @@ func (m *Module) serveTCP(ln net.Listener, id string) {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			up, err := m.dialPod(ctx, p, "tcp", e.Port)
+			var up net.Conn
+			var err error
+			if p.Replicas > 1 {
+				up, err = m.dialAny(ctx, p.Name, "tcp", e.Port)
+			} else {
+				up, err = m.dialPod(ctx, p, "tcp", e.Port)
+			}
 			cancel()
 			if err != nil {
 				return

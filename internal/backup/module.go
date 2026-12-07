@@ -100,12 +100,17 @@ type Plan struct {
 	Mode string `json:"mode"`
 	// Dumps "auto" takes database dumps for known images; "off" backs up
 	// files only.
-	Dumps     string    `json:"dumps"`
-	PreHook   string    `json:"preHook,omitempty"`
-	PostHook  string    `json:"postHook,omitempty"`
-	Verify    bool      `json:"verify"` // weekly test restore
-	UpdatedAt time.Time `json:"updatedAt"`
-	UpdatedBy string    `json:"updatedBy,omitempty"`
+	Dumps    string `json:"dumps"`
+	PreHook  string `json:"preHook,omitempty"`
+	PostHook string `json:"postHook,omitempty"`
+	Verify   bool   `json:"verify"` // weekly test restore
+	// PointInTime ships the database's change log between backups so a
+	// restore can stop at any moment (PostgreSQL, MySQL, MariaDB).
+	PointInTime bool `json:"pointInTime,omitempty"`
+	// WindowDays is how far back the change log is kept (default 7).
+	WindowDays int       `json:"windowDays,omitempty"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+	UpdatedBy  string    `json:"updatedBy,omitempty"`
 }
 
 // Run is one backup, restore or verification (replicated).
@@ -500,7 +505,7 @@ func due(p Plan, last time.Time, now time.Time) bool {
 // loop starts due backups for pods on this server, runs weekly
 // verifications, and (on one server) maintains destinations.
 func (m *Module) loop(ctx context.Context) {
-	t := time.NewTicker(time.Minute)
+	t := time.NewTicker(loopEvery)
 	defer t.Stop()
 	running := map[string]bool{}
 	var mu sync.Mutex
@@ -520,6 +525,8 @@ func (m *Module) loop(ctx context.Context) {
 		}()
 	}
 	lastMaint := time.Time{}
+	lastShip := map[string]time.Time{}
+	lastCheck := map[string]time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -532,6 +539,30 @@ func (m *Module) loop(ctx context.Context) {
 			p, ok := m.pods.Get(pl.Pod)
 			if !ok || !pl.Enabled || p.Node != m.c.NodeID {
 				continue
+			}
+			// Point-in-time restore: keep the change log on and shipped.
+			if !pl.PointInTime {
+				if st, ok, _ := m.pitrStates().Get(pl.Pod); ok && st.Engine != "" {
+					plan := pl
+					start(pl.Pod+"#pitr", func() { m.disablePITR(ctx, plan) })
+				}
+			}
+			if pl.PointInTime {
+				st, _, _ := m.pitrStates().Get(pl.Pod)
+				if !st.Active || now.Sub(lastCheck[pl.Pod]) > 10*time.Minute {
+					lastCheck[pl.Pod] = now
+					plan := pl
+					start(pl.Pod+"#pitr", func() { m.ensurePITR(ctx, plan) })
+				} else if now.Sub(lastShip[pl.Pod]) >= shipEvery {
+					lastShip[pl.Pod] = now
+					plan := pl
+					start(pl.Pod+"#pitr", func() {
+						if err := m.shipPITR(ctx, plan); err != nil {
+							m.log.Warn("shipping the change log", "pod", plan.Pod, "err", err)
+							_, _ = m.pitrStates().PatchLive(plan.Pod, map[string]any{"error": err.Error()})
+						}
+					})
+				}
 			}
 			var last time.Time
 			if r, ok := m.lastRun(pl.Pod, "backup", false); ok {
@@ -631,3 +662,6 @@ func (m *Module) maintainOne(ctx context.Context, d Destination) error {
 	m.log.Info("destination maintained", "destination", d.Name, "err", err)
 	return err
 }
+
+// loopEvery is how often the scheduler looks for work (shortened in tests).
+var loopEvery = 30 * time.Second

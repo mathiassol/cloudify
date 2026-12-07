@@ -74,6 +74,9 @@ export function Pods() {
                   <Badge tone="accent">update</Badge>
                 </span>
               )}
+              {(p.replicas ?? 0) > 1 && !p.surge && <Badge>{p.replicas} copies</Badge>}
+              {p.surge && <Badge tone="accent">updating</Badge>}
+              {p.replicaOf && <Badge>copy of {p.replicaOf}</Badge>}
             </div>
           </div>
         </div>

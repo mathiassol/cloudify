@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,8 +87,18 @@ func Fail(w http.ResponseWriter, err error) {
 const MaxBody = 1 << 20
 
 // Decode reads a JSON body into v, rejecting unknown fields.
+//
+// The body stays readable afterwards, so a handler may still forward the
+// request to another server.
 func Decode(r *http.Request, v any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, MaxBody))
+	b, err := io.ReadAll(io.LimitReader(r.Body, MaxBody))
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	r.ContentLength = int64(len(b))
+	if err != nil {
+		return E(http.StatusBadRequest, "bad_request", "reading body: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return E(http.StatusBadRequest, "bad_request", "invalid JSON body: %v", err)

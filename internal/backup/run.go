@@ -32,6 +32,11 @@ type meta struct {
 	DumpFile  string    `json:"dumpFile,omitempty"`
 	// Excluded volumes are covered by the dump and start empty on restore.
 	Excluded []string `json:"excluded,omitempty"`
+	// Point-in-time restore: PostgreSQL's base backup, or where the MySQL
+	// binary log stood when the dump was taken.
+	BaseFile   string `json:"baseFile,omitempty"`
+	BinlogFile string `json:"binlogFile,omitempty"`
+	BinlogPos  int64  `json:"binlogPos,omitempty"`
 }
 
 // podSecret is a pod secret inside a backup. The repository is encrypted
@@ -174,6 +179,13 @@ func (m *Module) backup(ctx context.Context, r *Run, pl Plan) (err error) {
 		app = nil
 	}
 	var warnings []string
+	pitr, _, _ := m.pitrStates().Get(p.Name)
+	pitrOn := pl.PointInTime && pitr.Active && app != nil
+	if pitrOn && pitr.Engine == EngineMySQL {
+		k := *app
+		k.Dump = myPITRDump // records the binary log position
+		app = &k
+	}
 	if app != nil && running {
 		r.App = app.Name
 		if app.Dump != "" {
@@ -182,6 +194,21 @@ func (m *Module) backup(ctx context.Context, r *Run, pl Plan) (err error) {
 				return fmt.Errorf("%s failed: %w", app.Name, err)
 			}
 			md.App, md.DumpFile, md.Excluded = app.Name, app.DumpFile, app.dataVolumes(p)
+			if pitrOn && pitr.Engine == EngineMySQL {
+				if f, pos, err := binlogPosition(filepath.Join(stage, "dump", app.DumpFile)); err == nil {
+					md.BinlogFile, md.BinlogPos = f, pos
+				} else {
+					warnings = append(warnings, "point-in-time restore cannot start from this backup: "+err.Error())
+				}
+			}
+			if pitrOn && pitr.Engine == EnginePostgres {
+				m.progress(r, "taking a base backup for point-in-time restore")
+				if err := m.baseBackup(ctx, p.Name, stage); err != nil {
+					warnings = append(warnings, "base backup for point-in-time restore failed: "+err.Error())
+				} else {
+					md.BaseFile = baseFile
+				}
+			}
 		}
 		if app.Pre != "" {
 			if out, code, err := m.pods.ExecLocal(ctx, p.Name, app.Pre, nil, nil, 5*time.Minute); err != nil || code != 0 {
@@ -216,6 +243,9 @@ func (m *Module) backup(ctx context.Context, r *Run, pl Plan) (err error) {
 		if !contains(md.Excluded, v) {
 			md.Excluded = append(md.Excluded, v)
 		}
+	}
+	if hasVolume(p, walVolume) && !contains(md.Excluded, walVolume) {
+		md.Excluded = append(md.Excluded, walVolume) // shipped on its own
 	}
 	if err := writeJSON(filepath.Join(stage, "meta.json"), md); err != nil {
 		return err
@@ -366,6 +396,9 @@ type RestoreInput struct {
 	Pod         string `json:"pod"`      // the backed-up pod
 	As          string `json:"as,omitempty"`
 	Node        string `json:"node,omitempty"`
+	// TargetTime restores a database to this moment (RFC 3339): the last
+	// backup before it, then its change log up to it.
+	TargetTime string `json:"targetTime,omitempty"`
 }
 
 // StartRestore records a restore run and performs it in the background on
@@ -470,11 +503,45 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 	if !ok {
 		return errors.New("no such backup destination")
 	}
+	var at time.Time
+	var err error
+	if in.TargetTime != "" {
+		if at, err = time.Parse(time.RFC3339, in.TargetTime); err != nil {
+			return fmt.Errorf("target time: %w", err)
+		}
+		repo, err := m.repoFor(ctx, d)
+		if err != nil {
+			return err
+		}
+		snaps, err := repo.snapshots(ctx, "", []string{podTag(in.Pod)})
+		if err != nil {
+			return explain(d, err)
+		}
+		s := pitrPick(snaps, at)
+		if s == nil {
+			return fmt.Errorf("no backup of %s was taken before %s", in.Pod, at.Local().Format(time.RFC1123))
+		}
+		in.Snapshot = s.ID
+	}
 	tmp, _, md, spec, sec, cleanup, err := m.fetch(ctx, r, d, in.Snapshot, in.Pod)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
+	var logDir string
+	if !at.IsZero() {
+		if md.BaseFile == "" && md.BinlogFile == "" {
+			return errors.New("the last backup before that time was taken before point-in-time restore was on; pick a later time")
+		}
+		m.progress(r, "downloading the change log")
+		var shipped time.Time
+		if logDir, shipped, err = m.fetchLog(ctx, d, in.Pod, filepath.Join(tmp, "changelog")); err != nil {
+			return err
+		}
+		if at.After(shipped) {
+			return fmt.Errorf("the change log reaches %s; pick a time before it", shipped.Local().Format(time.RFC1123))
+		}
+	}
 	m.progress(r, "putting files in place")
 	if cur, exists := m.pods.Get(target); exists && cur.Node == m.c.NodeID {
 		if err := m.pods.SetDesired(target, pods.DesiredStopped); err != nil {
@@ -513,6 +580,13 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 			}
 		}
 	}
+	if md.BaseFile != "" && logDir != "" {
+		m.progress(r, "laying down the base backup")
+		spec.Name = target
+		if err := preparePostgres(spec, m.podDir, filepath.Join(filepath.Dir(m.findDump(r.ID, meta{DumpFile: md.DumpFile})), md.BaseFile), logDir, at); err != nil {
+			return err
+		}
+	}
 	fsutil.SyncAll()
 	if err := m.putSecrets(target, sec); err != nil {
 		return err
@@ -530,6 +604,14 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 	if err := m.pods.Restore(spec); err != nil {
 		return err
 	}
+	if md.BaseFile != "" && logDir != "" {
+		// PostgreSQL recovers from the base backup and its WAL by itself.
+		if err := m.finishPostgres(ctx, r, target); err != nil {
+			return err
+		}
+		r.Message = "restored to " + at.Local().Format(time.RFC1123)
+		return nil
+	}
 	if md.DumpFile == "" {
 		r.Message = "restored; the pod is starting"
 		return nil
@@ -538,7 +620,16 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 	if app == nil || app.Import == "" {
 		return errors.New("the backup holds a database dump, but this image is not recognised; import " + md.DumpFile + " by hand")
 	}
-	return m.importDump(ctx, r, target, app, md)
+	if err := m.importDump(ctx, r, target, app, md); err != nil {
+		return err
+	}
+	if md.BinlogFile != "" && logDir != "" {
+		if err := m.replayBinlogs(ctx, r, target, logDir, md.BinlogFile, md.BinlogPos, at); err != nil {
+			return err
+		}
+		r.Message = "restored to " + at.Local().Format(time.RFC1123)
+	}
+	return nil
 }
 
 // importDump waits for the database to start and loads the dump.

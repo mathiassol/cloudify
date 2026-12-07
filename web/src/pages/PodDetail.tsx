@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Button,
@@ -16,9 +16,9 @@ import {
   useToast,
   type TabItem,
 } from '../components'
-import { IconMore, IconPlay, IconRestart, IconStop, IconTrash, IconUserAdd, IconWarning } from '../icons'
+import { IconMore, IconPlay, IconRestart, IconRoute, IconStop, IconTrash, IconUserAdd, IconWarning } from '../icons'
 import { api, ApiError, errorMessage } from '../lib/api'
-import { podPath, usePod, usePodAction, wk } from '../lib/pods'
+import { podPath, useNodes, usePod, usePodAction, wk } from '../lib/pods'
 import { useAuthz } from '../lib/session'
 import type { EndpointHint, Pod } from '../lib/workloads'
 import { IsolationBadge, PhaseBadge, PodGlyph } from '../features/pods/bits'
@@ -32,6 +32,7 @@ import { SnapshotsTab } from '../features/pods/SnapshotsTab'
 import { PodBackupsTab } from '../features/backups/PodBackupsTab'
 import { ScheduleTab } from '../features/pods/ScheduleTab'
 import { ShareDialog } from '../features/pods/ShareDialog'
+import { MoveDialog, usePodMove } from '../features/pods/MoveDialog'
 
 const TerminalTab = lazy(() => import('../features/pods/TerminalTab'))
 
@@ -102,6 +103,11 @@ function PodView({ pod }: { pod: Pod }) {
     share: authz.can('invites.manage') || authz.can('users.manage'),
   }
   const [sharing, setSharing] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const nodes = useNodes(authz.can('nodes.view'))
+  const canMove = can.manage && (nodes.data?.length ?? 0) > 1
+  const lastMove = usePodMove(pod.name)
+  const activeMove = lastMove.data?.state === 'running' ? lastMove.data : null
 
   const items: TabItem<TabKey>[] = [
     { key: 'overview', label: 'Overview' },
@@ -178,10 +184,13 @@ function PodView({ pod }: { pod: Pod }) {
                     </Button>
                   </>
                 ))}
-              {can.del && (
+              {(can.del || canMove) && (
                 <Menu
                   trigger={(t) => <Button {...t} iconOnly icon={IconMore} aria-label="More actions" />}
-                  items={[{ label: 'Delete pod', icon: IconTrash, danger: true, onSelect: () => setDeleting(true) }]}
+                  items={[
+                    { label: 'Move to another server…', icon: IconRoute, onSelect: () => setMoving(true), hidden: !canMove || !!activeMove },
+                    { label: 'Delete pod', icon: IconTrash, danger: true, onSelect: () => setDeleting(true), hidden: !can.del },
+                  ]}
                 />
               )}
             </>
@@ -189,6 +198,18 @@ function PodView({ pod }: { pod: Pod }) {
         }
       />
 
+      {pod.replicaOf && (
+        <Callout tone="accent" icon={IconWarning} className="mb-16" title={`A copy of ${pod.replicaOf}`}>
+          Cloudify runs it so {pod.replicaOf} can serve from several servers. Change{' '}
+          <Link to={podPath(pod.replicaOf)}>{pod.replicaOf}</Link> instead; its copies follow, one at a time.
+        </Callout>
+      )}
+      {activeMove && (
+        <Callout tone="accent" icon={IconRoute} className="mb-16" title={`Moving to ${nodes.data?.find((n) => n.id === activeMove.to)?.name ?? 'another server'}`}>
+          {activeMove.step ? activeMove.step.charAt(0).toUpperCase() + activeMove.step.slice(1) : 'Starting'}…
+          {activeMove.pods.length > 1 && <> Moving together: {activeMove.pods.join(', ')}.</>}
+        </Callout>
+      )}
       {pod.status.message && (pod.status.phase === 'failed' || pod.status.phase === 'unknown' || pod.status.phase === 'exited') && (
         <Callout tone={pod.status.phase === 'failed' ? 'danger' : 'warning'} icon={IconWarning} className="mb-16" title={problemTitle(pod)}>
           <span className="mono" style={{ fontSize: 12.5 }}>
@@ -218,6 +239,7 @@ function PodView({ pod }: { pod: Pod }) {
       </div>
 
       {sharing && <ShareDialog pod={pod} open onClose={() => setSharing(false)} />}
+      {moving && nodes.data && <MoveDialog pod={pod} nodes={nodes.data} onClose={() => setMoving(false)} />}
       <DeletePodDialog
         pod={pod}
         open={deleting}
