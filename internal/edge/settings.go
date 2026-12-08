@@ -68,6 +68,8 @@ type Module struct {
 	IsLocalIP  func(ip string) bool
 	// RemoteDial reaches pods hosted on other nodes.
 	RemoteDial PodDialer
+	// DirectPorts moves the direct HTTPS ports (tests).
+	DirectPorts func(port int) string
 	// PeerAlive reports whether another server answers on the peer API
 	// (cluster module).
 	PeerAlive func(ctx context.Context, nodeID string) bool
@@ -79,9 +81,10 @@ type Module struct {
 	Cloudflared string
 
 	mu          sync.RWMutex
-	byHost      map[string]Endpoint
-	listeners   map[string]io2Closer // key proto:port
-	exposed     map[string]bool      // endpoints whose port was exposed (UPnP)
+	byHost      map[string][]Endpoint // longest path first
+	dir         direct                // HTTPS without Cloudflare on this server
+	listeners   map[string]io2Closer  // key proto:port
+	exposed     map[string]bool       // endpoints whose port was exposed (UPnP)
 	natSig      string
 	noKernelNAT bool
 	tunnel      connector
@@ -100,7 +103,7 @@ type io2Closer interface{ Close() error }
 
 // New returns the module.
 func New() *Module {
-	return &Module{byHost: map[string]Endpoint{}, listeners: map[string]io2Closer{}, exposed: map[string]bool{}, Cloudflared: "cloudflared"}
+	return &Module{byHost: map[string][]Endpoint{}, listeners: map[string]io2Closer{}, exposed: map[string]bool{}, Cloudflared: "cloudflared"}
 }
 
 func (m *Module) Name() string { return "edge" }
@@ -134,6 +137,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.dynDNSLoop(ctx)
 	go m.ensureTunnel(ctx)
 	go m.nodeTunnelLoop(ctx)
+	go m.directLoop(ctx)
 	go m.livenessLoop(ctx)
 	return nil
 }
@@ -467,9 +471,11 @@ func (m *Module) Routes(r chi.Router) {
 		r.Get("/", api.Handler(m.handleList))
 		r.Post("/", api.Handler(m.handleCreate))
 		r.Delete("/{id}", api.Handler(m.handleDelete))
+		r.Patch("/{id}", api.Handler(m.handleUpdate))
 	})
 	r.With(authz.Authenticated).Get("/zones", api.Handler(m.handleZones))
 	m.dnsRoutes(r)
+	m.directRoutes(r)
 }
 
 func (m *Module) handleCluster(w http.ResponseWriter, r *http.Request) error {

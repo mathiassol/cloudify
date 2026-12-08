@@ -8,6 +8,7 @@ import { useAuthz, useSession } from '../lib/session'
 import { canUpdate } from '../lib/updates'
 import type { AuthSettings } from '../lib/types'
 import { CloudflarePanel } from '../features/CloudflarePanel'
+import { DirectHttpsPanel } from '../features/DirectHttpsPanel'
 import { UpdatesTab } from '../features/updates/UpdatesTab'
 import { NotificationsTab } from '../features/notify/NotificationsTab'
 import { BackupsTab } from '../features/backups/BackupsTab'
@@ -134,6 +135,7 @@ function GeneralSettings() {
       <div style={{ marginTop: 20 }}>
         <LogRetentionPanel />
         <CloudflarePanel />
+        <DirectHttpsPanel />
       </div>
     </>
   )

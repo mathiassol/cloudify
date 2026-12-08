@@ -21,7 +21,8 @@ import {
   type Column,
   type Tone,
 } from '../../components'
-import { IconAdd, IconCloud, IconEndpoints, IconExternal, IconInfo, IconMore, IconTrash, IconWarning } from '../../icons'
+import { IconAdd, IconCloud, IconEndpoints, IconExternal, IconInfo, IconMore, IconSettings, IconTrash, IconWarning } from '../../icons'
+import { EndpointBadges, EndpointOptionsDialog } from './EndpointOptions'
 import { ApiError, api, errorMessage } from '../../lib/api'
 import { relativeTime } from '../../lib/format'
 import { podPath, useEndpoints, usePods, useZones, wk } from '../../lib/pods'
@@ -94,6 +95,7 @@ export function EndpointsPanel({ pod, adding: addingProp, onAdding }: { pod?: Po
   const toast = useToast()
   const [confirm, confirmNode] = useConfirm()
   const [addingOwn, setAddingOwn] = useState(false)
+  const [editing, setEditing] = useState<Endpoint | null>(null)
   const adding = addingProp ?? addingOwn
   const setAdding = onAdding ?? setAddingOwn
   const canManage = (pod ? authz.can('endpoints.manage', `pod:${pod.name}`) : authz.canAny('endpoints.manage')) && !q.data?.unavailable
@@ -128,17 +130,26 @@ export function EndpointsPanel({ pod, adding: addingProp, onAdding }: { pod?: Po
       render: (e) => (
         <div style={{ minWidth: 0 }}>
           <div className="row" style={{ ['--gap' as string]: '6px', flexWrap: 'nowrap' }}>
-            {e.kind === 'http' ? (
-              <a className="mono endpoint-link truncate" href={`https://${e.host}`} target="_blank" rel="noreferrer">
+            {e.kind === 'http' && !e.host.startsWith('*.') ? (
+              <a className="mono endpoint-link truncate" href={`https://${e.host}${e.path ?? ''}`} target="_blank" rel="noreferrer">
                 {e.host}
+                {e.path}
                 <IconExternal size={14} />
               </a>
+            ) : e.kind === 'http' ? (
+              <span className="mono truncate">
+                {e.host}
+                {e.path}
+              </span>
             ) : (
               <span className="mono truncate">{endpointAddress(e)}</span>
             )}
             <CopyButton value={endpointAddress(e)} label="Copy address" />
           </div>
           {e.srv && <div className="muted" style={{ fontSize: 12 }}>SRV record <span className="mono">_{e.srv}._{e.kind}</span></div>}
+          <div className="row" style={{ ['--gap' as string]: '4px', marginTop: 2 }}>
+            <EndpointBadges e={e} />
+          </div>
         </div>
       ),
     },
@@ -147,12 +158,17 @@ export function EndpointsPanel({ pod, adding: addingProp, onAdding }: { pod?: Po
       key: 'target',
       header: 'Goes to',
       hideOnMobile: !!pod,
-      render: (e) => (
-        <span className="mono" style={{ fontSize: 12.5 }}>
-          {pod ? '' : <Link to={podPath(e.pod)} className="list-link">{e.pod}</Link>}
-          {pod ? `port ${e.port}` : `:${e.port}`}
-        </span>
-      ),
+      render: (e) =>
+        e.redirect ? (
+          <span className="mono truncate" style={{ fontSize: 12.5 }}>
+            → {e.redirect}
+          </span>
+        ) : (
+          <span className="mono" style={{ fontSize: 12.5 }}>
+            {pod ? '' : <Link to={podPath(e.pod)} className="list-link">{e.pod}</Link>}
+            {pod ? `port ${e.port}` : `:${e.port}`}
+          </span>
+        ),
     },
     { key: 'status', header: 'Status', render: (e) => <EndpointStatus e={e} /> },
     { key: 'created', header: 'Added', hideOnMobile: true, render: (e) => <span className="muted">{relativeTime(e.createdAt)}</span> },
@@ -164,7 +180,10 @@ export function EndpointsPanel({ pod, adding: addingProp, onAdding }: { pod?: Po
         authz.can('endpoints.manage', `pod:${e.pod}`) && (
           <Menu
             trigger={(t) => <Button {...t} variant="ghost" size="sm" iconOnly icon={IconMore} aria-label={`Actions for ${e.host}`} />}
-            items={[{ label: 'Remove endpoint', icon: IconTrash, danger: true, onSelect: () => remove(e) }]}
+            items={[
+              { label: 'Options…', icon: IconSettings, onSelect: () => setEditing(e) },
+              { label: 'Remove endpoint', icon: IconTrash, danger: true, onSelect: () => remove(e) },
+            ]}
           />
         ),
     },
@@ -242,6 +261,7 @@ export function EndpointsPanel({ pod, adding: addingProp, onAdding }: { pod?: Po
         )}
       </Panel>
       {adding && <EndpointDialog open onClose={() => setAdding(false)} pod={pod} pods={pods.data} />}
+      {editing && <EndpointOptionsDialog e={editing} onClose={() => setEditing(null)} />}
       {confirmNode}
     </div>
   )
@@ -286,6 +306,7 @@ export function EndpointDialog({
   const [zone, setZone] = useState('')
   const [sub, setSub] = useState(defaultSub(pod?.name, hint))
   const [manualHost, setManualHost] = useState('')
+  const [path, setPath] = useState('')
   const [submitted, setSubmitted] = useState(false)
 
   useEffect(() => {
@@ -329,6 +350,7 @@ export function EndpointDialog({
           ...(kind !== 'http' && publicPort ? { publicPort: Number(publicPort) } : {}),
           ...(kind !== 'http' && srv.trim() ? { srv: srv.trim() } : {}),
           ...(replaceDns ? { replaceDns: true } : {}),
+          ...(kind === 'http' && path.trim() && path.trim() !== '/' ? { path: path.trim() } : {}),
         },
       }),
     onSuccess: () => {
@@ -488,6 +510,11 @@ export function EndpointDialog({
               <Input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} />
             )}
           </Field>
+          {kind === 'http' && (
+            <Field label="Path" optional hint="Only this path, e.g. /api. Other endpoints can share the address.">
+              <Input value={path} onChange={(e) => setPath(e.target.value)} placeholder="/ (everything)" className="mono" />
+            </Field>
+          )}
           {kind !== 'http' && (
             <Field label="Public port" optional hint="Defaults to the pod port.">
               <Input type="number" min={1} max={65535} value={publicPort} placeholder={port} onChange={(e) => setPublicPort(e.target.value)} />

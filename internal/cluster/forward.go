@@ -61,8 +61,11 @@ func (m *Module) Forward(w http.ResponseWriter, r *http.Request, nodeID string) 
 
 // RemoteDial opens a raw stream to addr (a pod IP:port) via nodeID.
 func (m *Module) RemoteDial(ctx context.Context, nodeID, network, addr string) (net.Conn, error) {
+	if network == "udp" {
+		return m.dialUDP(ctx, nodeID, addr)
+	}
 	if network != "tcp" {
-		return nil, errors.New("only tcp can be relayed between nodes")
+		return nil, errors.New("only tcp and udp can be relayed between nodes")
 	}
 	var lastErr error
 	for _, a := range m.addresses(nodeID) {

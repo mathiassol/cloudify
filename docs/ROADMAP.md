@@ -204,6 +204,33 @@ Still open from Phase 4 (placed here so they are not lost):
 | 5.5 | **Wildcard and custom domains** | `*.apps.example.dev` for preview environments and many apps, plus domains outside Cloudflare. | S |
 | 5.6 | **Outside-in endpoint checks** (from 1.5) | Check TCP endpoints from outside the cluster (for example a small Cloudflare Worker), so ports forwarded on a home router are monitored too. Today they are skipped because a server cannot test its own router from inside. | S |
 
+Progress (lab-verified by `test/e2e/network-e2e.sh` on two servers, with a local ACME CA, Pebble):
+- 5.1 (Settings → General → HTTPS without Cloudflare, `PUT /edge/direct`):
+  - Chosen servers answer on ports 80 and 443 and get certificates on demand (TLS-ALPN-01 or HTTP-01), only for hostnames that have an endpoint. Port 80 redirects to HTTPS.
+  - Endpoints on domains outside Cloudflare use it automatically. For a domain in Cloudflare, the server's A/AAAA records are published unproxied; for any other domain, the endpoint tells you which records to add.
+  - Verified: a certificate issued by Pebble, the redirect, and no certificate for an unknown name.
+- 5.2 (`cloudify endpoints set`, `--path`, `--redirect`, Options in an endpoint's menu):
+  - Paths share a hostname (longest first), and the path can be stripped.
+  - Redirect endpoints need no pod.
+  - Response headers, HTTPS only, a password (bcrypt, rate-limited), and an IP allowlist. TCP and UDP endpoints take the allowlist too.
+  - Cloudflare Access apps with an email or @domain policy.
+  - Verified in the lab through both servers; Access is verified against the fake Cloudflare API only.
+- 5.3: servers with a public IPv6 also listen for TCP and UDP endpoints on it and publish AAAA records. UDP is relayed over the mesh to pods on other servers, like TCP. Verified: UDP echo through both servers, and a TCP endpoint over IPv6.
+- 5.4:
+  - `--cluster-service` makes a pod reachable as `<name>.cluster.internal` from every pod on every server, and from every server's image pulls.
+  - Verified: a pod on server 2 pushed to a registry pod on server 1, and server 2 pulled the image from it.
+  - VM pods in a project now get the project's name server too (not yet covered by an e2e).
+- 5.5: `*.apps.example.dev` serves every name under it; a name with its own endpoint wins, and it needs no DNS record of its own. Verified in the lab.
+- 5.6: a TCP endpoint forwarded on a home router is checked by another server in the cluster (one that is not behind the same address), so it is monitored too.
+
+Still open from Phase 5 (placed here so they are not lost):
+- Outside-in checks for a single server, or when every server shares one address: needs a checker outside the cluster, such as a small Cloudflare Worker.
+- Run Cloudflare Access and Let's Encrypt (direct HTTPS) once against the real services; both are verified only against fakes (a fake Cloudflare API, and Pebble).
+- An e2e for a VM pod resolving project names.
+- Wildcard endpoints with direct HTTPS: they need DNS-01 certificates (a DNS provider API). Today wildcards use the tunnel.
+- DNS provider APIs other than Cloudflare for direct HTTPS records.
+- Kernel forwarding (DNAT) for IPv6 and for endpoints with an allowlist: they use the slower userspace relay.
+
 ## Phase 6: Teams and automation
 
 | # | Feature | What it means | Effort |

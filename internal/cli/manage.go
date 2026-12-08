@@ -317,16 +317,30 @@ func endpointsCmd() *cobra.Command {
 	var addPod, kind, srv string
 	var port, publicPort int
 	var replaceDNS bool
+	var addOpts epOpts
 	add := &cobra.Command{
 		Use: "add <host>", Short: "Publish a pod port on a hostname", Args: cobra.ExactArgs(1),
 		Example: `  cloudify endpoints add app.example.dev --pod web --port 80
-  cloudify endpoints add mc.example.dev --pod mc --port 25565 --kind tcp --srv minecraft`,
+  cloudify endpoints add mc.example.dev --pod mc --port 25565 --kind tcp --srv minecraft
+  cloudify endpoints add shop.example.dev --pod api --port 8080 --path /api --strip-path
+  cloudify endpoints add www.example.dev --redirect https://example.dev
+  cloudify endpoints add '*.apps.example.dev' --pod web --port 80   # one DNS record for every name below it`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
 			if err != nil {
 				return err
 			}
 			body := map[string]any{"host": args[0], "pod": addPod, "port": port, "kind": kind, "publicPort": publicPort, "srv": srv, "replaceDns": replaceDNS}
+			opts, err := addOpts.body(cmd)
+			if err != nil {
+				return err
+			}
+			for k, v := range opts {
+				body[k] = v
+			}
+			if addOpts.redirect == "" && (addPod == "" || port == 0) {
+				return fmt.Errorf("give --pod and --port (or --redirect)")
+			}
 			var res struct {
 				Endpoint map[string]any `json:"endpoint"`
 			}
@@ -334,22 +348,23 @@ func endpointsCmd() *cobra.Command {
 				return explainDNSConflict(err)
 			}
 			return output(res, func() {
-				if kind == "http" {
-					fmt.Printf("https://%s → %s:%d\n", args[0], addPod, port)
+				if addOpts.redirect != "" {
+					fmt.Printf("https://%s%s → %s\n", args[0], addOpts.path, addOpts.redirect)
+				} else if kind == "http" {
+					fmt.Printf("https://%s%s → %s:%d\n", args[0], addOpts.path, addPod, port)
 				} else {
 					fmt.Printf("%s:%d (%s) → %s:%d\n", args[0], max(publicPort, port), kind, addPod, port)
 				}
 			})
 		},
 	}
-	add.Flags().StringVar(&addPod, "pod", "", "pod name (required)")
-	add.Flags().IntVar(&port, "port", 0, "pod port (required)")
+	add.Flags().StringVar(&addPod, "pod", "", "pod name")
+	add.Flags().IntVar(&port, "port", 0, "pod port")
 	add.Flags().StringVar(&kind, "kind", "http", "http | tcp | udp")
 	add.Flags().IntVar(&publicPort, "public-port", 0, "public port for tcp/udp (default: same as --port)")
 	add.Flags().StringVar(&srv, "srv", "", "SRV service name, e.g. minecraft")
 	add.Flags().BoolVar(&replaceDNS, "replace-dns", false, "replace existing DNS records on the hostname that nothing in Cloudify uses")
-	_ = add.MarkFlagRequired("pod")
-	_ = add.MarkFlagRequired("port")
+	addOpts.register(add)
 	rm := &cobra.Command{
 		Use: "rm <id>", Short: "Remove an endpoint (and its DNS)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -380,7 +395,7 @@ func endpointsCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.AddCommand(ls, add, rm, zones, endpointCheckCmd())
+	cmd.AddCommand(ls, add, endpointsSetCmd(), rm, zones, endpointCheckCmd())
 	return cmd
 }
 

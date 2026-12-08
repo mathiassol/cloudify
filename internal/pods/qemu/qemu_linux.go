@@ -248,8 +248,18 @@ func (r *Runtime) writeSeed(ctx context.Context, in *rt.Instance) (string, error
 		}
 	}
 	meta := fmt.Sprintf("instance-id: %s-%d\nlocal-hostname: %s\n", name, in.Generation, name)
-	netcfg := fmt.Sprintf("version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: \"%s\"\n    set-name: eth0\n    addresses: [%s/%d]\n    routes:\n      - to: default\n        via: %s\n    nameservers:\n      addresses: [1.1.1.1, 8.8.8.8]\n",
-		MAC(name), in.IP, in.PrefixLen, in.Gateway)
+	// Project VMs resolve names through the server's pod name service (other
+	// pods of the project, cluster services); others use public resolvers.
+	dns := "[1.1.1.1, 8.8.8.8]"
+	search := ""
+	if len(in.DNS) > 0 {
+		dns = "[" + strings.Join(in.DNS, ", ") + "]"
+		if len(in.DNSSearch) > 0 {
+			search = "\n      search: [" + strings.Join(in.DNSSearch, ", ") + "]"
+		}
+	}
+	netcfg := fmt.Sprintf("version: 2\nethernets:\n  eth0:\n    match:\n      macaddress: \"%s\"\n    set-name: eth0\n    addresses: [%s/%d]\n    routes:\n      - to: default\n        via: %s\n    nameservers:\n      addresses: %s%s\n",
+		MAC(name), in.IP, in.PrefixLen, in.Gateway, dns, search)
 	files := map[string]string{"user-data": userData, "meta-data": meta, "network-config": netcfg}
 	for k, v := range files {
 		if err := os.WriteFile(filepath.Join(dir, k), []byte(v), 0o600); err != nil {

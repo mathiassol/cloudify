@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,11 +27,8 @@ func (m *Module) hostRouter(next http.Handler) http.Handler {
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
 		}
-		m.mu.RLock()
-		ep, isEndpoint := m.byHost[host]
-		m.mu.RUnlock()
-		if isEndpoint && ep.Kind == KindHTTP {
-			m.proxyHTTP(w, r, ep)
+		if ep, ok := m.route(host, r.URL.Path); ok {
+			m.serveEndpoint(w, r, ep)
 			return
 		}
 		s := m.Settings()
@@ -153,18 +151,18 @@ func (m *Module) refresh() {
 	if err != nil {
 		return
 	}
-	byHost := map[string]Endpoint{}
+	byHost := map[string][]Endpoint{}
 	want := map[string]Endpoint{}
 	var rules []dnatRule
 	var dnatEPs []Endpoint
 	for _, e := range l {
 		if e.Kind == KindHTTP {
-			byHost[e.Host] = e
+			byHost[e.Host] = append(byHost[e.Host], e)
 			continue
 		}
 		// Pods on this node get kernel forwarding (survives cloudifyd restarts);
 		// pods elsewhere are relayed in userspace over the peer link.
-		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT && (p.Advanced == nil || !p.Advanced.HostNetwork) && p.Replicas <= 1 {
+		if p, ok := m.pods.Get(e.Pod); ok && p.Node == m.c.NodeID && p.Status.IP != "" && !m.noKernelNAT && (p.Advanced == nil || !p.Advanced.HostNetwork) && p.Replicas <= 1 && len(e.AllowIPs) == 0 {
 			rules = append(rules, dnatRule{Proto: e.Kind, Port: e.PublicPort, PodIP: p.Status.IP, PodPrt: e.Port})
 			dnatEPs = append(dnatEPs, e)
 			continue
@@ -185,6 +183,13 @@ func (m *Module) refresh() {
 			m.natSig = sig
 		}
 	}
+	// Kernel forwarding is IPv4 only: on a server with a public IPv6, the
+	// same ports also listen on IPv6 in userspace.
+	if m.selfIPv6() != "" {
+		for _, e := range dnatEPs {
+			want[fmt.Sprintf("%s6:%d", e.Kind, e.PublicPort)] = e
+		}
+	}
 	for _, e := range dnatEPs {
 		m.mu.Lock()
 		seen := m.exposed[e.ID]
@@ -194,6 +199,10 @@ func (m *Module) refresh() {
 			go m.exposePort(e)
 		}
 	}
+	for h := range byHost {
+		l := byHost[h]
+		sort.SliceStable(l, func(i, j int) bool { return len(l[i].Path) > len(l[j].Path) })
+	}
 	m.mu.Lock()
 	m.byHost = byHost
 	for key, cl := range m.listeners {
@@ -202,35 +211,38 @@ func (m *Module) refresh() {
 			delete(m.listeners, key)
 		}
 	}
-	var toOpen []Endpoint
+	toOpen := map[string]Endpoint{}
 	for key, e := range want {
 		if _, ok := m.listeners[key]; !ok {
 			// Reserve the key so concurrent refreshes do not open it twice.
 			m.listeners[key] = pendingListener{}
-			toOpen = append(toOpen, e)
+			toOpen[key] = e
 		}
 	}
 	m.mu.Unlock()
-	for _, e := range toOpen {
-		m.openListener(e)
+	for key, e := range toOpen {
+		m.openListener(e, strings.SplitN(key, ":", 2)[0])
 	}
 }
 
-func (m *Module) openListener(e Endpoint) {
-	key := fmt.Sprintf("%s:%d", e.Kind, e.PublicPort)
+// openListener opens an endpoint's public port; network is "tcp" or "udp"
+// (both IPv4 and IPv6), or "tcp6"/"udp6" (IPv6 only).
+func (m *Module) openListener(e Endpoint, network string) {
+	key := fmt.Sprintf("%s:%d", network, e.PublicPort)
 	addr := ":" + strconv.Itoa(e.PublicPort)
+	v6only := strings.HasSuffix(network, "6")
 	var closer io2Closer
 	var err error
 	if e.Kind == KindTCP {
 		var ln net.Listener
-		ln, err = net.Listen("tcp", addr)
+		ln, err = net.Listen(network, addr)
 		if err == nil {
 			closer = ln
 			go m.serveTCP(ln, e.ID)
 		}
 	} else {
 		var pc net.PacketConn
-		pc, err = net.ListenPacket("udp", addr)
+		pc, err = net.ListenPacket(network, addr)
 		if err == nil {
 			closer = pc
 			go m.serveUDP(pc, e.ID)
@@ -252,8 +264,49 @@ func (m *Module) openListener(e Endpoint) {
 	m.mu.Lock()
 	m.listeners[key] = closer
 	m.mu.Unlock()
-	if pod.Node == m.c.NodeID {
+	if pod.Node == m.c.NodeID && !v6only {
 		go m.exposePort(e)
+	}
+}
+
+// selfIPv6 is this server's public IPv6 ("" without one).
+func (m *Module) selfIPv6() string {
+	if n, ok := m.nodes.Get(m.c.NodeID); ok {
+		return n.PublicIPv6
+	}
+	return ""
+}
+
+// pointAAAA makes the endpoint's AAAA record point at ip6 (no-op without
+// Cloudflare or an IPv6 address).
+func (m *Module) pointAAAA(e Endpoint, ip6 string) {
+	if ip6 == "" || e.ZoneID == "" || !m.Configured() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cf, err := m.CF()
+	if err != nil {
+		return
+	}
+	recs, err := cf.ListDNS(ctx, e.ZoneID, e.Host, "AAAA")
+	if err != nil {
+		return
+	}
+	proxied := false
+	for _, r := range recs {
+		if r.Content == ip6 {
+			return
+		}
+		r.Content, r.Proxied = ip6, &proxied
+		if _, err := cf.UpdateDNS(ctx, e.ZoneID, r.ID, r); err != nil {
+			m.log.Warn("point endpoint AAAA", "host", e.Host, "err", err)
+		}
+		return
+	}
+	if _, err := cf.CreateDNS(ctx, e.ZoneID, cloudflare.DNSRecord{Type: "AAAA", Name: e.Host, Content: ip6, Proxied: &proxied, TTL: 300,
+		Comment: "Cloudify endpoint " + e.ID + " (pod " + e.Pod + ")"}); err != nil {
+		m.log.Warn("create endpoint AAAA", "host", e.Host, "err", err)
 	}
 }
 
@@ -275,7 +328,7 @@ func (m *Module) serveTCP(ln net.Listener, id string) {
 		go func() {
 			defer c.Close()
 			e, p, ok := m.endpoint(id)
-			if !ok {
+			if !ok || !allowed(e.AllowIPs, addrIP(c.RemoteAddr())) {
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -346,16 +399,40 @@ func (m *Module) serveUDP(pc net.PacketConn, id string) {
 			mu.Unlock()
 			return
 		}
+		if e, _, ok := m.endpoint(id); ok && len(e.AllowIPs) > 0 && !allowed(e.AllowIPs, addrIP(addr)) {
+			continue
+		}
 		mu.Lock()
 		f := flows[addr.String()]
 		if f == nil {
 			e, p, ok := m.endpoint(id)
-			if !ok || p.Node != m.c.NodeID || p.Status.IP == "" {
+			if !ok || p.Status.IP == "" {
 				mu.Unlock()
-				continue // UDP is relayed only on the pod's own node
+				continue
 			}
-			up, err := net.Dial("udp", net.JoinHostPort(p.Status.IP, strconv.Itoa(e.Port)))
+			mu.Unlock()
+			// The pod's own server talks UDP to it; another server (a
+			// gateway) relays the datagrams over the cluster mesh.
+			target := net.JoinHostPort(p.Status.IP, strconv.Itoa(e.Port))
+			var up net.Conn
+			var err error
+			if p.Node == m.c.NodeID {
+				up, err = net.Dial("udp", target)
+			} else if m.RemoteDial != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				up, err = m.RemoteDial(ctx, p.Node, "udp", target)
+				cancel()
+			} else {
+				err = errors.New("no cluster mesh")
+			}
 			if err != nil {
+				continue
+			}
+			mu.Lock()
+			if old := flows[addr.String()]; old != nil { // raced with another datagram
+				up.Close()
+				old.last = time.Now()
+				_, _ = old.up.Write(buf[:n])
 				mu.Unlock()
 				continue
 			}
@@ -459,3 +536,58 @@ func (m *Module) updateA(ctx context.Context, e Endpoint, ip string) error {
 type pendingListener struct{}
 
 func (pendingListener) Close() error { return nil }
+
+// route finds the HTTP endpoint for a hostname and path: the longest path
+// prefix on the hostname, else on a wildcard covering it.
+func (m *Module) route(host, path string) (Endpoint, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	pick := func(l []Endpoint) (Endpoint, bool) {
+		for _, e := range l {
+			if matchPath(e.Path, path) {
+				return e, true
+			}
+		}
+		return Endpoint{}, false
+	}
+	if l, ok := m.byHost[host]; ok {
+		if e, ok := pick(l); ok {
+			return e, true
+		}
+	}
+	if i := strings.IndexByte(host, '.'); i > 0 {
+		if l, ok := m.byHost["*"+host[i:]]; ok {
+			return pick(l)
+		}
+	}
+	return Endpoint{}, false
+}
+
+// serveEndpoint applies an endpoint's options and passes the request on.
+func (m *Module) serveEndpoint(w http.ResponseWriter, r *http.Request, ep Endpoint) {
+	if !guard(w, r, ep) {
+		return
+	}
+	if len(ep.Headers) > 0 {
+		w = &headerWriter{ResponseWriter: w, headers: ep.Headers}
+	}
+	if ep.StripPath {
+		r = stripPrefix(r, ep.Path)
+	}
+	m.proxyHTTP(w, r, ep)
+}
+
+// addrIP is the IP of a network address.
+func addrIP(a net.Addr) net.IP {
+	switch v := a.(type) {
+	case *net.TCPAddr:
+		return v.IP
+	case *net.UDPAddr:
+		return v.IP
+	}
+	host, _, err := net.SplitHostPort(a.String())
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
+}

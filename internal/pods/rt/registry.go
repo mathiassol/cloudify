@@ -2,6 +2,8 @@ package rt
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"strings"
 
 	"github.com/containerd/containerd/v2/core/remotes"
@@ -58,9 +60,29 @@ func Resolver(auth RegistryAuth) remotes.Resolver {
 	opts.DefaultScheme = "http"
 	plain := config.ConfigureHosts(context.Background(), opts)
 	return docker.NewResolver(docker.ResolverOptions{Hosts: func(host string) ([]docker.RegistryHost, error) {
+		var hosts []docker.RegistryHost
+		var err error
 		if auth != nil && auth.Insecure(RegistryHost(host)) {
-			return plain(host)
+			hosts, err = plain(host)
+		} else {
+			hosts, err = secure(host)
 		}
-		return secure(host)
+		if err == nil && ClusterDial != nil && strings.HasSuffix(strings.Split(RegistryHost(host), ":")[0], ClusterSuffix) {
+			// A registry running as a cluster service: reach it over the
+			// cluster mesh, from whichever server pulls.
+			for i := range hosts {
+				hosts[i].Client = &http.Client{Transport: &http.Transport{
+					DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) { return ClusterDial(ctx, addr) },
+				}}
+			}
+		}
+		return hosts, err
 	}})
 }
+
+// ClusterSuffix ends the names of cluster services (<pod>.cluster.internal).
+const ClusterSuffix = ".cluster.internal"
+
+// ClusterDial opens a connection to a cluster service address
+// ("<pod>.cluster.internal:port") over the cluster mesh (pods module).
+var ClusterDial func(ctx context.Context, addr string) (net.Conn, error)

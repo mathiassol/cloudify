@@ -135,6 +135,8 @@ export interface Pod {
   healthCheck?: HealthCheck
   replicas?: number
   placement?: Placement
+  /** Reachable from every pod and server as <name>.cluster.internal. */
+  clusterService?: boolean
   health?: HealthState
   replicaOf?: string
   surge?: boolean
@@ -182,6 +184,8 @@ export interface PodSpec {
   healthCheck?: HealthCheck
   replicas?: number
   placement?: Placement
+  /** Reachable from every pod and server as <name>.cluster.internal. */
+  clusterService?: boolean
   project?: string
   environment?: string
   aliases?: string[]
@@ -309,6 +313,16 @@ export interface Endpoint {
   srv?: string
   status?: EndpointStatusInfo
   createdAt: string
+  /** HTTP options. */
+  path?: string
+  stripPath?: boolean
+  redirect?: string
+  httpsOnly?: boolean
+  headers?: Record<string, string>
+  auth?: { user: string }
+  allowIps?: string[]
+  accessEmails?: string[]
+  mode?: 'tunnel' | 'direct'
 }
 
 export interface EndpointStatusInfo {

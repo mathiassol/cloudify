@@ -272,6 +272,7 @@ export function podToSpec(p: Pod): PodSpec {
     advanced: p.advanced,
     replicas: p.replicas,
     placement: p.placement,
+    clusterService: p.clusterService,
   }
 }
 

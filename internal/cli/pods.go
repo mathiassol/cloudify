@@ -46,7 +46,7 @@ type podView struct {
 // one setting send the whole spec back, so every field must be listed here.
 var specKeys = []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
 	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck",
-	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced", "replicas", "placement"}
+	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced", "replicas", "placement", "clusterService"}
 
 func podsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "pods", Aliases: []string{"pod", "p"}, Short: "Manage pods"}
@@ -134,7 +134,7 @@ type specFlags struct {
 	project, environment                                          string
 	aliases                                                       []string
 	needsLabels                                                   []string
-	pin                                                           bool
+	pin, clusterService                                           bool
 	spread                                                        string
 	// Advanced container options (need the pods.advanced permission).
 	privileged, hostNetwork, readOnly, init              bool
@@ -159,6 +159,7 @@ func (f *specFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.memory, "memory", 0, "memory limit in MB")
 	cmd.Flags().StringArrayVar(&f.needsLabels, "needs-label", nil, "run only on servers with this label KEY=VALUE (repeatable; set labels with cloudify nodes label)")
 	cmd.Flags().BoolVar(&f.pin, "pin", false, "keep the pod on its server: draining and failover leave it there")
+	cmd.Flags().BoolVar(&f.clusterService, "cluster-service", false, "reachable from every pod and server as <name>.cluster.internal (e.g. a registry)")
 	cmd.Flags().StringVar(&f.spread, "spread", "", "spread group: pods of the same group prefer different servers")
 	cmd.Flags().IntVar(&f.replicas, "replicas", 0, "run this many copies spread over the servers (each with its own volumes; endpoints balance over them)")
 	cmd.Flags().IntVar(&f.disk, "disk", 0, "disk size in GB (VMs)")
@@ -270,6 +271,9 @@ func (f *specFlags) build(cmd *cobra.Command, base map[string]any) (map[string]a
 	set("memory", "memoryMB", f.memory)
 	set("disk", "diskGB", f.disk)
 	set("replicas", "replicas", f.replicas)
+	if cmd.Flags().Changed("cluster-service") {
+		spec["clusterService"] = f.clusterService
+	}
 	if cmd.Flags().Changed("needs-label") || cmd.Flags().Changed("pin") || cmd.Flags().Changed("spread") {
 		pl := map[string]any{}
 		if old, ok := spec["placement"].(map[string]any); ok {

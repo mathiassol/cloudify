@@ -80,6 +80,8 @@ type Module struct {
 
 	Secrets   SecretResolver
 	Forwarder Forwarder
+	// RemoteDial reaches a pod port on another server (cluster module).
+	RemoteDial func(ctx context.Context, nodeID, network, addr string) (net.Conn, error)
 	// DataCopier copies a pod's volume data into another pod on the same
 	// server (snapshots module); used to copy environments with data.
 	DataCopier DataCopier
@@ -174,6 +176,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.loop(ctx)
 	go m.healthLoop(ctx)
 	go m.replicaLoop(ctx)
+	rt.ClusterDial = m.dialService
 	return nil
 }
 
@@ -601,4 +604,30 @@ func (m *Module) LocalDiskUsage(p Pod) int64 {
 		walk(filepath.Join(base, "vm"))
 	}
 	return n
+}
+
+// dialService connects to a cluster service ("<pod>.cluster.internal:port"),
+// on this server or over the cluster mesh.
+func (m *Module) dialService(ctx context.Context, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimSuffix(host, rt.ClusterSuffix)
+	p, ok := m.Get(name)
+	if !ok || !p.ClusterService {
+		return nil, fmt.Errorf("%s is not a cluster service", host)
+	}
+	if p.Status.IP == "" {
+		return nil, fmt.Errorf("%s is not running", name)
+	}
+	target := net.JoinHostPort(p.Status.IP, port)
+	if p.Node == m.c.NodeID {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", target)
+	}
+	if m.RemoteDial == nil {
+		return nil, errors.New("no cluster mesh")
+	}
+	return m.RemoteDial(ctx, p.Node, "tcp", target)
 }

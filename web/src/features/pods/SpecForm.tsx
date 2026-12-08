@@ -22,6 +22,7 @@ export interface SpecDraft {
   needsLabels: string
   pin: boolean
   spread: string
+  clusterService: boolean
   restart: RestartPolicy
   command: string
   workingDir: string
@@ -57,6 +58,7 @@ export function emptyDraft(): SpecDraft {
     needsLabels: '',
     pin: false,
     spread: '',
+    clusterService: false,
     restart: 'always',
     command: '',
     workingDir: '',
@@ -83,6 +85,7 @@ export function specToDraft(s: PodSpec): SpecDraft {
       .join(', '),
     pin: !!s.placement?.pin,
     spread: s.placement?.spread ?? '',
+    clusterService: !!s.clusterService,
     restart: s.restart ?? 'always',
     command: joinCommand(s.command),
     workingDir: s.workingDir ?? '',
@@ -120,6 +123,7 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   if (Number(d.memoryMB) > 0) spec.memoryMB = Math.round(Number(d.memoryMB))
   if (Number(d.diskGB) > 0) spec.diskGB = Math.round(Number(d.diskGB))
   if (Number(d.replicas) > 1) spec.replicas = Math.round(Number(d.replicas))
+  if (d.clusterService) spec.clusterService = true
   const labels = parseLabels(d.needsLabels)
   if (Object.keys(labels).length || d.pin || d.spread.trim()) {
     spec.placement = {
@@ -308,6 +312,12 @@ export function SpecForm({
           onChange={(v) => set('pin', v)}
           label="Keep on its server"
           description="Draining the server and automatic failover leave it where it is. Moving it by hand still works."
+        />
+        <Switch
+          checked={d.clusterService}
+          onChange={(v) => set('clusterService', v)}
+          label="Cluster service"
+          description={`Every pod and server can reach it as ${d.name || 'name'}.cluster.internal, for example a registry or a package cache.`}
         />
       </section>
 

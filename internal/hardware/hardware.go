@@ -304,3 +304,36 @@ func IsLocalIP(ip string) bool {
 	}
 	return false
 }
+
+// PublicIPv6 returns a global IPv6 address on one of this server's
+// interfaces ("" when it has none). Temporary (privacy) addresses are
+// avoided by preferring the address the kernel would use for an outgoing
+// connection.
+func PublicIPv6() string {
+	if c, err := net.Dial("udp6", "[2606:4700:4700::1111]:53"); err == nil {
+		ip := c.LocalAddr().(*net.UDPAddr).IP
+		c.Close()
+		if globalV6(ip) {
+			return ip.String()
+		}
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && globalV6(n.IP) {
+			return n.IP.String()
+		}
+	}
+	return ""
+}
+
+// globalV6 reports whether ip is a globally routable IPv6 address (not
+// link-local, unique-local or IPv4-mapped).
+func globalV6(ip net.IP) bool {
+	if ip == nil || ip.To4() != nil || !ip.IsGlobalUnicast() {
+		return false
+	}
+	return ip[0]&0xfe != 0xfc // fc00::/7 is unique-local
+}

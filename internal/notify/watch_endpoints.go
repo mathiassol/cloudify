@@ -118,24 +118,25 @@ func (m *Module) probeEndpoint(ctx context.Context, e edge.Endpoint) (err error,
 		if ip == "" || e.PublicPort == 0 {
 			return nil, false
 		}
-		// The server that holds the public address cannot see its own router
-		// from outside (hairpin NAT), unless the address is on its own
-		// interface. Let another server check, or skip.
-		holder := e.Status.Via
-		if holder == "" {
-			if pm, _ := m.c.Module("pods").(*pods.Module); pm != nil {
-				if p, ok := pm.Get(e.Pod); ok {
-					holder = p.Node
-				}
+		// A server behind the same router as the address cannot see it from
+		// outside (hairpin NAT). Then another server with a different public
+		// address checks it; with none, the endpoint is skipped.
+		addr := net.JoinHostPort(ip, strconv.Itoa(e.PublicPort))
+		if !e.Status.Direct && m.publicIP() == ip {
+			node, ok := m.outsider(ip)
+			if !ok {
+				return nil, false
 			}
-		}
-		if holder == m.c.NodeID && !e.Status.Direct {
-			return nil, false
+			err := m.dialFrom(ctx, node, addr)
+			if errors.Is(err, errOutsiderDown) {
+				return nil, false
+			}
+			return err, true
 		}
 		var d net.Dialer
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		c, err := d.DialContext(cctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(e.PublicPort)))
+		c, err := d.DialContext(cctx, "tcp", addr)
 		if err != nil {
 			return probeErr(err), true
 		}
@@ -155,4 +156,15 @@ func probeErr(err error) error {
 		return fmt.Errorf("DNS lookup failed: %s", dnsErr.Err)
 	}
 	return err
+}
+
+// publicIP is this server's public address.
+func (m *Module) publicIP() string {
+	if n, ok := m.nodes.Get(m.c.NodeID); ok {
+		if n.PublicIP != "" {
+			return n.PublicIP
+		}
+		return n.Hardware.PublicIP
+	}
+	return ""
 }

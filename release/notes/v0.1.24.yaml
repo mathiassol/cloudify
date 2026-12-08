@@ -1,0 +1,33 @@
+priority: normal
+security: false
+summary: Networking polish - endpoint paths, redirects, passwords and allowlists, wildcard domains, HTTPS without Cloudflare, IPv6, UDP through any server, and pods every server can reach.
+notes: |
+  - **Endpoint options** (`cloudify endpoints set`, or Options in an endpoint's menu):
+    - Several endpoints can share a hostname with different paths (`--path /api`), and
+      can strip the path before the request reaches the pod.
+    - Redirect endpoints need no pod (`cloudify endpoints add www.example.dev --redirect
+      https://example.dev`), keeping the path and query.
+    - Response headers, HTTPS only, a password (the browser asks), and an IP allowlist.
+      TCP and UDP endpoints take the allowlist too.
+    - Cloudflare Access: name the people (emails or @domains) who may sign in. Needs the
+      token permission "Access: Apps and Policies → Edit".
+  - **Wildcard domains:** `*.apps.example.dev` serves every name under it; a name with its
+    own endpoint wins.
+  - **HTTPS without Cloudflare** (opt-in, Settings → General): servers with a public IP
+    answer on ports 80 and 443 with free Let's Encrypt certificates. Endpoints on domains
+    outside Cloudflare use it, and the console tells you which DNS records to add.
+  - **IPv6:** servers with a public IPv6 address also serve their TCP and UDP endpoints on
+    it, and publish AAAA records.
+  - **UDP through any server:** UDP endpoints now work when the pod runs on another server,
+    like TCP.
+  - **Cluster services** (`--cluster-service`, or the switch in a pod's settings): every
+    server and every pod reaches the pod as `<name>.cluster.internal`, for example a private
+    registry that all servers pull from.
+  - **VM pods in a project** resolve the project's names, like containers.
+  - **Port checks from outside:** a TCP endpoint forwarded on a home router is now checked
+    by another server, so it is monitored too.
+  - **Fix:** a drain explains when the other servers are too old to take pods.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

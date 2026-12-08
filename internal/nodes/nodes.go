@@ -44,6 +44,7 @@ type Node struct {
 	Addresses   []string      `json:"addresses,omitempty"` // peer addrs host:port
 	LanIP       string        `json:"lanIp,omitempty"`
 	PublicIP    string        `json:"publicIp,omitempty"`
+	PublicIPv6  string        `json:"publicIpv6,omitempty"` // a global IPv6 on the server itself
 	// PublicDirect: the public IP is on this server itself (no NAT router),
 	// so it can accept incoming connections without port forwarding.
 	PublicDirect bool   `json:"publicDirect,omitempty"`
@@ -67,10 +68,11 @@ const (
 	FeatureMoves       = "moves"       // receives moved pods
 	FeatureReplication = "replication" // holds continuous copies
 	FeatureReplicas    = "replicas"    // manages pod copies and surges
+	FeatureUDPGateway  = "udp-gateway" // relays UDP endpoints for other servers
 )
 
 // Features is what this build supports.
-var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas}
+var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway}
 
 // Has reports whether the node's version supports a feature.
 func (n *Node) Has(f string) bool {
@@ -169,6 +171,7 @@ func (m *Module) register(ctx context.Context) error {
 	n.LanIP = hardware.PrimaryIPv4()
 	n.PublicIP = hw.PublicIP
 	n.PublicDirect = n.PublicIP != "" && hardware.IsLocalIP(n.PublicIP)
+	n.PublicIPv6 = hardware.PublicIPv6()
 	n.Addresses = m.c.Cfg.AdvertiseAddrs
 	if m.AddressHook != nil {
 		n.Addresses = append(m.AddressHook(), n.Addresses...)

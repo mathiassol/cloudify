@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -27,11 +28,24 @@ func (m *Module) syncPeers(all []Pod) {
 		return
 	}
 	groups := map[string][]net.IP{}
+	var services, everyone []net.IP
 	for _, p := range all {
-		if k := p.NetworkKey(); k != "" && p.Status.IP != "" {
-			if ip := net.ParseIP(p.Status.IP).To4(); ip != nil {
-				groups[k] = append(groups[k], ip)
-			}
+		ip := net.ParseIP(p.Status.IP).To4()
+		if ip == nil {
+			continue
+		}
+		everyone = append(everyone, ip)
+		if p.ClusterService {
+			services = append(services, ip)
+		}
+		if k := p.NetworkKey(); k != "" {
+			groups[k] = append(groups[k], ip)
+		}
+	}
+	// Cluster services talk to every pod (and every pod to them).
+	for i, s := range services {
+		for j, o := range everyone {
+			groups[fmt.Sprintf("~svc/%d/%d", i, j)] = []net.IP{s, o}
 		}
 	}
 	keys := make([]string, 0, len(groups))
@@ -138,6 +152,14 @@ func (m *Module) podByIP(ip net.IP) (Pod, bool) {
 // network, and whether the name is one the name service owns.
 func (m *Module) resolveName(from Pod, name string) ([]net.IP, bool) {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if svc, ok := strings.CutSuffix(name, ".cluster.internal"); ok {
+		if p, found := m.Get(svc); found && p.ClusterService && p.Status.IP != "" {
+			if ip := net.ParseIP(p.Status.IP).To4(); ip != nil {
+				return []net.IP{ip}, true
+			}
+		}
+		return nil, true
+	}
 	key := from.NetworkKey()
 	if key == "" {
 		return nil, false

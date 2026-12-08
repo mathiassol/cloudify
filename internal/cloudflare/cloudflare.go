@@ -328,3 +328,57 @@ func (c *Client) CheckAccess(ctx context.Context) (*Access, error) {
 	}
 	return a, nil
 }
+
+// AccessApp is a Cloudflare Access (Zero Trust) application.
+type AccessApp struct {
+	ID              string `json:"id,omitempty"`
+	Name            string `json:"name"`
+	Domain          string `json:"domain"`
+	Type            string `json:"type"`
+	SessionDuration string `json:"session_duration,omitempty"`
+}
+
+// AccessInclude matches an email address or a whole email domain.
+func AccessInclude(who string) map[string]any {
+	if d, ok := strings.CutPrefix(who, "@"); ok {
+		return map[string]any{"email_domain": map[string]any{"domain": d}}
+	}
+	return map[string]any{"email": map[string]any{"email": who}}
+}
+
+// CreateAccessApp creates a self-hosted Access application for a hostname
+// (and optional path).
+func (c *Client) CreateAccessApp(ctx context.Context, accountID string, app AccessApp) (AccessApp, error) {
+	var out AccessApp
+	_, err := c.do(ctx, http.MethodPost, "/accounts/"+accountID+"/access/apps", app, &out)
+	return out, err
+}
+
+// DeleteAccessApp removes an Access application.
+func (c *Client) DeleteAccessApp(ctx context.Context, accountID, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, "/accounts/"+accountID+"/access/apps/"+id, nil, nil)
+	return err
+}
+
+// SetAccessPolicy replaces an application's policies with one that allows
+// the given email addresses and @domains.
+func (c *Client) SetAccessPolicy(ctx context.Context, accountID, appID string, allow []string) error {
+	var old []struct {
+		ID string `json:"id"`
+	}
+	base := "/accounts/" + accountID + "/access/apps/" + appID + "/policies"
+	if _, err := c.do(ctx, http.MethodGet, base, nil, &old); err != nil {
+		return err
+	}
+	for _, p := range old {
+		if _, err := c.do(ctx, http.MethodDelete, base+"/"+p.ID, nil, nil); err != nil {
+			return err
+		}
+	}
+	include := make([]map[string]any, 0, len(allow))
+	for _, a := range allow {
+		include = append(include, AccessInclude(a))
+	}
+	_, err := c.do(ctx, http.MethodPost, base, map[string]any{"name": "Cloudify: allowed people", "decision": "allow", "precedence": 1, "include": include}, nil)
+	return err
+}

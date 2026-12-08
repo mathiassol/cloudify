@@ -28,6 +28,9 @@ type Fake struct {
 	DenyTunnels bool
 	// FailDNSAfter fails the create that follows this many successful creates (-1 = off).
 	FailDNSAfter int
+	// AccessApps and AccessPolicies are Cloudflare Access state (app id -> ...).
+	AccessApps     map[string]AccessApp
+	AccessPolicies map[string][]map[string]any
 }
 
 // NewFake starts a fake API with the given zones.
@@ -112,6 +115,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.dns(w, r, p)
 	case len(p) >= 3 && p[0] == "accounts" && p[2] == "cfd_tunnel":
 		f.tunnel(w, r, p)
+	case len(p) >= 4 && p[0] == "accounts" && p[2] == "access" && p[3] == "apps":
+		f.access(w, r, p)
 	default:
 		f.reply(w, 404, nil, "not found: "+r.URL.Path)
 	}
@@ -217,6 +222,47 @@ func (f *Fake) tunnel(w http.ResponseWriter, r *http.Request, p []string) {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		f.Configs[p[3]] = in.Config.Ingress
 		f.reply(w, 200, map[string]any{}, "")
+	default:
+		f.reply(w, 404, nil, "not found")
+	}
+}
+
+// access serves Access applications and their policies.
+func (f *Fake) access(w http.ResponseWriter, r *http.Request, p []string) {
+	if f.AccessApps == nil {
+		f.AccessApps = map[string]AccessApp{}
+		f.AccessPolicies = map[string][]map[string]any{}
+	}
+	switch {
+	case len(p) == 4 && r.Method == http.MethodPost:
+		var app AccessApp
+		_ = json.NewDecoder(r.Body).Decode(&app)
+		f.seq++
+		app.ID = fmt.Sprintf("app%d", f.seq)
+		f.AccessApps[app.ID] = app
+		f.reply(w, 200, app, "")
+	case len(p) == 5 && r.Method == http.MethodDelete:
+		delete(f.AccessApps, p[4])
+		delete(f.AccessPolicies, p[4])
+		f.reply(w, 200, map[string]any{"id": p[4]}, "")
+	case len(p) == 6 && p[5] == "policies" && r.Method == http.MethodGet:
+		out := []map[string]any{}
+		for i := range f.AccessPolicies[p[4]] {
+			out = append(out, map[string]any{"id": fmt.Sprintf("pol%d", i)})
+		}
+		f.reply(w, 200, out, "")
+	case len(p) == 7 && p[5] == "policies" && r.Method == http.MethodDelete:
+		f.AccessPolicies[p[4]] = nil
+		f.reply(w, 200, map[string]any{"id": p[6]}, "")
+	case len(p) == 6 && p[5] == "policies" && r.Method == http.MethodPost:
+		if _, ok := f.AccessApps[p[4]]; !ok {
+			f.reply(w, 404, nil, "no such app")
+			return
+		}
+		var pol map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&pol)
+		f.AccessPolicies[p[4]] = append(f.AccessPolicies[p[4]], pol)
+		f.reply(w, 200, pol, "")
 	default:
 		f.reply(w, 404, nil, "not found")
 	}

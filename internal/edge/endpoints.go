@@ -52,22 +52,48 @@ type EndpointStatus struct {
 
 // Endpoint publishes a pod port on a hostname.
 type Endpoint struct {
-	ID         string         `json:"id"`
-	Host       string         `json:"host"`
-	Zone       string         `json:"zone,omitempty"`
-	ZoneID     string         `json:"zoneId,omitempty"`
-	Kind       string         `json:"kind"`
-	Pod        string         `json:"pod"`
-	Port       int            `json:"port"`
-	PublicPort int            `json:"publicPort,omitempty"`
-	SRV        string         `json:"srv,omitempty"`
-	DNSRecords []string       `json:"dnsRecords,omitempty"` // record ids we own
-	Status     EndpointStatus `json:"status"`
-	CreatedAt  time.Time      `json:"createdAt"`
-	CreatedBy  string         `json:"createdBy,omitempty"`
+	ID         string   `json:"id"`
+	Host       string   `json:"host"`
+	Zone       string   `json:"zone,omitempty"`
+	ZoneID     string   `json:"zoneId,omitempty"`
+	Kind       string   `json:"kind"`
+	Pod        string   `json:"pod"`
+	Port       int      `json:"port"`
+	PublicPort int      `json:"publicPort,omitempty"`
+	SRV        string   `json:"srv,omitempty"`
+	DNSRecords []string `json:"dnsRecords,omitempty"` // record ids we own
+	// HTTP options (see options.go).
+	Path         string            `json:"path,omitempty"`
+	StripPath    bool              `json:"stripPath,omitempty"`
+	Redirect     string            `json:"redirect,omitempty"`
+	HTTPSOnly    bool              `json:"httpsOnly,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Auth         *BasicAuth        `json:"auth,omitempty"`
+	AllowIPs     []string          `json:"allowIps,omitempty"`
+	AccessEmails []string          `json:"accessEmails,omitempty"`
+	AccessApp    string            `json:"accessApp,omitempty"` // Cloudflare Access application id
+	// Mode of an HTTP endpoint: "tunnel" (Cloudflare) or "direct" (HTTPS on
+	// the server itself, see direct.go). Empty is the tunnel.
+	Mode      string         `json:"mode,omitempty"`
+	Status    EndpointStatus `json:"status"`
+	CreatedAt time.Time      `json:"createdAt"`
+	CreatedBy string         `json:"createdBy,omitempty"`
 }
 
-var hostRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+var hostRe = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
+// Wildcard reports whether a hostname is a wildcard (*.apps.example.dev).
+func Wildcard(host string) bool { return strings.HasPrefix(host, "*.") }
+
+// covers reports whether a wildcard hostname covers host (one label deep,
+// like DNS wildcards).
+func covers(wild, host string) bool {
+	if !Wildcard(wild) {
+		return false
+	}
+	rest, ok := strings.CutSuffix(host, wild[1:])
+	return ok && rest != "" && !strings.Contains(rest, ".")
+}
 
 // CreateInput is the endpoint create body.
 type CreateInput struct {
@@ -80,6 +106,10 @@ type CreateInput struct {
 	// ReplaceDNS removes existing records on the hostname that are not used
 	// by anything in Cloudify (instead of failing with dns_conflict).
 	ReplaceDNS bool `json:"replaceDns,omitempty"`
+	// Mode is "tunnel", "direct" or empty (the tunnel for domains in
+	// Cloudflare, direct HTTPS for others when it is on).
+	Mode string `json:"mode,omitempty"`
+	Options
 }
 
 // reservedPorts cannot be used as public TCP/UDP ports.
@@ -98,12 +128,21 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 	if in.Kind != KindHTTP && in.Kind != KindTCP && in.Kind != KindUDP {
 		return nil, api.BadRequest("kind must be http, tcp or udp")
 	}
-	if in.Port < 1 || in.Port > 65535 {
-		return nil, api.BadRequest("port out of range")
+	redirectOnly := in.Kind == KindHTTP && in.Redirect != nil && strings.TrimSpace(*in.Redirect) != "" && in.Pod == ""
+	if Wildcard(in.Host) && in.Kind != KindHTTP {
+		return nil, api.BadRequest("wildcard hostnames are for HTTP endpoints")
 	}
-	pod, ok := m.pods.Get(in.Pod)
-	if !ok {
-		return nil, api.BadRequest("unknown pod %q", in.Pod)
+	var pod pods.Pod
+	if !redirectOnly {
+		if in.Port < 1 || in.Port > 65535 {
+			return nil, api.BadRequest("port out of range")
+		}
+		var ok bool
+		if pod, ok = m.pods.Get(in.Pod); !ok {
+			return nil, api.BadRequest("unknown pod %q", in.Pod)
+		}
+	} else {
+		in.Port = 0
 	}
 	s := m.Settings()
 	if in.Host == s.ConsoleHost {
@@ -116,25 +155,62 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 		if in.PublicPort < 1 || in.PublicPort > 65535 || reservedPorts[in.PublicPort] {
 			return nil, api.BadRequest("public port %d is not allowed", in.PublicPort)
 		}
+		if (in.PublicPort == 80 || in.PublicPort == 443) && m.DirectSettings().Enabled {
+			return nil, api.BadRequest("public port %d is used by HTTPS without Cloudflare", in.PublicPort)
+		}
 	} else {
 		in.PublicPort, in.SRV = 0, ""
 	}
+	ep := Endpoint{ID: ids.New(), Host: in.Host, Kind: in.Kind, Pod: pod.Name, Port: in.Port, PublicPort: in.PublicPort, SRV: in.SRV,
+		CreatedAt: time.Now().UTC(), CreatedBy: by, Status: EndpointStatus{State: StatePending, UpdatedAt: time.Now().UTC()}}
+	if err := applyOptions(&ep, in.Options); err != nil {
+		return nil, err
+	}
 	existing, _ := m.endpoints.List()
-	for _, e := range existing {
-		if e.Host == in.Host && (e.Kind == KindHTTP || in.Kind == KindHTTP) {
-			return nil, api.Conflict("%s is already published (endpoint %s)", in.Host, e.ID)
+	var sameHost, wildcard *Endpoint
+	for i, e := range existing {
+		if e.Host == in.Host && (e.Kind == KindHTTP) != (in.Kind == KindHTTP) {
+			return nil, api.Conflict("%s is already published as a %s endpoint", in.Host, e.Kind)
+		}
+		if e.Host == in.Host && e.Kind == KindHTTP && in.Kind == KindHTTP {
+			if e.Path == ep.Path {
+				return nil, api.Conflict("%s%s is already published (endpoint %s)", in.Host, ep.Path, e.ID)
+			}
+			sameHost = &existing[i]
+		}
+		if in.Kind == KindHTTP && e.Kind == KindHTTP && covers(e.Host, in.Host) && len(e.DNSRecords) > 0 {
+			wildcard = &existing[i]
 		}
 		if in.Kind != KindHTTP && e.Kind == in.Kind && e.PublicPort == in.PublicPort {
 			return nil, api.Conflict("public %s port %d is already used by %s", in.Kind, in.PublicPort, e.Host)
 		}
 	}
-	ep := Endpoint{ID: ids.New(), Host: in.Host, Kind: in.Kind, Pod: pod.Name, Port: in.Port, PublicPort: in.PublicPort, SRV: in.SRV,
-		CreatedAt: time.Now().UTC(), CreatedBy: by, Status: EndpointStatus{State: StatePending, UpdatedAt: time.Now().UTC()}}
-	if m.Configured() {
+	if ep.Kind == KindHTTP && sameHost == nil && wildcard == nil {
+		mode, err := m.httpMode(ctx, in.Mode, ep.Host)
+		if err != nil {
+			return nil, err
+		}
+		ep.Mode = mode
+		if mode == ModeDirect && Wildcard(ep.Host) {
+			return nil, api.BadRequest("wildcard hostnames need a domain in Cloudflare: HTTPS without Cloudflare gets certificates for one name at a time")
+		}
+	}
+	switch {
+	case sameHost != nil:
+		// Another path on a published hostname: its DNS serves this one too.
+		ep.Zone, ep.ZoneID, ep.Status, ep.Mode = sameHost.Zone, sameHost.ZoneID, sameHost.Status, sameHost.Mode
+	case wildcard != nil:
+		ep.Zone, ep.ZoneID, ep.Mode = wildcard.Zone, wildcard.ZoneID, wildcard.Mode
+		ep.Status = EndpointStatus{State: StateActive, Message: "served through " + wildcard.Host, UpdatedAt: time.Now().UTC()}
+	case ep.Mode == ModeDirect:
+		if err := m.publishDirect(ctx, &ep, pod.Node); err != nil {
+			return nil, err
+		}
+	case m.Configured():
 		if err := m.publishDNS(ctx, &ep, pod, in.ReplaceDNS); err != nil {
 			return nil, err
 		}
-	} else {
+	default:
 		ep.Status.Message = "Cloudflare is not configured: DNS was not created"
 	}
 	if err := m.endpoints.Put(ep.ID, ep); err != nil {
@@ -282,12 +358,99 @@ func (m *Module) Delete(ctx context.Context, id string) error {
 	if !ok {
 		return api.ErrNotFound
 	}
-	m.unpublishDNS(ctx, ep)
+	all, _ := m.endpoints.List()
+	var heir *Endpoint
+	var covered []string
+	for i, e := range all {
+		if e.ID == ep.ID {
+			continue
+		}
+		if e.Host == ep.Host && e.Kind == ep.Kind && heir == nil {
+			heir = &all[i]
+		}
+		if covers(ep.Host, e.Host) && len(e.DNSRecords) == 0 && len(ep.DNSRecords) > 0 {
+			covered = append(covered, e.Host)
+		}
+	}
+	if len(covered) > 0 && heir == nil {
+		return api.E(http.StatusConflict, "wildcard_in_use", "%s still serves %s; delete those endpoints first", ep.Host, strings.Join(covered, ", "))
+	}
+	if ep.AccessApp != "" {
+		m.removeAccess(ctx, ep)
+	}
+	if heir != nil {
+		// Another path still uses the hostname: it keeps the DNS records.
+		if len(ep.DNSRecords) > 0 {
+			_, _ = m.endpoints.PatchLive(heir.ID, map[string]any{"dnsRecords": append(heir.DNSRecords, ep.DNSRecords...)})
+		}
+	} else {
+		m.unpublishDNS(ctx, ep)
+	}
 	if err := m.endpoints.Delete(id); err != nil {
 		return err
 	}
 	m.refresh()
 	return nil
+}
+
+// Update changes an endpoint's HTTP options (and Cloudflare Access).
+func (m *Module) Update(ctx context.Context, id string, o Options) (*Endpoint, error) {
+	ep, ok, _ := m.endpoints.Get(id)
+	if !ok {
+		return nil, api.ErrNotFound
+	}
+	before := ep.Path
+	if err := applyOptions(&ep, o); err != nil {
+		return nil, err
+	}
+	if ep.Path != before {
+		all, _ := m.endpoints.List()
+		for _, e := range all {
+			if e.ID != ep.ID && e.Host == ep.Host && e.Path == ep.Path {
+				return nil, api.Conflict("%s%s is already published (endpoint %s)", ep.Host, ep.Path, e.ID)
+			}
+		}
+	}
+	if o.AccessEmails != nil {
+		if err := m.syncAccess(ctx, &ep); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.endpoints.Put(ep.ID, ep); err != nil {
+		return nil, err
+	}
+	m.refresh()
+	return &ep, nil
+}
+
+func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
+	ep, ok, _ := m.endpoints.Get(chi.URLParam(r, "id"))
+	if !ok {
+		return api.ErrNotFound
+	}
+	p := authz.From(r.Context())
+	if !p.Can(ActManage, "pod:"+ep.Pod) {
+		return api.ErrForbidden
+	}
+	var o Options
+	if err := api.Decode(r, &o); err != nil {
+		return err
+	}
+	out, err := m.Update(r.Context(), ep.ID, o)
+	if err != nil {
+		return err
+	}
+	out.Auth = redactAuth(out.Auth)
+	api.OK(w, map[string]any{"endpoint": out})
+	return nil
+}
+
+// redactAuth hides the password hash from API answers.
+func redactAuth(a *BasicAuth) *BasicAuth {
+	if a == nil {
+		return nil
+	}
+	return &BasicAuth{User: a.User}
 }
 
 func (m *Module) publicIPFor(nodeID string) string {
@@ -315,8 +478,9 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := []Endpoint{}
 	for _, e := range l {
-		if (podFilter == "" || e.Pod == podFilter) && p.Can(ActView, "pod:"+e.Pod) {
+		if (podFilter == "" || e.Pod == podFilter) && (p.Can(ActView, "pod:"+e.Pod) || (e.Pod == "" && p.CanAny(ActManage))) {
 			e.DNSRecords = nil
+			e.Auth = redactAuth(e.Auth)
 			out = append(out, e)
 		}
 	}
@@ -331,13 +495,22 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p := authz.From(r.Context())
-	if !p.Can(ActManage, "pod:"+in.Pod) {
+	if (in.Pod != "" && !p.Can(ActManage, "pod:"+in.Pod)) || (in.Pod == "" && !p.CanAny(ActManage)) {
 		return api.ErrForbidden
 	}
 	ep, err := m.Create(r.Context(), in, p.UserID)
+	if err == nil && len(ep.AccessEmails) > 0 {
+		if aerr := m.syncAccess(r.Context(), ep); aerr == nil {
+			_ = m.endpoints.Put(ep.ID, *ep)
+		} else {
+			ep.Status.Message = "Cloudflare Access was not set up: " + aerr.Error()
+			_ = m.endpoints.Put(ep.ID, *ep)
+		}
+	}
 	if err != nil {
 		return err
 	}
+	ep.Auth = redactAuth(ep.Auth)
 	api.JSON(w, http.StatusCreated, map[string]any{"endpoint": ep})
 	return nil
 }

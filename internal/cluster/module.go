@@ -85,6 +85,7 @@ func (m *Module) Init(c *core.Core) error {
 	}
 	if m.pods != nil {
 		m.pods.Forwarder = m
+		m.pods.RemoteDial = m.RemoteDial
 	}
 	if m.edge != nil {
 		m.edge.RemoteDial = m.RemoteDial
@@ -153,6 +154,7 @@ func (m *Module) peerHandler() http.Handler {
 		r.Use(m.requirePeer)
 		r.Get("/peer/sync", m.handleSync)
 		r.Post("/peer/dial", m.handleDial)
+		r.Post("/peer/dial-udp", m.handleDialUDP)
 		// Forwarded API/console requests run through the normal stack.
 		for _, mod := range m.c.Modules() {
 			if pr, ok := mod.(PeerRouteProvider); ok {

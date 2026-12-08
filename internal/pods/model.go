@@ -96,6 +96,9 @@ type Pod struct {
 	Replicas  int        `json:"replicas,omitempty"`
 	ReplicaOf string     `json:"replicaOf,omitempty"`
 	Placement *Placement `json:"placement,omitempty"`
+	// ClusterService makes the pod reachable from every pod and server as
+	// <name>.cluster.internal (a registry or cache for the whole cluster).
+	ClusterService bool `json:"clusterService,omitempty"`
 	// Surge marks a zero-downtime update of a single-copy pod in progress:
 	// a temporary second copy serves while the pod restarts with Pending.
 	Surge      bool      `json:"surge,omitempty"`
@@ -154,6 +157,9 @@ type Spec struct {
 	Replicas int `json:"replicas,omitempty"`
 	// Placement says which servers the pod may run on.
 	Placement *Placement `json:"placement,omitempty"`
+	// ClusterService: reachable from every pod and server as
+	// <name>.cluster.internal.
+	ClusterService bool `json:"clusterService,omitempty"`
 	// Start defaults to true.
 	Start *bool `json:"start,omitempty"`
 }
@@ -365,6 +371,7 @@ func (s *Spec) apply(p *Pod) {
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
 	p.HealthCheck, p.Replicas, p.Placement = s.HealthCheck, s.Replicas, s.Placement
+	p.ClusterService = s.ClusterService
 	p.Project, p.Environment, p.Aliases = s.Project, s.Environment, s.Aliases
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
 }
