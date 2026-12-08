@@ -399,10 +399,14 @@ func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error
 			return ip.String(), fmt.Errorf("image %s: %w", p.Image, err)
 		}
 	}
-	if p.NetworkKey() != "" && m.dnsUp.Load() {
-		// Project pods resolve each other through this server's name service.
+	if !hostNet && m.dnsUp.Load() {
+		// Every pod resolves cluster services (<name>.cluster.internal)
+		// through this server's name service; project pods also resolve
+		// each other. Other names are forwarded to the server's resolvers.
 		in.DNS = []string{m.net.Gateway.String()}
-		in.DNSSearch = []string{p.Project + ".internal"}
+		if p.NetworkKey() != "" {
+			in.DNSSearch = []string{p.Project + ".internal"}
+		}
 	}
 	if p.Isolation == rt.IsolationVM {
 		tap, err := m.net.CreateTap(p.Name)

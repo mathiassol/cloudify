@@ -1,0 +1,12 @@
+priority: normal
+security: false
+summary: Cluster services are reachable from pods outside a project too.
+notes: |
+  - **Fix:** pods outside a project could not find cluster services
+    (`<name>.cluster.internal`); only pods in a project could. Every pod now uses the
+    server's name service, which forwards other names to the server's own resolvers.
+    Running pods pick it up when they next restart.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

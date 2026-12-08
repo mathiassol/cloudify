@@ -218,7 +218,7 @@ Progress (lab-verified by `test/e2e/network-e2e.sh` on two servers, with a local
 - 5.3: servers with a public IPv6 also listen for TCP and UDP endpoints on it and publish AAAA records. UDP is relayed over the mesh to pods on other servers, like TCP. Verified: UDP echo through both servers, and a TCP endpoint over IPv6.
 - 5.4:
   - `--cluster-service` makes a pod reachable as `<name>.cluster.internal` from every pod on every server, and from every server's image pulls.
-  - Verified: a pod on server 2 pushed to a registry pod on server 1, and server 2 pulled the image from it.
+  - Verified: a pod on server 2 pushed to a registry pod on server 1, and server 2 pulled the image from it. A pod outside any project reaches it too (fixed in 0.1.25: before, only project pods used the name service).
   - VM pods in a project now get the project's name server too (not yet covered by an e2e).
 - 5.5: `*.apps.example.dev` serves every name under it; a name with its own endpoint wins, and it needs no DNS record of its own. Verified in the lab.
 - 5.6: a TCP endpoint forwarded on a home router is checked by another server in the cluster (one that is not behind the same address), so it is monitored too.

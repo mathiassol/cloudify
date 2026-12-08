@@ -211,6 +211,11 @@ curl -s -m 5 "http://[2001:db8:90::11]:18080/" | grep -q "Hostname: web" || fail
 log "a registry as a cluster service"
 $CLI pods create reg --image registry:2 --node $N1 -v data:/var/lib/registry --cluster-service >/dev/null || fail "create reg"
 $CLI pods wait reg --timeout 5m >/dev/null || fail "reg did not start"
+# A pod outside any project, on the other server, finds it by name too.
+$CLI pods create probe --image busybox:1.36 --node $N2 --command "sh -c 'while ! wget -qO- -T 5 http://reg.cluster.internal:5000/v2/; do sleep 2; done; echo; echo reached-registry; sleep 1d'" >/dev/null || fail "create probe"
+$CLI pods wait probe --timeout 5m >/dev/null || fail "probe did not start"
+for i in $(seq 1 30); do $CLI logs probe -n 20 2>/dev/null | grep -q reached-registry && break; sleep 2; done
+$CLI logs probe -n 20 | grep -q reached-registry || { $CLI logs probe -n 5; fail "a pod outside a project could not reach the cluster service"; }
 printf 'services:\n  copy:\n    image: gcr.io/go-containerregistry/crane:v0.20.3\n    command: ["copy", "--insecure", "busybox:1.36", "reg.cluster.internal:5000/busybox:1.36"]\n    restart: "no"\n' > "$WORK/copy.yaml"
 $CLI -y compose up -f "$WORK/copy.yaml" -p tools --node $N2 >/dev/null || fail "compose up copier"
 ph=""
