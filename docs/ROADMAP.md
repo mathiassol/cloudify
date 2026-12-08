@@ -183,7 +183,7 @@ Progress (lab-verified; the real cluster's second server is left alone while ano
   - Verified by `test/e2e/pitr-e2e.sh`: both engines restored to a moment between two inserts.
 - Found and fixed on the way: a server that lost its last writes in a power cut kept outdated cluster state for good; it now gets them back from its peers when it returns.
 
-Phase 4 is done in the lab. It shipped in 0.1.23, installed only on the first real server while the second is in use by another agent.
+Phase 4 is done. It shipped in 0.1.23 and runs on both real servers; moving a pod and replicating it between them was checked there too.
 
 Still open from Phase 4 (placed here so they are not lost):
 - Continuous replication of VM pods (they keep using snapshots: a VM disk would need dirty-block tracking).
