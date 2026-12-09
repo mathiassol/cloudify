@@ -19,6 +19,10 @@ export interface UserView {
   createdAt: string
   lastLoginAt?: string
   renamedFrom?: string
+  /** Linked sign-in providers. */
+  sso?: string[]
+  ssoRoles?: string[]
+  hasPassword?: boolean
 }
 
 export interface Me {

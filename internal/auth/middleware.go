@@ -61,6 +61,10 @@ func allowedRestricted(path string) bool {
 			return true
 		}
 	}
+	// Signing in again with a provider (it replaces the restricted session).
+	if rest, ok := strings.CutPrefix(path, "/api/v1/auth/sso/"); ok {
+		return strings.HasSuffix(rest, "/start") || strings.HasSuffix(rest, "/callback")
+	}
 	return false
 }
 
@@ -104,6 +108,10 @@ func (m *Module) resolve(w http.ResponseWriter, r *http.Request) (*authz.Princip
 	}
 	p := m.principalFor(&u)
 	p.SessionID = t.Subject
+	if ssoSession(t) {
+		// The identity provider checked the second factor.
+		p.Restricted = false
+	}
 	return p, nil
 }
 

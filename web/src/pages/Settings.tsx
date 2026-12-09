@@ -9,6 +9,7 @@ import { canUpdate } from '../lib/updates'
 import type { AuthSettings } from '../lib/types'
 import { CloudflarePanel } from '../features/CloudflarePanel'
 import { DirectHttpsPanel } from '../features/DirectHttpsPanel'
+import { SsoProvidersPanel } from '../features/SsoPanels'
 import { UpdatesTab } from '../features/updates/UpdatesTab'
 import { NotificationsTab } from '../features/notify/NotificationsTab'
 import { BackupsTab } from '../features/backups/BackupsTab'
@@ -133,6 +134,7 @@ function GeneralSettings() {
         </form>
       )}
       <div style={{ marginTop: 20 }}>
+        <SsoProvidersPanel />
         <LogRetentionPanel />
         <CloudflarePanel />
         <DirectHttpsPanel />

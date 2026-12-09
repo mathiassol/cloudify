@@ -8,6 +8,7 @@ import type { LoginResponse, MfaMethod } from '../lib/types'
 import { passkeyErrorMessage, passkeyLogin, passkeyMfa, passkeysSupported } from '../lib/webauthn'
 import { AuthHeading, AuthLayout } from '../layout/AuthLayout'
 import { Splash, safeNext } from '../layout/guards'
+import { SsoButtons } from '../features/SsoPanels'
 
 type Step = { kind: 'password' } | { kind: 'mfa'; ticket: string; methods: MfaMethod[]; method: MfaMethod }
 
@@ -41,7 +42,7 @@ export function Login() {
   return (
     <AuthLayout>
       {step.kind === 'password' ? (
-        <PasswordStep onResult={handle} notice={notice} />
+        <PasswordStep onResult={handle} notice={notice} next={next} />
       ) : (
         <MfaStep
           step={step}
@@ -58,7 +59,7 @@ export function Login() {
   )
 }
 
-function PasswordStep({ onResult, notice }: { onResult: (r: LoginResponse) => Promise<void>; notice: string | null }) {
+function PasswordStep({ onResult, notice, next }: { onResult: (r: LoginResponse) => Promise<void>; notice: string | null; next: string }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState<'password' | 'passkey' | null>(null)
@@ -127,6 +128,7 @@ function PasswordStep({ onResult, notice }: { onResult: (r: LoginResponse) => Pr
             </Button>
           </>
         )}
+        <SsoButtons next={next} />
       </form>
       <p className="auth__foot muted">No account? Ask the owner of this Cloudify for an invite link.</p>
     </>

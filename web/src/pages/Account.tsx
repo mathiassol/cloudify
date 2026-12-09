@@ -33,6 +33,7 @@ import { displayName, useSession } from '../lib/session'
 import type { Grant, Passkey, Session, Token } from '../lib/types'
 import { PasskeyAdd, RecoveryCodes, TotpSetup } from '../features/security'
 import { MyNotificationsPanel } from '../features/notify/NotificationsTab'
+import { LinkedSignInsPanel } from '../features/SsoPanels'
 
 type TabKey = 'profile' | 'security' | 'sessions' | 'tokens'
 
@@ -149,6 +150,7 @@ function SecurityTab() {
       <PasskeysPanel />
       <RecoveryPanel />
       <PasswordPanel />
+      <LinkedSignInsPanel />
       <MyNotificationsPanel />
     </div>
   )

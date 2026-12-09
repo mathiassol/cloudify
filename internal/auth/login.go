@@ -196,6 +196,14 @@ func (m *Module) view(u *User) UserView {
 	if v.Grants == nil {
 		v.Grants = []authz.Grant{}
 	}
+	v.SSO, v.SSORoles, v.HasPassword = []string{}, u.SSORoles, u.PasswordHash != ""
+	for id := range u.SSO {
+		v.SSO = append(v.SSO, id)
+	}
+	sort.Strings(v.SSO)
+	if v.SSORoles == nil {
+		v.SSORoles = []string{}
+	}
 	if !u.LastLoginAt.IsZero() {
 		t := u.LastLoginAt
 		v.LastLoginAt = &t

@@ -115,6 +115,7 @@ func (m *Module) Grants() []authz.Def {
 // Routes mounts the auth API.
 func (m *Module) Routes(r chi.Router) {
 	r.Route("/auth", func(r chi.Router) {
+		m.ssoRoutes(r)
 		r.Post("/login", api.Handler(m.handleLogin))
 		r.Post("/login/mfa", api.Handler(m.handleLoginMFA))
 		r.Post("/login/mfa/passkey/begin", api.Handler(m.handleMFAPasskeyBegin))
@@ -223,7 +224,7 @@ func (m *Module) effectiveGrants(u *User) []authz.Grant {
 		}
 	}
 	add(u.Grants)
-	for _, rid := range u.Roles {
+	for _, rid := range append(append([]string(nil), u.Roles...), u.SSORoles...) {
 		if r, ok, _ := m.roles.Get(rid); ok {
 			add(r.Grants)
 		}

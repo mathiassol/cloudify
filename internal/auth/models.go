@@ -39,6 +39,10 @@ type User struct {
 	CreatedBy    string        `json:"createdBy,omitempty"`
 	LastLoginAt  time.Time     `json:"lastLoginAt,omitempty"`
 	RenamedFrom  string        `json:"renamedFrom,omitempty"`
+	// SSO links sign-in providers to the account: provider id -> subject.
+	SSO map[string]string `json:"sso,omitempty"`
+	// SSORoles are the roles the provider's groups gave at the last sign-in.
+	SSORoles []string `json:"ssoRoles,omitempty"`
 }
 
 // TOTPEnabled reports whether an authenticator app is enrolled.
@@ -60,6 +64,9 @@ type UserView struct {
 	CreatedAt      time.Time     `json:"createdAt"`
 	LastLoginAt    *time.Time    `json:"lastLoginAt,omitempty"`
 	RenamedFrom    string        `json:"renamedFrom,omitempty"`
+	SSO            []string      `json:"sso"`      // linked sign-in providers
+	SSORoles       []string      `json:"ssoRoles"` // roles from provider groups
+	HasPassword    bool          `json:"hasPassword"`
 }
 
 // Role is a named set of grants.
