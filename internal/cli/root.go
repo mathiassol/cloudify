@@ -25,8 +25,8 @@ var (
 	flagYes    bool
 )
 
-// Execute runs the CLI.
-func Execute() int {
+// newRoot builds the command tree.
+func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "cloudify",
 		Short: "Cloudify CLI — deploy and manage pods on your own servers",
@@ -48,7 +48,13 @@ AI agents: run 'cloudify agent-guide' for a concise operating guide.`,
 	root.AddCommand(loginCmd(), logoutCmd(), whoamiCmd(), contextCmd(),
 		podsCmd(), execCmd(), shellCmd(), logsCmd(), cpCmd(), filesCmd(),
 		deployCmd(), templatesCmd(), endpointsCmd(), secretsCmd(), nodesCmd(),
-		usersCmd(), rolesCmd(), invitesCmd(), grantsCmd(), snapshotsCmd(), systemCmd(), selfUpdateCmd(), sshCmd(), sshProxyCmd(), sshConfigCmd(), agentGuideCmd(), forwardCmd(), dnsCmd(), keysCmd(), notifyCmd(), backupsCmd(), apiCmd(), projectsCmd(), composeCmd(), registriesCmd(), schedulesCmd(), imagesCmd(), appsCmd(), reposCmd(), movesCmd(), replicationCmd(), quotasCmd(), auditCmd())
+		usersCmd(), rolesCmd(), invitesCmd(), grantsCmd(), snapshotsCmd(), systemCmd(), selfUpdateCmd(), sshCmd(), sshProxyCmd(), sshConfigCmd(), agentGuideCmd(), forwardCmd(), dnsCmd(), keysCmd(), notifyCmd(), backupsCmd(), apiCmd(), projectsCmd(), composeCmd(), registriesCmd(), schedulesCmd(), imagesCmd(), appsCmd(), reposCmd(), movesCmd(), replicationCmd(), quotasCmd(), auditCmd(), mcpCmd())
+	return root
+}
+
+// Execute runs the CLI.
+func Execute() int {
+	root := newRoot()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	if err := root.ExecuteContext(ctx); err != nil {

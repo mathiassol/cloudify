@@ -73,6 +73,11 @@ export function Cli() {
           <p className="muted">
             <code>cloudify agent-guide</code> prints an operating guide written for AI agents that drive the CLI.
           </p>
+          <p className="muted">
+            AI assistants that speak MCP (Claude, Cursor, and others) can use every command as a tool, with your permissions.{' '}
+            <code>--read-only</code> offers only commands that look at things.
+          </p>
+          <CopyField value="claude mcp add cloudify -- cloudify mcp" wrap />
         </div>
       </Panel>
     </div>

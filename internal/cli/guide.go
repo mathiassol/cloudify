@@ -14,6 +14,9 @@ publishes them on the user's Cloudflare domains. Every command accepts --json fo
 structured output and returns a non-zero exit code on failure
 (3 = not logged in, 4 = permission denied, 5 = not found).
 
+MCP clients can run ` + "`cloudify mcp`" + ` instead: every command below is then a tool
+(pods ls → pods_ls, positional arguments in "args", flags as named options).
+
 ## Orient yourself
   cloudify whoami --json            # who you are and what you may do
   cloudify nodes ls --json          # servers (CPU/RAM/KVM)
@@ -66,12 +69,14 @@ IP (automatic). Otherwise ` + "`cloudify endpoints ls`" + ` shows a forwardHint 
 ## Secrets
   cloudify secrets set DB_PASSWORD --scope pod --target api --value '…'
   cloudify pods edit api --secret DB_PASSWORD           # injects as env var
-Scopes: global (all servers), machine (one server), pod (one pod).
+Scopes: global (all servers), machine (one server), project (shop or shop/production:
+only the project's people see it) and pod (one pod).
 
 ## Sharing access
   cloudify invites create --note "friend" --grant 'pods.*@pod:mc'      # one-time link
   cloudify users grant alex 'pods.files.write@pod:mc' 'pods.terminal@pod:mc'
   cloudify grants                                         # all grantable actions
+  cloudify projects share shop ann --level developer      # a whole project (or --env staging)
 
 ## Rules of thumb
 - Prefer templates; check ` + "`templates show`" + ` before guessing parameters.
