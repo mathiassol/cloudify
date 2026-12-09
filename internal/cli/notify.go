@@ -91,7 +91,7 @@ func notifyCmd() *cobra.Command {
 	}
 	var name, url, token, chatID, signing, smtpHost, smtpPort, smtpUser, smtpPass, smtpTLS, from, to, minSev, quiet, quietTZ string
 	var categories []string
-	var noRecoveries bool
+	var noRecoveries, relay bool
 	add := &cobra.Command{
 		Use:   "add <discord|slack|telegram|ntfy|webhook|email>",
 		Short: "Add a channel (sends a test first)",
@@ -106,7 +106,7 @@ func notifyCmd() *cobra.Command {
 				return err
 			}
 			body := map[string]any{
-				"type": args[0], "name": name, "minSeverity": minSev, "recoveries": !noRecoveries, "categories": categories,
+				"type": args[0], "name": name, "minSeverity": minSev, "recoveries": !noRecoveries, "categories": categories, "mailRelay": relay,
 				"settings": map[string]string{"chatId": chatID, "smtpHost": smtpHost, "smtpPort": smtpPort, "smtpUser": smtpUser, "smtpTls": smtpTLS, "from": from, "to": to},
 				"secrets":  map[string]string{"url": url, "token": token, "password": smtpPass, "signing": signing},
 			}
@@ -147,6 +147,7 @@ func notifyCmd() *cobra.Command {
 	f.BoolVar(&noRecoveries, "no-recoveries", false, "do not send 'back to normal' messages")
 	f.StringVar(&quiet, "quiet", "", "quiet hours, e.g. 22:00-07:00: only critical alerts are sent then")
 	f.StringVar(&quietTZ, "tz", "UTC", "time zone for --quiet, e.g. Europe/Oslo")
+	f.BoolVar(&relay, "personal-relay", false, "email: also send people's personal email notifications through this SMTP server")
 
 	test := &cobra.Command{
 		Use: "test <channel>", Short: "Send a test message", Args: cobra.ExactArgs(1),
@@ -202,6 +203,6 @@ func notifyCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.AddCommand(ls, add, test, rm, history)
+	cmd.AddCommand(ls, add, test, rm, history, notifyMineCmd())
 	return cmd
 }

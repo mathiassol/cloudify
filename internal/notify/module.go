@@ -109,6 +109,9 @@ type Channel struct {
 	LastSentAt  *time.Time        `json:"lastSentAt,omitempty"`
 	LastError   string            `json:"lastError,omitempty"`
 	Quiet       *QuietHours       `json:"quiet,omitempty"`
+	// MailRelay lets people send their personal email notifications
+	// through this email channel's SMTP server.
+	MailRelay bool `json:"mailRelay,omitempty"`
 }
 
 type secrets struct {
@@ -207,6 +210,7 @@ type Module struct {
 	nodes    *nodes.Module
 	edge     *edge.Module
 	updater  *updater.Module
+	users    principals
 	channels store.Collection[Channel]
 	history  store.Collection[Entry]
 	state    store.Collection[map[string]any] // cluster-wide "already told" markers
@@ -233,6 +237,7 @@ func (m *Module) Init(c *core.Core) error {
 	m.nodes, _ = c.Module("nodes").(*nodes.Module)
 	m.edge, _ = c.Module("edge").(*edge.Module)
 	m.updater, _ = c.Module("updater").(*updater.Module)
+	m.users, _ = c.Module("auth").(principals)
 	if m.nodes == nil {
 		return errors.New("notify: nodes module required")
 	}
@@ -264,6 +269,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.watchUpdates(ctx)
 	go m.watchEndpoints(ctx)
 	go m.prune(ctx)
+	go m.bridge(ctx)
 	return nil
 }
 
@@ -341,6 +347,9 @@ func (m *Module) deliver(ctx context.Context, a core.Alert, only *Channel) []Del
 		}()
 	}
 	wg.Wait()
+	if only == nil {
+		go m.deliverPersonal(ctx, a) // has its own retries; do not hold up the history entry
+	}
 	if a.Kind != "test" {
 		e := Entry{ID: ids.Sortable(), Time: msg.Time, Kind: a.Kind, Category: categoryOf(a.Kind), Severity: a.Severity, Title: a.Title,
 			Message: a.Message, Resolved: a.Resolved, Node: msg.Node, Resource: a.Resource, Link: a.Link, Deliveries: out}
@@ -473,6 +482,7 @@ func (m *Module) prune(ctx context.Context) {
 // ---- API ----
 
 func (m *Module) Routes(r chi.Router) {
+	m.personalRoutes(r)
 	r.Route("/notifications", func(r chi.Router) {
 		r.Use(authz.Authenticated, authz.Require(ActManage, authz.Any))
 		r.Get("/", api.Handler(m.handleOverview))
@@ -552,12 +562,28 @@ type ChannelInput struct {
 	Enabled     *bool             `json:"enabled"`
 	// Quiet sets quiet hours; an empty start clears them.
 	Quiet *QuietHours `json:"quiet"`
+	// MailRelay (email channels): also send personal emails through it.
+	MailRelay *bool `json:"mailRelay"`
 }
 
 var allowedSettings = map[string]bool{"chatId": true, "smtpHost": true, "smtpPort": true, "smtpUser": true, "smtpTls": true, "from": true, "to": true}
 
 // apply validates in and applies it to ch (new or existing).
 func (m *Module) apply(ch *Channel, in ChannelInput, isNew bool) error {
+	if err := m.applyWith(ch, in, isNew, validate); err != nil {
+		return err
+	}
+	if in.MailRelay != nil {
+		if *in.MailRelay && ch.Type != TypeEmail {
+			return api.BadRequest("only email channels can send personal emails")
+		}
+		ch.MailRelay = *in.MailRelay
+	}
+	return nil
+}
+
+// applyWith is apply with a type-specific check (personal channels have their own).
+func (m *Module) applyWith(ch *Channel, in ChannelInput, isNew bool, check func(string, map[string]string, secrets) error) error {
 	if isNew {
 		switch in.Type {
 		case TypeDiscord, TypeSlack, TypeTelegram, TypeNtfy, TypeWebhook, TypeEmail:
@@ -631,7 +657,7 @@ func (m *Module) apply(ch *Channel, in ChannelInput, isNew bool) error {
 			s.Signing = in.Secrets.Signing
 		}
 	}
-	if err := validate(ch.Type, ch.Settings, s); err != nil {
+	if err := check(ch.Type, ch.Settings, s); err != nil {
 		return api.BadRequest("%s", err.Error())
 	}
 	b, _ := json.Marshal(s)

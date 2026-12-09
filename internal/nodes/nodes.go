@@ -69,10 +69,12 @@ const (
 	FeatureReplication = "replication" // holds continuous copies
 	FeatureReplicas    = "replicas"    // manages pod copies and surges
 	FeatureUDPGateway  = "udp-gateway" // relays UDP endpoints for other servers
+	// FeaturePersonalNotify: delivers alerts to people's own channels.
+	FeaturePersonalNotify = "personal-notify"
 )
 
 // Features is what this build supports.
-var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway}
+var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify}
 
 // Has reports whether the node's version supports a feature.
 func (n *Node) Has(f string) bool {

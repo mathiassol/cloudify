@@ -17,6 +17,7 @@ import (
 	"net/smtp"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -204,7 +205,7 @@ func postRaw(ctx context.Context, u string, b []byte, hdr map[string]string) err
 }
 
 func do(req *http.Request) error {
-	resp, err := httpClient.Do(req)
+	resp, err := clientFor(req.Context()).Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
@@ -295,4 +296,75 @@ func sendEmail(ctx context.Context, t target, m Message) error {
 		return err
 	}
 	return c.Quit()
+}
+
+// Personal channels are set up by people without admin rights, so their
+// webhooks may only reach public addresses: never the servers themselves,
+// their private networks or cloud metadata services.
+var (
+	publicClient = &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, Control: publicOnly}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:        4,
+		IdleConnTimeout:     30 * time.Second,
+	}}
+	// allowPrivate lets tests deliver to servers on this machine.
+	allowPrivate = false
+)
+
+type clientKey struct{}
+
+// publicOnlyCtx makes sends under ctx use the public-only client.
+func publicOnlyCtx(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientKey{}, publicClient)
+}
+
+func clientFor(ctx context.Context) *http.Client {
+	if c, ok := ctx.Value(clientKey{}).(*http.Client); ok {
+		return c
+	}
+	return httpClient
+}
+
+// publicOnly refuses connections to addresses that are not on the public
+// internet. It runs for the address actually dialed, after DNS.
+func publicOnly(_, address string, _ syscall.RawConn) error {
+	if allowPrivate {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !isPublic(ip) {
+		return fmt.Errorf("%s is not a public address (personal notifications only go to the internet)", host)
+	}
+	return nil
+}
+
+var nonPublic = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, c := range []string{"100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "64:ff9b::/96", "2001:db8::/32"} {
+		_, n, _ := net.ParseCIDR(c)
+		out = append(out, n)
+	}
+	return out
+}()
+
+func isPublic(ip net.IP) bool {
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, n := range nonPublic {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }

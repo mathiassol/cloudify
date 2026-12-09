@@ -32,6 +32,7 @@ import { qk, useRoles } from '../lib/queries'
 import { displayName, useSession } from '../lib/session'
 import type { Grant, Passkey, Session, Token } from '../lib/types'
 import { PasskeyAdd, RecoveryCodes, TotpSetup } from '../features/security'
+import { MyNotificationsPanel } from '../features/notify/NotificationsTab'
 
 type TabKey = 'profile' | 'security' | 'sessions' | 'tokens'
 
@@ -148,6 +149,7 @@ function SecurityTab() {
       <PasskeysPanel />
       <RecoveryPanel />
       <PasswordPanel />
+      <MyNotificationsPanel />
     </div>
   )
 }

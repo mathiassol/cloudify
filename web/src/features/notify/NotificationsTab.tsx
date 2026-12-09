@@ -41,6 +41,9 @@ interface Channel {
   target: string
   lastSentAt?: string
   lastError?: string
+  mailRelay?: boolean
+  projects?: string[]
+  pods?: string[]
 }
 
 interface Entry {
@@ -82,6 +85,12 @@ const CATEGORY_LABELS: Record<string, string> = {
   updates: 'Cloudify updates',
   security: 'Security (SSH logins, unknown SSH keys)',
 }
+
+const list = (v: string) =>
+  v
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
 
 const SEV_TONE: Record<Severity, Tone> = { info: 'accent', warning: 'warning', critical: 'danger' }
 
@@ -280,11 +289,29 @@ export function NotificationsTab() {
   )
 }
 
-function ChannelDialog({ channel, categories, onClose }: { channel: Channel | null; categories: string[]; onClose: () => void }) {
+function ChannelDialog({
+  channel,
+  categories,
+  onClose,
+  personal,
+  types,
+}: {
+  channel: Channel | null
+  categories: string[]
+  onClose: () => void
+  /** One of the signed-in person's own channels (Account → My notifications). */
+  personal?: boolean
+  /** Types to offer (personal channels have fewer). */
+  types?: string[]
+}) {
   const qc = useQueryClient()
   const toast = useToast()
   const isNew = !channel
-  const [type, setType] = useState<ChannelType>(channel?.type ?? 'discord')
+  const offered = TYPES.filter((t) => !types || types.includes(t.key))
+  const [type, setType] = useState<ChannelType>(channel?.type ?? offered[0]?.key ?? 'discord')
+  const [mailRelay, setMailRelay] = useState(!!channel?.mailRelay)
+  const [projects, setProjects] = useState((channel?.projects ?? []).join(', '))
+  const [podsOnly, setPodsOnly] = useState((channel?.pods ?? []).join(', '))
   const [name, setName] = useState(channel?.name ?? '')
   const [settings, setSettings] = useState<Record<string, string>>(channel?.settings ?? { smtpTls: 'starttls' })
   const [secrets, setSecrets] = useState<Record<string, string>>({})
@@ -306,15 +333,15 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
     minSeverity: minSev,
     recoveries,
     quiet: quiet ? { start: quietStart, end: quietEnd, timeZone: quietTZ } : { start: '', end: '', timeZone: '' },
+    ...(personal ? { projects: list(projects), pods: list(podsOnly) } : type === 'email' ? { mailRelay } : {}),
   })
+  const base = personal ? '/my/notifications' : '/notifications/channels'
 
   const save = useMutation({
     mutationFn: () =>
-      isNew
-        ? api('/notifications/channels', { method: 'POST', body: body() })
-        : api(`/notifications/channels/${encodeURIComponent(channel!.id)}`, { method: 'PATCH', body: body() }),
+      isNew ? api(base, { method: 'POST', body: body() }) : api(`${base}/${encodeURIComponent(channel!.id)}`, { method: 'PATCH', body: body() }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['notifications'] })
+      qc.invalidateQueries({ queryKey: personal ? ['my-notifications'] : ['notifications'] })
       toast.success(isNew ? 'Channel added' : 'Channel saved')
       onClose()
     },
@@ -332,7 +359,7 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
       onSubmit={() => save.mutate()}
       footer={
         <>
-          {isNew && (
+          {isNew && !personal && (
             <Button variant="ghost" icon={IconSend} loading={test.isPending} onClick={() => test.mutate()} style={{ marginRight: 'auto' }}>
               Send test
             </Button>
@@ -360,7 +387,7 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
         {isNew && (
           <Field label="Type">
             <Select value={type} onChange={(e) => setType(e.target.value as ChannelType)}>
-              {TYPES.map((t) => (
+              {offered.map((t) => (
                 <option key={t.key} value={t.key}>
                   {t.label}
                 </option>
@@ -403,7 +430,12 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
             </Field>
           </div>
         )}
-        {type === 'email' && (
+        {type === 'email' && personal && (
+          <Field label="Your email address" hint="Sent through the email server your admin set up.">
+            <Input type="email" value={settings.to ?? ''} onChange={(e) => setS('to', e.target.value)} placeholder="you@example.com" />
+          </Field>
+        )}
+        {type === 'email' && !personal && (
           <>
             <div className="form-grid">
               <Field label="SMTP server">
@@ -442,7 +474,23 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
                 <Input value={settings.to ?? ''} onChange={(e) => setS('to', e.target.value)} placeholder="you@example.com" />
               </Field>
             </div>
+            <Switch
+              checked={mailRelay}
+              onChange={setMailRelay}
+              label="Also send people's personal emails"
+              description="Lets each person get their own alerts by email (Account → My notifications), sent through this SMTP server."
+            />
           </>
+        )}
+        {personal && (
+          <div className="form-grid">
+            <Field label="Only about these projects" optional hint="Comma separated. Empty: everything you can see.">
+              <Input mono value={projects} onChange={(e) => setProjects(e.target.value)} placeholder="shop, blog" />
+            </Field>
+            <Field label="Only about these pods" optional hint="Comma separated.">
+              <Input mono value={podsOnly} onChange={(e) => setPodsOnly(e.target.value)} placeholder="web, api" />
+            </Field>
+          </div>
         )}
 
         <div className="field">
@@ -494,5 +542,108 @@ function ChannelDialog({ channel, categories, onClose }: { channel: Channel | nu
         )}
       </div>
     </Dialog>
+  )
+}
+
+/** Account → My notifications: alerts about what you can see, sent only to you. */
+export function MyNotificationsPanel() {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [confirm, confirmNode] = useConfirm()
+  const [editing, setEditing] = useState<Channel | null | 'new'>(null)
+  const q = useQuery({
+    queryKey: ['my-notifications'],
+    queryFn: () => api<{ channels: Channel[]; types: string[]; categories: string[] }>('/my/notifications'),
+  })
+  const test = useMutation({
+    mutationFn: (ch: Channel) => api(`/my/notifications/${encodeURIComponent(ch.id)}/test`, { method: 'POST' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['my-notifications'] })
+      toast.success('Test sent')
+    },
+    onError: (e) => {
+      qc.invalidateQueries({ queryKey: ['my-notifications'] })
+      toast.error(e, 'Test failed')
+    },
+  })
+  const columns: Column<Channel>[] = [
+    {
+      key: 'name',
+      header: 'Channel',
+      primary: true,
+      render: (ch) => (
+        <div style={{ minWidth: 0 }}>
+          <strong>{ch.name}</strong> <span className="muted">· {typeLabel(ch.type)}</span>
+          <div className="muted truncate" style={{ fontSize: 12.5 }}>
+            {[ch.target, ch.projects?.length ? `projects ${ch.projects.join(', ')}` : '', ch.pods?.length ? `pods ${ch.pods.join(', ')}` : ''].filter(Boolean).join(' · ')}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (ch) =>
+        !ch.enabled ? <Badge>Paused</Badge> : ch.lastError ? <Badge tone="danger">Failing</Badge> : ch.lastSentAt ? <span className="muted">Sent {relativeTime(ch.lastSentAt)}</span> : <span className="muted">Nothing sent yet</span>,
+    },
+    {
+      key: 'actions',
+      header: '',
+      actions: true,
+      render: (ch) => (
+        <Menu
+          trigger={(t) => <Button {...t} variant="ghost" size="sm" iconOnly icon={IconMore} aria-label={`Actions for ${ch.name}`} />}
+          items={[
+            { label: 'Send test', icon: IconSend, onSelect: () => test.mutate(ch) },
+            { label: 'Edit', icon: IconEdit, onSelect: () => setEditing(ch) },
+            {
+              label: 'Delete',
+              icon: IconTrash,
+              danger: true,
+              onSelect: () =>
+                confirm({
+                  title: `Delete ${ch.name}?`,
+                  confirmLabel: 'Delete',
+                  variant: 'danger',
+                  onConfirm: async () => {
+                    await api(`/my/notifications/${encodeURIComponent(ch.id)}`, { method: 'DELETE' })
+                    qc.invalidateQueries({ queryKey: ['my-notifications'] })
+                  },
+                }),
+            },
+          ]}
+        />
+      ),
+    },
+  ]
+  return (
+    <Panel
+      title="My notifications"
+      description="Get alerts about the pods and servers you can see, on your own phone or inbox. Nobody else receives them."
+      actions={
+        q.data && (
+          <Button size="sm" icon={IconAdd} onClick={() => setEditing('new')}>
+            Add channel
+          </Button>
+        )
+      }
+      flush={!!q.data?.channels.length}
+    >
+      {q.isError ? (
+        <Callout tone="danger" icon={IconWarning}>
+          {errorMessage(q.error)}
+        </Callout>
+      ) : q.data && q.data.channels.length > 0 ? (
+        <Table caption="My notification channels" columns={columns} rows={q.data.channels} rowKey={(c) => c.id} />
+      ) : (
+        <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
+          No channels yet. ntfy and Telegram send push notifications to your phone{q.data?.types.includes('email') ? '; email works too' : ''}.
+        </p>
+      )}
+      {editing && q.data && (
+        <ChannelDialog channel={editing === 'new' ? null : editing} categories={q.data.categories} types={q.data.types} personal onClose={() => setEditing(null)} />
+      )}
+      {confirmNode}
+    </Panel>
   )
 }
