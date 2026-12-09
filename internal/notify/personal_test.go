@@ -41,7 +41,11 @@ type tlsRecorder struct {
 	srv    *httptest.Server
 }
 
-func (r *tlsRecorder) got() []string { r.mu.Lock(); defer r.mu.Unlock(); return append([]string(nil), r.bodies...) }
+func (r *tlsRecorder) got() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.bodies...)
+}
 
 func newTLSRecorder(t *testing.T) *tlsRecorder {
 	r := &tlsRecorder{}
