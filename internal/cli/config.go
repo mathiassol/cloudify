@@ -48,7 +48,8 @@ func applyCmd() *cobra.Command {
 		Short: "Make a project match a project file (config as code)",
 		Long: `Creates or changes a project, its environments, shared variables, pods and
 endpoints to match a YAML or JSON file (get one with: cloudify projects export <project>).
-Secret values never go in the file: it lists the names pods need.
+Secret values never go in the file: it lists the names pods need. Leaving out variables
+keeps the project's shared variables as they are; variables: {} removes them.
 
 The plan is shown first. --prune also deletes the project's pods and endpoints the
 file leaves out (with their volumes).`,

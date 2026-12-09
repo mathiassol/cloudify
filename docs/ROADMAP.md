@@ -241,6 +241,38 @@ Still open from Phase 5 (placed here so they are not lost):
 | 6.4 | **MCP server for AI agents** | Every CLI operation as tools for AI assistants, with the same permissions as the user. | S |
 | 6.5 | **Personal notification preferences** (from 1.5) | Each user chooses which alerts reach them personally (their own email, Telegram, ntfy), scoped to the pods and projects they can see. Today channels are shared and set up by admins. | S |
 
+Progress (lab-verified by `test/e2e/teams-e2e.sh` on two servers):
+- 6.1 (Settings → Single sign-on, `cloudify sso`):
+  - Google, Microsoft, Authentik, Keycloak or any OpenID Connect provider, and GitHub (organizations and org/team as groups).
+  - People link a provider on their account page, or get an account on first sign-in, optionally only with verified email domains or groups. Groups map to roles at every sign-in.
+  - PKCE, a nonce, and a sealed state cookie, so the callback works on any server.
+  - Provider sign-ins rely on the provider's second factor.
+  - Verified against a real provider (Dex, as a pod), and GitHub against a fake API.
+- 6.2:
+  - Grants on `project:<p>` or `project:<p>/<env>` cover the pods in it (People panel on a project, `cloudify projects share`), with viewer, developer and admin levels. Nobody can hand out more than they hold.
+  - Project-scoped secrets (pod > environment > project > machine > global), visible only to the project's people.
+  - The audit log filters by time, person, action and project, and downloads as CSV or NDJSON (`cloudify audit`, Audit → Export).
+  - Found on the way: once `pods.create` could be scoped to a project, compose deploys and redirect endpoints only checked "holds it anywhere". Both now check the exact scope.
+- 6.3:
+  - Project files (`cloudify projects export`, `cloudify apply -f`, Download/Apply a project file in the console): environments, variables, pods, endpoints and the secret names pods need.
+  - A plan comes first, `--prune` is optional, and permissions are checked per change. Applying an unchanged file changes nothing.
+  - GitOps: `repos add --kind config` applies the file on every push, with the connecting person's permissions at that time.
+  - Terraform provider in `terraform/`: `cloudify_project` (a project file; drift shows as a diff; destroy needs `allow_destroy`) and `cloudify_secret`. Verified with the real terraform CLI.
+- 6.4: `cloudify mcp` offers every CLI command as an MCP tool, running as the signed-in person, with read-only and destructive hints. `--read-only` offers only the read-only tools.
+- 6.5 (Account → My notifications, `cloudify notify mine`):
+  - Each person's own email (through an admin-chosen relay), Telegram, ntfy, Discord, Slack or webhook channels. They get only alerts about what they may see, optionally only some projects or pods.
+  - Personal webhooks only reach public addresses.
+  - Alerts raised by servers on older versions are picked up from the history by an updated server.
+
+Still open from Phase 6 (placed here so they are not lost):
+- Publish the Terraform provider to the Terraform Registry. It needs a public repository named `terraform-provider-cloudify`, GPG-signed releases and the owner's registry account. Until then it is built from `terraform/` and used with `dev_overrides`.
+- Run single sign-on once against the real Google, GitHub and Microsoft. Verified only with Dex and a fake GitHub API.
+- Servers on older versions answer neither the sign-in provider routes nor project file routes, and do not apply project grants (people get less access there, not more). Update every server to use them fully.
+- A project-scoped audit view for project admins (today the audit log needs `audit.view` on everything).
+- GitOps for several project files in one repository, and a pull-request preview of what a config change would do.
+- Remove a project's secrets when the project is deleted (today they stay until removed by hand).
+- Personal notification delivery to private addresses for trusted admins (personal webhooks are public-only for everyone).
+
 ## Phase 7: Easy to switch to (migration)
 
 Why: people already run things somewhere. Moving must be a guided import, not a rebuild.

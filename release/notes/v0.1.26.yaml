@@ -1,0 +1,34 @@
+priority: normal
+security: true
+summary: Teams and automation - single sign-on, project permissions and secrets, personal notifications, project files with GitOps and Terraform, and an MCP server for AI assistants.
+notes: |
+  - **Single sign-on** (Settings → Single sign-on, `cloudify sso`): sign in with Google,
+    Microsoft, Authentik, Keycloak, any OpenID Connect provider, or GitHub. People link a
+    provider on their account page, or get an account on first sign-in (optionally only
+    some email domains or groups). Groups can give roles.
+  - **Project permissions:** give someone access to a whole project or one environment as
+    viewer, developer or admin (the People panel on a project, `cloudify projects share`).
+    They see and change only that.
+  - **Project secrets** (`--scope project --target shop/staging`), visible only to the
+    project's people.
+  - **Audit export:** filter by time, person, action or project, and download as CSV or
+    NDJSON (Audit → Export, `cloudify audit --format csv`).
+  - **Personal notifications** (Account → My notifications, `cloudify notify mine`): your own
+    email, Telegram, ntfy, Discord, Slack or webhook, with only alerts about what you can see.
+    Admins choose which email channel sends personal emails.
+  - **Project files:** `cloudify projects export` writes a project as YAML, and
+    `cloudify apply -f` makes a project match one, showing the plan first. In the console:
+    Download project file, and Apply a project file.
+  - **GitOps:** `cloudify repos add … --kind config` applies a project file on every push.
+  - **Terraform provider** (in the repository's terraform/ folder): `cloudify_project`
+    and `cloudify_secret`.
+  - **MCP server for AI assistants:** `cloudify mcp` offers every CLI command as a tool,
+    with your permissions (`claude mcp add cloudify -- cloudify mcp`).
+  - **Security fix:** in 0.1.24 and 0.1.25, someone allowed to manage the endpoints of a
+    single pod could add redirect endpoints for any hostname. Redirects now need the
+    permission for every endpoint. Compose deploys likewise check the exact project
+    environment, now that pod permissions can be given per project.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false

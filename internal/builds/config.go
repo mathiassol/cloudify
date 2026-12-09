@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/projectconf"
 )
 
@@ -53,5 +54,14 @@ func (m *Module) applyConfig(ctx context.Context, d *Deploy, repo Repo, src stri
 			m.logf(d.ID, "  warning: %s\n", w)
 		}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	m.logf(d.ID, "✓ Applied %d change(s) to project %s\n", len(res.Changes), f.Project)
+	m.finish(*d, StateLive, "")
+	go m.reportStatus(repo, *d, "success", "Applied")
+	m.supersede(d.Repo, d.ID)
+	m.c.RaiseAlert(core.Alert{Kind: "deploy.ok", Key: "deploy:" + d.Repo, Resolved: true, Resource: "project:" + f.Project,
+		Title: "Deploys of " + d.Repo + " work again", Link: "/repos/" + d.Repo})
+	return nil
 }
