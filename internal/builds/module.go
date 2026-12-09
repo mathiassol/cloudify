@@ -21,6 +21,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/projectconf"
 	"github.com/mathiassol/cloudify/internal/pods/rt"
 	"github.com/mathiassol/cloudify/internal/store"
 )
@@ -48,6 +49,7 @@ type Module struct {
 	cluster *cluster.Module
 	nodes   *nodes.Module
 	edge    *edge.Module
+	config  *projectconf.Module
 	users   interface {
 		PrincipalForUser(id string) (*authz.Principal, bool)
 	}
@@ -77,6 +79,7 @@ func (m *Module) Init(c *core.Core) error {
 	m.cluster, _ = c.Module("cluster").(*cluster.Module)
 	m.nodes, _ = c.Module("nodes").(*nodes.Module)
 	m.edge, _ = c.Module("edge").(*edge.Module)
+	m.config, _ = c.Module("projectconf").(*projectconf.Module)
 	if u, ok := c.Module("auth").(interface {
 		PrincipalForUser(id string) (*authz.Principal, bool)
 	}); ok {
@@ -229,7 +232,7 @@ func (m *Module) run(ctx context.Context, d *Deploy) error {
 		return fmt.Errorf("the repository was removed")
 	}
 	jobs, ok := m.pm.JobRuntime()
-	if !ok {
+	if !ok && repo.Kind != KindConfig {
 		return fmt.Errorf("this server cannot build images (no container runtime)")
 	}
 	work := filepath.Join(m.dir, "work", d.ID)
@@ -267,6 +270,10 @@ func (m *Module) run(ctx context.Context, d *Deploy) error {
 	_, _ = m.deploys.PatchLive(d.ID, map[string]any{"commit": d.Commit, "message": d.Message, "author": d.Author, "branch": d.Branch})
 	m.logf(d.ID, "%s %s (%s)\n", short(commit.Hash), commit.Message, commit.Author)
 	go m.reportStatus(repo, *d, "pending", "Cloudify is building and deploying")
+
+	if repo.Kind == KindConfig {
+		return m.applyConfig(ctx, d, repo, src)
+	}
 
 	// 2. What to build.
 	kind, file, err := detect(src, repo)

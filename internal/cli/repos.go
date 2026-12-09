@@ -136,7 +136,7 @@ func reposCmd() *cobra.Command {
 		port, memory                                               int
 		vars, buildArgs                                            []string
 		noDeploy, follow                                           bool
-		autoDeploy, previews                                       bool
+		autoDeploy, previews, prune                                bool
 		previewHost                                                string
 	}
 	add := &cobra.Command{
@@ -148,10 +148,15 @@ from a compose file (services with build: are built), or detects the language wh
 neither (Railpack). The app runs as a project named <name>.
 
 Private repositories: --auth token reads an access token from the prompt or stdin;
---auth ssh generates a deploy key to add to the repository (read-only is enough).`,
+--auth ssh generates a deploy key to add to the repository (read-only is enough).
+
+GitOps: --kind config applies a project file (cloudify.yaml, or --path) on every push
+instead of building, with your permissions at that time. --prune also deletes what the
+file leaves out.`,
 		Example: `  cloudify repos add web https://github.com/me/web --port 3000
   cloudify repos add shop https://gitlab.com/me/shop --auth token --user oauth2 --env-var NODE_ENV=production
-  cloudify repos add stack git@github.com:me/stack.git --auth ssh --kind compose`,
+  cloudify repos add stack git@github.com:me/stack.git --auth ssh --kind compose
+  cloudify repos add shop-config https://github.com/me/infra --kind config --path shop.cloudify.yaml --auto-deploy`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
 			if err != nil {
@@ -175,7 +180,7 @@ Private repositories: --auth token reads an access token from the prompt or stdi
 			body := map[string]any{"id": args[0], "url": args[1], "branch": in.branch, "auth": in.auth, "username": in.user, "secret": secret,
 				"kind": in.kind, "path": in.path, "context": in.context, "port": in.port, "healthPath": in.health, "env": env,
 				"buildArgs": bargs, "node": in.node, "environment": in.env, "memoryMB": in.memory, "deploy": deploy,
-				"autoDeploy": in.autoDeploy, "previews": in.previews, "previewHost": in.previewHost}
+				"autoDeploy": in.autoDeploy, "previews": in.previews, "previewHost": in.previewHost, "prune": in.prune}
 			var res struct {
 				Repo   repoView    `json:"repo"`
 				Deploy *deployView `json:"deploy"`
@@ -209,7 +214,8 @@ Private repositories: --auth token reads an access token from the prompt or stdi
 	f.StringVar(&in.branch, "branch", "", "branch to deploy (default: the repository's default branch)")
 	f.StringVar(&in.auth, "auth", "none", "none | token | ssh")
 	f.StringVar(&in.user, "user", "", "username for token auth (GitLab: oauth2 or the token's name)")
-	f.StringVar(&in.kind, "kind", "auto", "auto | dockerfile | compose | railpack")
+	f.StringVar(&in.kind, "kind", "auto", "auto | dockerfile | compose | railpack | config (a project file: GitOps)")
+	f.BoolVar(&in.prune, "prune", false, "config: delete the project's pods and endpoints the file leaves out")
 	f.StringVar(&in.path, "path", "", "Dockerfile or compose file in the repository")
 	f.StringVar(&in.context, "context", "", "folder to build (default: the repository root)")
 	f.IntVar(&in.port, "port", 0, "port the app listens on (single-image apps)")

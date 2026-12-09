@@ -26,6 +26,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/notify"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/projectconf"
 	"github.com/mathiassol/cloudify/internal/recovery"
 	"github.com/mathiassol/cloudify/internal/registries"
 	"github.com/mathiassol/cloudify/internal/schedules"
@@ -69,6 +70,11 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 	}
 	cluster.InstallScript = scripts.Install
 	c.Register(cluster.New(), mesh.New(), access.New(), snapshots.New(), backup.New(), recovery.New(), metrics.New(), logs.New(), compose.New(), builds.New(), catalog.New(), registries.New(), schedules.New(), imageupdates.New(), updater.New(), notify.New())
+	pc := projectconf.New()
+	if sm, ok := c.Module("secrets").(*secrets.Module); ok {
+		pc.Secrets = sm.ProjectHas
+	}
+	c.Register(pc)
 	c.Register(console.New()) // last: catch-all route
 	return n, nil
 }

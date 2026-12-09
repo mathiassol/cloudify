@@ -412,3 +412,14 @@ func (m *Module) DeletePodSecrets(pod string) {
 		}
 	}
 }
+
+// ProjectHas reports whether name resolves as a project or global secret for
+// a pod in project/env (config files warn about missing ones).
+func (m *Module) ProjectHas(project, env, name string) bool {
+	for _, id := range []string{ID(ScopeProject, project+"/"+env, name), ID(ScopeProject, project, name), ID(ScopeGlobal, "", name)} {
+		if _, ok, _ := m.global.Get(id); ok {
+			return true
+		}
+	}
+	return false
+}

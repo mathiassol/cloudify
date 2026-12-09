@@ -141,7 +141,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 	if _, ok, _ := m.repos.Get(repo.ID); ok {
 		return api.Conflict("a repository named %q is already connected", repo.ID)
 	}
-	if _, ok := m.pm.GetProject(repo.ID); ok {
+	// A project file names its own project, which may well exist already.
+	if _, ok := m.pm.GetProject(repo.ID); ok && repo.Kind != KindConfig {
 		return api.Conflict("a project named %q exists already; choose another name", repo.ID)
 	}
 	node, err := m.resolveNode(repo.Node)

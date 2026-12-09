@@ -204,6 +204,7 @@ func projectsCmd() *cobra.Command {
 	env.AddCommand(add, envRm)
 	cmd.AddCommand(env)
 	projectAccessCmds(cmd)
+	cmd.AddCommand(projectExportCmd())
 
 	var varEnv string
 	var unset bool

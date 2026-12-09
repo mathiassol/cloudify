@@ -28,6 +28,8 @@ const (
 	KindDockerfile = "dockerfile" // one image from a Dockerfile
 	KindCompose    = "compose"    // a compose file; services with build: are built
 	KindRailpack   = "railpack"   // detect the language and build without a Dockerfile
+	// KindConfig applies a project file (cloudify apply) on every push: GitOps.
+	KindConfig = "config"
 )
 
 // How Cloudify logs in to the Git host.
@@ -86,6 +88,8 @@ type Repo struct {
 
 	// Preview environments: each pull request gets environment pr-<n>.
 	Previews    bool   `json:"previews,omitempty"`
+	// Prune (config): delete the project's pods and endpoints the file leaves out.
+	Prune bool `json:"prune,omitempty"`
 	PreviewHost string `json:"previewHost,omitempty"` // e.g. pr-{n}.app.example.com ({n} is the pull request number)
 
 	CreatedAt time.Time `json:"createdAt"`
@@ -194,8 +198,12 @@ func (r *Repo) normalize() error {
 	case "":
 		r.Kind = KindAuto
 	case KindAuto, KindDockerfile, KindCompose, KindRailpack:
+	case KindConfig:
+		if r.Previews {
+			return api.BadRequest("previews are for apps, not project files")
+		}
 	default:
-		return api.BadRequest("kind must be auto, dockerfile, compose or railpack")
+		return api.BadRequest("kind must be auto, dockerfile, compose, railpack or config")
 	}
 	var err error
 	if r.Path, err = cleanRel(r.Path); err != nil {

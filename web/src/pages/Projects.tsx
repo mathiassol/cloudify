@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Badge, Button, Callout, Dialog, EmptyState, Field, Input, PageHeader, Panel, Table, type Column } from '../components'
-import { IconAdd, IconLayer, IconWarning } from '../icons'
+import { IconAdd, IconLayer, IconUpload, IconWarning } from '../icons'
+import { ApplyProjectFileDialog } from '../features/ApplyProjectFile'
 import { api, errorMessage } from '../lib/api'
 import { useAuthz } from '../lib/session'
 import { pk, type Project } from '../lib/projects'
@@ -12,6 +13,7 @@ export function Projects() {
   const authz = useAuthz()
   const navigate = useNavigate()
   const [creating, setCreating] = useState(false)
+  const [applying, setApplying] = useState(false)
   const q = useQuery({ queryKey: pk.all, queryFn: () => api<{ projects: Project[] }>('/projects'), refetchInterval: 10_000 })
   const canCreate = authz.can('pods.create')
 
@@ -75,6 +77,9 @@ export function Projects() {
               <Button icon={IconLayer} onClick={() => navigate('/deploy?compose=1')}>
                 From a compose file
               </Button>
+              <Button icon={IconUpload} onClick={() => setApplying(true)}>
+                Apply a project file
+              </Button>
               <Button variant="primary" icon={IconAdd} onClick={() => setCreating(true)}>
                 New project
               </Button>
@@ -111,6 +116,7 @@ export function Projects() {
         )}
       </Panel>
       {creating && <CreateProjectDialog onClose={() => setCreating(false)} />}
+      {applying && <ApplyProjectFileDialog onClose={() => setApplying(false)} />}
     </>
   )
 }

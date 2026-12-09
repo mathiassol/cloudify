@@ -20,8 +20,8 @@ import {
   useToast,
   type Column,
 } from '../components'
-import { IconAdd, IconEdit, IconLayer, IconMore, IconPlay, IconRestart, IconSave, IconStop, IconTrash, IconWarning } from '../icons'
-import { api, ApiError, errorMessage } from '../lib/api'
+import { IconAdd, IconDownload, IconEdit, IconLayer, IconMore, IconPlay, IconRestart, IconSave, IconStop, IconTrash, IconWarning } from '../icons'
+import { API_BASE, api, ApiError, errorMessage } from '../lib/api'
 import { useAuthz } from '../lib/session'
 import { pk, type Project, type Stack } from '../lib/projects'
 import type { Pod } from '../lib/workloads'
@@ -156,6 +156,7 @@ export function ProjectDetail() {
                 trigger={(t) => <Button {...t} variant="ghost" iconOnly icon={IconMore} aria-label="Project actions" />}
                 items={[
                   { label: 'Add environment…', icon: IconAdd, onSelect: () => setAddingEnv(true) },
+                  { label: 'Download project file', icon: IconDownload, onSelect: () => window.open(`${API_BASE}/config/projects/${encodeURIComponent(p.id)}`, '_self') },
                   ...(p.environments.length > 1 ? [{ label: `Remove ${env}…`, icon: IconTrash, danger: true, onSelect: removeEnv }] : []),
                   { label: 'Delete project…', icon: IconTrash, danger: true, onSelect: removeProject },
                 ]}

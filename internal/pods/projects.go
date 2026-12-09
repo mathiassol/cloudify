@@ -2,6 +2,7 @@ package pods
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -678,3 +679,26 @@ func (m *Module) RemoveEnvironment(project, env string) (int, error) {
 // SpecOf turns a pod back into an editable spec (for modules that change
 // one setting and send the rest back).
 func SpecOf(p Pod) Spec { return specOf(p) }
+
+// WouldChange reports whether Update(spec) would change the pod, so config
+// files applied again and again do not rewrite unchanged pods.
+func (m *Module) WouldChange(spec Spec) (bool, error) {
+	cur, ok := m.Get(spec.Name)
+	if !ok {
+		return true, nil
+	}
+	if spec.Isolation == "" {
+		spec.Isolation = cur.Isolation
+	}
+	if err := spec.Normalize(); err != nil {
+		return false, err
+	}
+	np := cur
+	spec.apply(&np)
+	a, _ := json.Marshal(cur)
+	b, _ := json.Marshal(np)
+	return string(a) != string(b), nil
+}
+
+// PutProject creates or replaces a project (config files).
+func (m *Module) PutProject(p Project) error { return m.projects().Put(p.ID, p) }
