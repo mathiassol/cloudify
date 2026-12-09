@@ -203,6 +203,7 @@ func projectsCmd() *cobra.Command {
 	envRm.Flags().BoolVar(&envDeletePods, "delete-pods", false, "also delete the environment's pods")
 	env.AddCommand(add, envRm)
 	cmd.AddCommand(env)
+	projectAccessCmds(cmd)
 
 	var varEnv string
 	var unset bool

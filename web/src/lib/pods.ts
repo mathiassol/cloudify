@@ -1,6 +1,7 @@
 // Queries, mutations and display helpers for pods and the other workload
 // modules (templates, endpoints, secrets, nodes).
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { notePods } from './authz'
 import { api, ApiError } from './api'
 import type { Tone } from '../components'
 import type {
@@ -39,7 +40,12 @@ export const podPath = (id: string) => `/pods/${encodeURIComponent(id)}`
 export function usePods(opts: { enabled?: boolean; poll?: boolean } = {}) {
   return useQuery({
     queryKey: wk.pods,
-    queryFn: () => api<{ pods: Pod[] }>('/pods').then((r) => r.pods ?? []),
+    queryFn: () =>
+      api<{ pods: Pod[] }>('/pods').then((r) => {
+        const pods = r.pods ?? []
+        notePods(pods)
+        return pods
+      }),
     enabled: opts.enabled ?? true,
     refetchInterval: opts.poll === false ? false : POLL_MS,
   })

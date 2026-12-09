@@ -19,6 +19,21 @@ import (
 
 func podRes(r *http.Request) string { return "pod:" + chi.URLParam(r, "id") }
 
+// CanCreate reports whether p may create pods, anywhere or in one project
+// environment.
+func CanCreate(p *authz.Principal, project, env string) bool {
+	if p.Can(ActCreate, "*") {
+		return true
+	}
+	if project == "" {
+		return false
+	}
+	if env == "" {
+		env = DefaultEnvironment
+	}
+	return p.Can(ActCreate, authz.ProjectResource(project, env))
+}
+
 // Routes mounts the pod API.
 func (m *Module) Routes(r chi.Router) {
 	m.projectRoutes(r)
@@ -26,7 +41,7 @@ func (m *Module) Routes(r chi.Router) {
 	r.Route("/pods", func(r chi.Router) {
 		r.Use(authz.Authenticated)
 		r.Get("/", api.Handler(m.handleList))
-		r.With(authz.Require(ActCreate, authz.Any)).Post("/", api.Handler(m.handleCreate))
+		r.Post("/", api.Handler(m.handleCreate)) // checked per project in the handler
 		r.Route("/{id}", func(r chi.Router) {
 			r.With(authz.Require(ActView, podRes)).Get("/", api.Handler(m.handleGet))
 			r.With(authz.Require(ActManage, podRes)).Patch("/", api.Handler(m.handleUpdate))
@@ -170,6 +185,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 	var spec Spec
 	if err := api.Decode(r, &spec); err != nil {
 		return err
+	}
+	if !CanCreate(authz.From(r.Context()), spec.Project, spec.Environment) {
+		return api.E(http.StatusForbidden, "forbidden", "missing permission %s", ActCreate)
 	}
 	if err := CheckAdvanced(authz.From(r.Context()), nil, spec.Advanced); err != nil {
 		return err

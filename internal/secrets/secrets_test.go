@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"strings"
 	"testing"
 
+	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/keyring"
+	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/store"
 )
@@ -81,4 +84,61 @@ func indexOf(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func newWithPods(t *testing.T) (*Module, *pods.Module) {
+	st, err := store.OpenMemory(fmt.Sprintf("secp%d", rand.Int63()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	k, _ := keyring.New(keyring.Generate())
+	c := core.New(core.Config{NodeID: "n1"}, st, nil)
+	c.Keys = k
+	pm, m := pods.New(), New()
+	c.Register(nodes.New(), pm, m)
+	if err := c.Init(); err != nil {
+		t.Fatal(err)
+	}
+	return m, pm
+}
+
+func TestProjectSecrets(t *testing.T) {
+	m, pm := newWithPods(t)
+	projects := store.NewCollection[pods.Project](m.c.Store, "projects")
+	_ = projects.Put("shop", pods.Project{ID: "shop", Environments: []string{"production", "staging"}})
+	col := store.NewCollection[pods.Pod](m.c.Store, "pods")
+	_ = col.Put("web", pods.Pod{Name: "web", Project: "shop", Environment: "staging"})
+	_ = col.Put("api", pods.Pod{Name: "api", Project: "shop", Environment: "production"})
+	_ = col.Put("solo", pods.Pod{Name: "solo"})
+	m.Set(SetInput{Scope: ScopeGlobal, Name: "KEY", Value: "global"}, "u")
+	if _, err := m.Set(SetInput{Scope: ScopeProject, Target: "shop", Name: "KEY", Value: "project"}, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Set(SetInput{Scope: ScopeProject, Target: "shop/staging", Name: "KEY", Value: "staging"}, "u"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Set(SetInput{Scope: ScopeProject, Target: "shop/dev", Name: "KEY", Value: "x"}, "u"); err == nil {
+		t.Fatal("unknown environment accepted")
+	}
+	if _, err := m.Set(SetInput{Scope: ScopeProject, Target: "nope", Name: "KEY", Value: "x"}, "u"); err == nil {
+		t.Fatal("unknown project accepted")
+	}
+	for pod, want := range map[string]string{"web": "staging", "api": "project", "solo": "global"} {
+		env, _, err := m.Resolve(context.Background(), pod, []pods.SecretRef{{Name: "KEY", Env: "K"}})
+		if err != nil || env["K"] != want {
+			t.Fatalf("%s resolved %v %v, want %s", pod, env, err, want)
+		}
+	}
+	// Only the project's people see its secrets, through project grants.
+	authz.SetParents(func(res string) []string {
+		if p, ok := pm.Get(strings.TrimPrefix(res, "pod:")); ok && p.Project != "" {
+			return []string{authz.ProjectResource(p.Project, p.Environment), authz.ProjectResource(p.Project, "")}
+		}
+		return nil
+	})
+	dev := &authz.Principal{Grants: []authz.Grant{{Action: ActView, Resource: "project:shop/staging"}}}
+	if !dev.Can(ActView, resource(ScopeProject, "shop/staging")) || dev.Can(ActView, resource(ScopeProject, "shop")) || dev.Can(ActView, resource(ScopeGlobal, "")) {
+		t.Fatal("staging developer sees the wrong secrets")
+	}
 }

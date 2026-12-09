@@ -108,6 +108,7 @@ func (m *Module) Grants() []authz.Def {
 		{Action: ActInvitesManage, Group: "Accounts", Label: "Manage invites", Description: "Create one-time invite links"},
 		{Action: ActAuditView, Group: "Accounts", Label: "View audit log", Description: "Read the security audit log"},
 		{Action: ActSettings, Group: "Cluster", Label: "Cluster settings", Description: "Change cluster-wide settings"},
+		{Action: ActProjectAccess, Group: "Projects", Label: "Share projects", Description: "Decide who can use a project or environment (only with permissions you hold)", Kind: "project"},
 	}
 }
 
@@ -184,6 +185,7 @@ func (m *Module) Routes(r chi.Router) {
 		return nil
 	}))
 	r.With(authz.Authenticated, authz.Require(ActAuditView, authz.Any)).Get("/audit", api.Handler(m.handleAuditList))
+	m.accessRoutes(r)
 }
 
 // settings returns cluster auth settings with defaults.

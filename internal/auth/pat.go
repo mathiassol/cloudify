@@ -2,6 +2,9 @@ package auth
 
 import (
 	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -243,29 +246,183 @@ func (m *Module) handleDeviceDeny(w http.ResponseWriter, r *http.Request) error 
 
 // ---- audit ----
 
-func (m *Module) handleAuditList(w http.ResponseWriter, r *http.Request) error {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > 1000 {
-		limit = 200
+// auditFilter selects audit entries (query parameters of GET /audit).
+type auditFilter struct {
+	since, until time.Time
+	actor        string // username
+	action       string // exact, or a prefix ending in "."
+	target       string // exact, or "project:<p>" for the project and its pods
+	q            string // free text in action, target, actor and details
+}
+
+func parseAuditFilter(r *http.Request) (auditFilter, error) {
+	q := r.URL.Query()
+	f := auditFilter{actor: q.Get("actor"), action: q.Get("action"), target: q.Get("target"), q: strings.ToLower(q.Get("q"))}
+	for _, p := range []struct {
+		key string
+		dst *time.Time
+	}{{"since", &f.since}, {"until", &f.until}} {
+		if v := q.Get(p.key); v != "" {
+			t, err := parseWhen(v, time.Now())
+			if err != nil {
+				return f, api.BadRequest("%s: %v", p.key, err)
+			}
+			*p.dst = t
+		}
 	}
-	rows, err := m.c.Store.DB().Query(`SELECT json FROM docs WHERE col=? AND deleted=0 ORDER BY id DESC LIMIT ?`, colAudit, limit)
+	return f, nil
+}
+
+// parseWhen accepts RFC 3339, a date (2026-12-01) or a duration ago (24h, 7d).
+func parseWhen(v string, now time.Time) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02", v); err == nil {
+		return t, nil
+	}
+	s := strings.TrimSuffix(strings.TrimSpace(v), " ago")
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		if n, err := strconv.Atoi(days); err == nil && n >= 0 {
+			return now.Add(-time.Duration(n) * 24 * time.Hour), nil
+		}
+	}
+	if d, err := time.ParseDuration(s); err == nil && d >= 0 {
+		return now.Add(-d), nil
+	}
+	return time.Time{}, fmt.Errorf("use a time like 2026-12-01, 2026-12-01T10:00:00Z, 24h or 7d")
+}
+
+func (f auditFilter) match(e AuditEntry, podProject func(string) string) bool {
+	if !f.since.IsZero() && e.Time.Before(f.since) {
+		return false
+	}
+	if !f.until.IsZero() && !e.Time.Before(f.until) {
+		return false
+	}
+	if f.actor != "" && !strings.EqualFold(e.Actor, f.actor) {
+		return false
+	}
+	if f.action != "" && e.Action != f.action && !(strings.HasSuffix(f.action, ".") && strings.HasPrefix(e.Action, f.action)) {
+		return false
+	}
+	if f.target != "" && e.Target != f.target {
+		project, ok := strings.CutPrefix(f.target, "project:")
+		inProject := ok && (strings.HasPrefix(e.Target, f.target+"/") ||
+			(strings.HasPrefix(e.Target, "pod:") && podProject(strings.TrimPrefix(e.Target, "pod:")) == project))
+		if !inProject {
+			return false
+		}
+	}
+	if f.q != "" {
+		b, _ := json.Marshal(e.Details)
+		hay := strings.ToLower(e.Action + " " + e.Target + " " + e.Actor + " " + string(b))
+		if !strings.Contains(hay, f.q) {
+			return false
+		}
+	}
+	return true
+}
+
+// handleAuditList lists audit entries, newest first. ?format=csv or ndjson
+// downloads them (up to 100 000), for archiving or a SIEM.
+func (m *Module) handleAuditList(w http.ResponseWriter, r *http.Request) error {
+	f, err := parseAuditFilter(r)
+	if err != nil {
+		return err
+	}
+	format := r.URL.Query().Get("format")
+	maxLimit := 1000
+	if format != "" {
+		maxLimit = 100000
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > maxLimit {
+		limit = 200
+		if format != "" {
+			limit = maxLimit
+		}
+	}
+	// Read pods before the audit query: the store may have one connection.
+	projects := map[string]string{}
+	if f.target != "" {
+		type podDoc struct {
+			Name    string `json:"name"`
+			Project string `json:"project"`
+		}
+		l, _ := store.NewCollection[podDoc](m.c.Store, "pods").List()
+		for _, p := range l {
+			projects[p.Name] = p.Project
+		}
+	}
+	podProject := func(pod string) string { return projects[pod] }
+	rows, err := m.c.Store.DB().Query(`SELECT json FROM docs WHERE col=? AND deleted=0 ORDER BY id DESC`, colAudit)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	out := []AuditEntry{}
-	for rows.Next() {
+	for rows.Next() && len(out) < limit {
 		var b []byte
 		if err := rows.Scan(&b); err != nil {
 			return err
 		}
 		var e AuditEntry
-		if jsonUnmarshal(b, &e) == nil {
+		if jsonUnmarshal(b, &e) != nil {
+			continue
+		}
+		// Ids sort by time: stop well past the start (servers' clocks differ a little).
+		if !f.since.IsZero() && e.Time.Before(f.since.Add(-10*time.Minute)) {
+			break
+		}
+		if f.match(e, podProject) {
 			out = append(out, e)
 		}
 	}
-	api.OK(w, map[string]any{"entries": out})
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	name := "cloudify-audit-" + time.Now().UTC().Format("20060102-150405")
+	switch format {
+	case "":
+		api.OK(w, map[string]any{"entries": out})
+	case "ndjson":
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.ndjson"`)
+		enc := json.NewEncoder(w)
+		for _, e := range out {
+			_ = enc.Encode(e)
+		}
+	case "csv":
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`.csv"`)
+		cw := csv.NewWriter(w)
+		_ = cw.Write([]string{"time", "actor", "action", "target", "ip", "node", "severity", "details"})
+		for _, e := range out {
+			d := ""
+			if len(e.Details) > 0 {
+				b, _ := json.Marshal(e.Details)
+				d = string(b)
+			}
+			row := []string{e.Time.UTC().Format(time.RFC3339), e.Actor, e.Action, e.Target, e.IP, e.Node, e.Severity, d}
+			for i := range row {
+				row[i] = csvSafe(row[i])
+			}
+			_ = cw.Write(row)
+		}
+		cw.Flush()
+	default:
+		return api.BadRequest("format must be csv or ndjson")
+	}
 	return nil
+}
+
+// csvSafe keeps spreadsheet apps from running a cell as a formula.
+func csvSafe(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 // ---- username conflict resolution ----

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Button, Dialog, EmptyState, Input, PageHeader, Panel, Select, StatusDot, Table, type Column } from '../components'
-import { IconAudit, IconRefresh, IconSearch } from '../icons'
-import { api } from '../lib/api'
+import { Button, Dialog, EmptyState, Field, Input, PageHeader, Panel, Select, StatusDot, Table, type Column } from '../components'
+import { IconAudit, IconDownload, IconRefresh, IconSearch } from '../icons'
+import { API_BASE, api } from '../lib/api'
 import { actionLabel, isWarning } from '../lib/audit'
 import { formatDateTime, relativeTime } from '../lib/format'
 import { qk } from '../lib/queries'
@@ -12,6 +12,7 @@ export function Audit() {
   const [limit, setLimit] = useState(200)
   const [filter, setFilter] = useState('')
   const [open, setOpen] = useState<AuditEntry | null>(null)
+  const [exporting, setExporting] = useState(false)
   const q = useQuery({
     queryKey: [...qk.audit, limit],
     queryFn: () => api<{ entries: AuditEntry[] }>('/audit', { query: { limit } }).then((r) => r.entries ?? []),
@@ -60,7 +61,16 @@ export function Audit() {
       <PageHeader
         title="Audit log"
         description="Security-relevant events across every node: sign-ins, permission changes, tokens and more."
-        actions={<Button icon={IconRefresh} onClick={() => q.refetch()} loading={q.isFetching && !q.isPending}>Refresh</Button>}
+        actions={
+          <>
+            <Button icon={IconDownload} onClick={() => setExporting(true)}>
+              Export
+            </Button>
+            <Button icon={IconRefresh} onClick={() => q.refetch()} loading={q.isFetching && !q.isPending}>
+              Refresh
+            </Button>
+          </>
+        }
       />
       <div className="toolbar">
         <div className="input-wrap toolbar__search">
@@ -86,6 +96,7 @@ export function Audit() {
           empty={<EmptyState icon={IconAudit} title={filter ? 'No matching events' : 'No events yet'} description={filter ? 'Try a different filter.' : undefined} />}
         />
       </Panel>
+      {exporting && <ExportDialog onClose={() => setExporting(false)} />}
       <Dialog open={!!open} onClose={() => setOpen(null)} title={open ? actionLabel(open.action) : ''} description={open ? formatDateTime(open.time) : undefined}>
         {open && (
           <dl className="kv">
@@ -115,5 +126,54 @@ export function Audit() {
         )}
       </Dialog>
     </>
+  )
+}
+
+/** Download the audit log as CSV or NDJSON, for archiving or a SIEM. */
+function ExportDialog({ onClose }: { onClose: () => void }) {
+  const [since, setSince] = useState('30d')
+  const [format, setFormat] = useState('csv')
+  const [target, setTarget] = useState('')
+  const params = new URLSearchParams({ format })
+  if (since) params.set('since', since)
+  if (target.trim()) params.set('target', target.trim())
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Export the audit log"
+      description="Up to 100 000 events, newest first. CSV opens in a spreadsheet; NDJSON (one JSON object per line) suits log tools."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+          <a className="btn btn--primary" href={`${API_BASE}/audit?${params}`} download onClick={() => setTimeout(onClose, 300)}>
+            <IconDownload size={18} /> Download
+          </a>
+        </>
+      }
+    >
+      <div className="form-grid">
+        <Field label="Period">
+          <Select value={since} onChange={(e) => setSince(e.target.value)}>
+            <option value="24h">Last 24 hours</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="365d">Last year</option>
+            <option value="">Everything</option>
+          </Select>
+        </Field>
+        <Field label="Format">
+          <Select value={format} onChange={(e) => setFormat(e.target.value)}>
+            <option value="csv">CSV</option>
+            <option value="ndjson">NDJSON</option>
+          </Select>
+        </Field>
+      </div>
+      <Field label="Only about" optional hint="A target such as pod:web, or project:shop for a project with its environments and pods.">
+        <Input mono value={target} onChange={(e) => setTarget(e.target.value)} placeholder="project:shop" />
+      </Field>
+    </Dialog>
   )
 }

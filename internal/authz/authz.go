@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mathiassol/cloudify/internal/api"
 )
@@ -34,6 +35,9 @@ func matchAction(pat, action string) bool {
 	return false
 }
 
+// MatchResource reports whether a grant's resource pattern covers res.
+func MatchResource(pat, res string) bool { return matchResource(pat, res) }
+
 func matchResource(pat, res string) bool {
 	if pat == "*" || pat == "" || pat == res {
 		return true
@@ -56,7 +60,8 @@ type Principal struct {
 	Restricted bool `json:"-"`
 }
 
-// Can reports whether p may perform action on resource.
+// Can reports whether p may perform action on resource, or on a resource
+// that contains it (a pod's project or environment, see SetParents).
 func (p *Principal) Can(action, resource string) bool {
 	if p == nil {
 		return false
@@ -64,12 +69,55 @@ func (p *Principal) Can(action, resource string) bool {
 	if p.Owner {
 		return true
 	}
+	if p.holds(action, resource) {
+		return true
+	}
+	for _, parent := range Parents(resource) {
+		if p.holds(action, parent) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Principal) holds(action, resource string) bool {
 	for _, g := range p.Grants {
 		if Match(g, action, resource) {
 			return true
 		}
 	}
 	return false
+}
+
+var parentsFn atomic.Pointer[func(string) []string]
+
+// SetParents installs the function that lists the resources containing a
+// resource, so a grant on "project:shop" or "project:shop/prod" covers the
+// pods in it. The pods module sets it.
+func SetParents(f func(resource string) []string) { parentsFn.Store(&f) }
+
+// Parents lists the resources that contain resource, innermost first.
+// "project:<p>/<env>" is always inside "project:<p>".
+func Parents(resource string) []string {
+	var out []string
+	if f := parentsFn.Load(); f != nil {
+		out = (*f)(resource)
+	}
+	if rest, ok := strings.CutPrefix(resource, "project:"); ok {
+		if p, _, ok := strings.Cut(rest, "/"); ok {
+			out = append(out, "project:"+p)
+		}
+	}
+	return out
+}
+
+// ProjectResource is the resource for a project, or one of its environments
+// when env is set.
+func ProjectResource(project, env string) string {
+	if env == "" {
+		return "project:" + project
+	}
+	return "project:" + project + "/" + env
 }
 
 // CanAny reports whether p holds action on at least one resource of kind

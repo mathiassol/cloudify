@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ const (
 	ScopeGlobal  = "global"
 	ScopeMachine = "machine"
 	ScopePod     = "pod"
+	// ScopeProject is a project ("shop") or one environment ("shop/prod"),
+	// replicated like global secrets; only the project's people see it.
+	ScopeProject = "project"
 )
 
 // Grant actions.
@@ -112,14 +116,17 @@ func (m *Module) Grants() []authz.Def {
 
 // resource maps a secret scope to the authz resource it is checked against.
 func resource(scope, target string) string {
-	if scope == ScopePod {
+	switch scope {
+	case ScopePod:
 		return "pod:" + target
+	case ScopeProject:
+		return "project:" + target
 	}
 	return "*"
 }
 
 func (m *Module) col(scope string) store.Collection[Secret] {
-	if scope == ScopeGlobal {
+	if scope == ScopeGlobal || scope == ScopeProject {
 		return m.global
 	}
 	return m.local
@@ -173,8 +180,20 @@ func (m *Module) Set(in SetInput, by string) (View, error) {
 		if p.Node != m.c.NodeID {
 			return View{}, api.E(http.StatusMisdirectedRequest, "wrong_node", "pod secrets must be written on the pod's node")
 		}
+	case ScopeProject:
+		if m.pods == nil {
+			return View{}, api.BadRequest("pods module unavailable")
+		}
+		project, env, _ := strings.Cut(in.Target, "/")
+		pr, ok := m.pods.GetProject(project)
+		if !ok {
+			return View{}, api.BadRequest("unknown project %q", project)
+		}
+		if env != "" && !slices.Contains(pr.Environments, env) {
+			return View{}, api.BadRequest("project %s has no environment %q", project, env)
+		}
 	default:
-		return View{}, api.BadRequest("scope must be global, machine or pod")
+		return View{}, api.BadRequest("scope must be global, machine, project or pod")
 	}
 	id := ID(in.Scope, in.Target, in.Name)
 	col := m.col(in.Scope)
@@ -211,16 +230,33 @@ func (m *Module) Generate(scope, target, name string, length int, by string) (st
 	return v, err
 }
 
-// Resolve implements pods.SecretResolver: a name resolves pod > machine > global.
+// Resolve implements pods.SecretResolver: a name resolves pod > project
+// environment > project > machine > global.
 func (m *Module) Resolve(ctx context.Context, pod string, refs []pods.SecretRef) (map[string]string, map[string][]byte, error) {
 	env := map[string]string{}
 	files := map[string][]byte{}
+	var project, environment string
+	if m.pods != nil {
+		if p, ok := m.pods.Get(pod); ok {
+			project, environment = p.Project, p.Environment
+		}
+	}
 	for _, ref := range refs {
 		var found *Secret
-		for _, id := range []string{ID(ScopePod, pod, ref.Name), ID(ScopeMachine, m.c.NodeID, ref.Name)} {
-			if s, ok, _ := m.local.Get(id); ok {
+		if s, ok, _ := m.local.Get(ID(ScopePod, pod, ref.Name)); ok {
+			found = &s
+		}
+		if found == nil && project != "" {
+			for _, target := range []string{project + "/" + environment, project} {
+				if s, ok, _ := m.global.Get(ID(ScopeProject, target, ref.Name)); ok {
+					found = &s
+					break
+				}
+			}
+		}
+		if found == nil {
+			if s, ok, _ := m.local.Get(ID(ScopeMachine, m.c.NodeID, ref.Name)); ok {
 				found = &s
-				break
 			}
 		}
 		if found == nil {
@@ -229,7 +265,7 @@ func (m *Module) Resolve(ctx context.Context, pod string, refs []pods.SecretRef)
 			}
 		}
 		if found == nil {
-			return nil, nil, fmt.Errorf("secret %q not found (pod, machine or global scope)", ref.Name)
+			return nil, nil, fmt.Errorf("secret %q not found (pod, project, machine or global scope)", ref.Name)
 		}
 		v, err := m.open(*found)
 		if err != nil {

@@ -26,6 +26,7 @@ import { useAuthz } from '../lib/session'
 import { pk, type Project, type Stack } from '../lib/projects'
 import type { Pod } from '../lib/workloads'
 import { PhaseBadge } from '../features/pods/bits'
+import { ProjectPeoplePanel } from '../features/ProjectPeoplePanel'
 
 export function ProjectDetail() {
   const { id = '' } = useParams()
@@ -45,7 +46,7 @@ export function ProjectDetail() {
     retry: (n, e) => !(e instanceof ApiError && e.status === 404) && n < 2,
     refetchInterval: 4000,
   })
-  const canManage = authz.can('pods.manage')
+  const canManage = authz.can('pods.manage', `project:${id}/${env}`)
   const refresh = () => qc.invalidateQueries({ queryKey: pk.one(id) })
 
   const act = useMutation({
@@ -232,6 +233,7 @@ export function ProjectDetail() {
           </Panel>
         )}
         <VariablesPanel key={`${env}-${JSON.stringify(p.variables ?? {})}`} project={p} env={env} canManage={canManage} />
+        <ProjectPeoplePanel project={p.id} />
       </div>
       {addingEnv && (
         <AddEnvironmentDialog project={p} onClose={() => setAddingEnv(false)} onAdded={(e) => (setAddingEnv(false), setParams({ env: e }), refresh())} />

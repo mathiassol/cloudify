@@ -478,7 +478,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := []Endpoint{}
 	for _, e := range l {
-		if (podFilter == "" || e.Pod == podFilter) && (p.Can(ActView, "pod:"+e.Pod) || (e.Pod == "" && p.CanAny(ActManage))) {
+		if (podFilter == "" || e.Pod == podFilter) && ((e.Pod != "" && p.Can(ActView, "pod:"+e.Pod)) || (e.Pod == "" && p.Can(ActView, "*"))) {
 			e.DNSRecords = nil
 			e.Auth = redactAuth(e.Auth)
 			out = append(out, e)
@@ -495,7 +495,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p := authz.From(r.Context())
-	if (in.Pod != "" && !p.Can(ActManage, "pod:"+in.Pod)) || (in.Pod == "" && !p.CanAny(ActManage)) {
+	// A redirect has no pod: it needs the permission for every endpoint, or
+	// someone allowed one pod could take over any hostname.
+	if (in.Pod != "" && !p.Can(ActManage, "pod:"+in.Pod)) || (in.Pod == "" && !p.Can(ActManage, "*")) {
 		return api.ErrForbidden
 	}
 	ep, err := m.Create(r.Context(), in, p.UserID)

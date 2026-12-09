@@ -119,6 +119,7 @@ func (m *Module) Init(c *core.Core) error {
 	m.pods = store.NewCollection[Pod](c.Store, colPods)
 	m.local = store.NewCollection[localState](c.Store, "local.pods")
 	m.ipam = store.NewCollection[ipLease](c.Store, "local.ipam")
+	authz.SetParents(m.parents)
 	nm, ok := c.Module("nodes").(*nodes.Module)
 	if !ok {
 		return errors.New("pods: nodes module required")

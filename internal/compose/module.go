@@ -115,14 +115,21 @@ func (m *Module) openSource(s Stack) (Source, error) {
 
 // ---- API ----
 
+// stackRes is the project environment a stack id (<project>.<env>) names.
+func stackRes(r *http.Request) string {
+	project, env, _ := strings.Cut(chi.URLParam(r, "id"), ".")
+	return authz.ProjectResource(project, env)
+}
+
 func (m *Module) Routes(r chi.Router) {
 	r.Route("/stacks", func(r chi.Router) {
 		r.Use(authz.Authenticated)
 		r.Get("/", api.Handler(m.handleList))
-		r.With(authz.Require(pods.ActCreate, authz.Any)).Post("/preview", api.Handler(m.handlePreview))
-		r.With(authz.Require(pods.ActCreate, authz.Any)).Post("/", api.Handler(m.handleApply))
+		// Preview and apply check the project environment in the handler.
+		r.Post("/preview", api.Handler(m.handlePreview))
+		r.Post("/", api.Handler(m.handleApply))
 		r.Get("/{id}", api.Handler(m.handleGet))
-		r.With(authz.Require(pods.ActDelete, authz.Any)).Delete("/{id}", api.Handler(m.handleDelete))
+		r.With(authz.Require(pods.ActDelete, stackRes)).Delete("/{id}", api.Handler(m.handleDelete))
 	})
 }
 
@@ -234,6 +241,9 @@ func (m *Module) handlePreview(w http.ResponseWriter, r *http.Request) error {
 	if err := in.normalize(); err != nil {
 		return err
 	}
+	if !pods.CanCreate(authz.From(r.Context()), in.Project, in.Environment) {
+		return api.ErrForbidden
+	}
 	p, err := m.plan(r.Context(), in)
 	if err != nil {
 		return err
@@ -274,11 +284,16 @@ type ApplyResult struct {
 // Apply creates or updates a project environment from a compose file on
 // behalf of principal (the API, or a Git deploy).
 func (m *Module) Apply(ctx context.Context, principal *authz.Principal, in ApplyInput) (*ApplyResult, error) {
-	if principal == nil || !principal.CanAny(pods.ActCreate) {
+	if principal == nil {
 		return nil, api.ErrForbidden
 	}
 	if err := in.normalize(); err != nil {
 		return nil, err
+	}
+	// Pods may be created everywhere, or in this project environment; a new
+	// project needs the cluster-wide permission.
+	if _, exists := m.pods.GetProject(in.Project); !pods.CanCreate(principal, in.Project, in.Environment) || (!exists && !principal.Can(pods.ActCreate, "*")) {
+		return nil, api.ErrForbidden
 	}
 	p, err := m.plan(ctx, in)
 	if err != nil {
@@ -440,7 +455,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) error {
 	p := authz.From(r.Context())
 	out := []StackView{}
 	for _, s := range l {
-		visible := p.CanAny(pods.ActCreate)
+		visible := pods.CanCreate(p, s.Project, s.Environment)
 		for _, pod := range s.Order {
 			visible = visible || p.Can(pods.ActView, "pod:"+pod)
 		}

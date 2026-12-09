@@ -97,6 +97,26 @@ func (m *Module) projectEnv(p *Pod) map[string]string {
 	return env
 }
 
+// parents lists the project resources a pod belongs to, so grants on a
+// project or one of its environments cover the pod.
+func (m *Module) parents(resource string) []string {
+	name, ok := strings.CutPrefix(resource, "pod:")
+	if !ok || name == "" || name == "*" {
+		return nil
+	}
+	p, ok, _ := m.pods.Get(name)
+	if !ok || p.Project == "" {
+		return nil
+	}
+	return []string{authz.ProjectResource(p.Project, p.Environment), authz.ProjectResource(p.Project, "")}
+}
+
+func projectRes(r *http.Request) string { return authz.ProjectResource(chi.URLParam(r, "project"), "") }
+
+func projectEnvRes(r *http.Request) string {
+	return authz.ProjectResource(chi.URLParam(r, "project"), chi.URLParam(r, "env"))
+}
+
 // ---- API ----
 
 func (m *Module) projectRoutes(r chi.Router) {
@@ -105,11 +125,12 @@ func (m *Module) projectRoutes(r chi.Router) {
 		r.Get("/", api.Handler(m.handleProjects))
 		r.With(authz.Require(ActCreate, authz.Any)).Post("/", api.Handler(m.handleCreateProject))
 		r.Get("/{project}", api.Handler(m.handleProject))
-		r.With(authz.Require(ActManage, authz.Any)).Patch("/{project}", api.Handler(m.handleUpdateProject))
-		r.With(authz.Require(ActDelete, authz.Any)).Delete("/{project}", api.Handler(m.handleDeleteProject))
-		r.With(authz.Require(ActCreate, authz.Any)).Post("/{project}/environments", api.Handler(m.handleAddEnvironment))
-		r.With(authz.Require(ActDelete, authz.Any)).Delete("/{project}/environments/{env}", api.Handler(m.handleDeleteEnvironment))
-		r.With(authz.Require(ActManage, authz.Any)).Post("/{project}/{action:start|stop|restart}", api.Handler(m.handleProjectAction))
+		r.With(authz.Require(ActManage, projectRes)).Patch("/{project}", api.Handler(m.handleUpdateProject))
+		r.With(authz.Require(ActDelete, projectRes)).Delete("/{project}", api.Handler(m.handleDeleteProject))
+		r.With(authz.Require(ActCreate, projectRes)).Post("/{project}/environments", api.Handler(m.handleAddEnvironment))
+		r.With(authz.Require(ActDelete, projectEnvRes)).Delete("/{project}/environments/{env}", api.Handler(m.handleDeleteEnvironment))
+		// Each pod is checked: someone with one environment can act on it.
+		r.Post("/{project}/{action:start|stop|restart}", api.Handler(m.handleProjectAction))
 	})
 }
 
@@ -137,7 +158,7 @@ func (m *Module) handleProjects(w http.ResponseWriter, r *http.Request) error {
 	pr := authz.From(r.Context())
 	for _, p := range l {
 		pods := m.visiblePods(r, p.ID)
-		if len(pods) == 0 && !pr.CanAny(ActCreate) {
+		if len(pods) == 0 && !pr.Can(ActCreate, "*") && !m.projectGranted(pr, p) {
 			continue
 		}
 		out = append(out, ProjectView{Project: p, Pods: pods})
@@ -151,8 +172,36 @@ func (m *Module) handleProject(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return api.ErrNotFound
 	}
-	api.OK(w, map[string]any{"project": ProjectView{Project: p, Pods: m.visiblePods(r, p.ID)}})
+	pr := authz.From(r.Context())
+	pods := m.visiblePods(r, p.ID)
+	if len(pods) == 0 && !pr.Can(ActCreate, "*") && !m.projectGranted(pr, p) {
+		return api.ErrNotFound
+	}
+	api.OK(w, map[string]any{"project": ProjectView{Project: p, Pods: pods}})
 	return nil
+}
+
+// projectGranted reports whether the caller holds any permission on the
+// project or one of its environments.
+func (m *Module) projectGranted(pr *authz.Principal, p Project) bool {
+	if pr == nil {
+		return false
+	}
+	if pr.Owner {
+		return true
+	}
+	res := []string{authz.ProjectResource(p.ID, "")}
+	for _, e := range p.Environments {
+		res = append(res, authz.ProjectResource(p.ID, e))
+	}
+	for _, g := range pr.Grants {
+		for _, r := range res {
+			if g.Resource != "*" && g.Resource != "" && authz.MatchResource(g.Resource, r) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ProjectInput creates or changes a project.

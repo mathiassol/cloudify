@@ -402,7 +402,7 @@ func endpointsCmd() *cobra.Command {
 // ---- secrets ----
 
 func secretsCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "secrets", Short: "Manage secrets (global, machine or pod scope)"}
+	cmd := &cobra.Command{Use: "secrets", Short: "Manage secrets (global, machine, project or pod scope)"}
 	var scope, target string
 	ls := &cobra.Command{
 		Use: "ls", Short: "List secrets (names only)",
@@ -429,12 +429,13 @@ func secretsCmd() *cobra.Command {
 			})
 		},
 	}
-	ls.Flags().StringVar(&scope, "scope", "", "filter: global | machine | pod")
-	ls.Flags().StringVar(&target, "target", "", "filter: pod name or node id")
+	ls.Flags().StringVar(&scope, "scope", "", "filter: global | machine | project | pod")
+	ls.Flags().StringVar(&target, "target", "", "filter: pod name, node id or project[/environment]")
 	var sScope, sTarget, value, desc string
 	set := &cobra.Command{
 		Use: "set <NAME>", Short: "Create or update a secret (value from --value or stdin)", Args: cobra.ExactArgs(1),
 		Example: `  cloudify secrets set DB_PASSWORD --scope pod --target api --value 's3cret'
+  cloudify secrets set STRIPE_KEY --scope project --target shop/production
   cat key.pem | cloudify secrets set TLS_KEY --scope global`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
@@ -466,8 +467,8 @@ func secretsCmd() *cobra.Command {
 			return output(res, func() { fmt.Printf("Saved %s (%s)\n", args[0], sScope) })
 		},
 	}
-	set.Flags().StringVar(&sScope, "scope", "global", "global | machine | pod")
-	set.Flags().StringVar(&sTarget, "target", "", "pod name (scope pod) or node id (scope machine)")
+	set.Flags().StringVar(&sScope, "scope", "global", "global | machine | project | pod")
+	set.Flags().StringVar(&sTarget, "target", "", "pod name (scope pod), node id (scope machine), or project or project/environment (scope project)")
 	set.Flags().StringVar(&value, "value", "", "secret value (omit to read stdin)")
 	set.Flags().StringVar(&desc, "description", "", "description")
 	reveal := &cobra.Command{

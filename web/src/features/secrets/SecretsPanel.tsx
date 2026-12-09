@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Badge,
   Button,
@@ -25,12 +25,14 @@ import { IconAdd, IconEdit, IconEye, IconEyeOff, IconMore, IconSecrets, IconTras
 import { api, errorMessage } from '../../lib/api'
 import { relativeTime } from '../../lib/format'
 import { podPath, useNodes, usePods, useSecrets } from '../../lib/pods'
+import { pk, type Project } from '../../lib/projects'
 import { useAuthz } from '../../lib/session'
 import type { Pod, SecretScope, SecretView } from '../../lib/workloads'
 
 export const SCOPE_INFO: Record<SecretScope, { label: string; description: string }> = {
   global: { label: 'Global', description: 'Synced to every server in the cluster.' },
   machine: { label: 'Server', description: 'Stored only on one server.' },
+  project: { label: 'Project', description: 'For the pods of one project or environment; only the project’s people see it.' },
   pod: { label: 'Pod', description: 'Stored with one pod, on that pod’s server.' },
 }
 
@@ -61,7 +63,7 @@ export function SecretsPanel({
   const adding = addingProp ?? addingOwn
   const setAdding = onAdding ?? setAddingOwn
   const [editing, setEditing] = useState<SecretView | null>(null)
-  const res = (s: Pick<SecretView, 'scope' | 'target'>) => (s.scope === 'pod' ? `pod:${s.target}` : '*')
+  const res = (s: Pick<SecretView, 'scope' | 'target'>) => (s.scope === 'pod' ? `pod:${s.target}` : s.scope === 'project' ? `project:${s.target}` : '*')
   const canWriteHere = pod ? authz.can('secrets.write', `pod:${pod.name}`) : authz.canAny('secrets.write')
   const nodeName = (id?: string) => nodes.data?.find((n) => n.id === id)?.name ?? id
 
@@ -108,6 +110,7 @@ export function SecretsPanel({
             </Link>
           )}
           {s.scope === 'machine' && <span className="muted">{nodeName(s.target)}</span>}
+          {s.scope === 'project' && <span className="mono muted" style={{ fontSize: 12.5 }}>{s.target}</span>}
         </span>
       ),
     },
@@ -292,6 +295,14 @@ export function SecretDialog({
   const toast = useToast()
   const pods = usePods({ enabled: !pod && !existing, poll: false })
   const nodes = useNodes(!pod && !existing && authz.can('nodes.view'))
+  const projects = useQuery({
+    queryKey: pk.all,
+    queryFn: () => api<{ projects: Project[] }>('/projects').then((r) => r.projects ?? []),
+    enabled: !pod && !existing,
+  })
+  const projectTargets = (projects.data ?? [])
+    .flatMap((p) => [p.id, ...p.environments.map((e) => `${p.id}/${e}`)])
+    .filter((t) => authz.can('secrets.write', `project:${t}`))
   const [scope, setScope] = useState<SecretScope>(existing?.scope ?? (pod ? 'pod' : !authz.can('secrets.write') ? 'pod' : (defaultScope ?? 'global')))
   const [target, setTarget] = useState(existing?.target ?? pod?.name ?? '')
   const [name, setName] = useState(existing?.name ?? '')
@@ -303,13 +314,13 @@ export function SecretDialog({
   useEffect(() => {
     if (existing || pod) return
     if (scope === 'machine' && !target) setTarget(node ?? '')
-    if (scope === 'global') setTarget('')
+    if (scope === 'global' || scope === 'project') setTarget('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope])
 
   const writablePods = (pods.data ?? []).filter((p) => authz.can('secrets.write', `pod:${p.name}`))
   const nameErr = !name ? 'Choose a name.' : !NAME_RE.test(name) ? "Use letters, digits, '_', '.' or '-', starting with a letter or '_'." : null
-  const targetErr = scope === 'pod' && !target ? 'Choose a pod.' : null
+  const targetErr = scope === 'pod' && !target ? 'Choose a pod.' : scope === 'project' && !target ? 'Choose a project.' : null
   const valueErr = !value ? 'Enter a value.' : null
 
   const save = useMutation({
@@ -356,7 +367,9 @@ export function SecretDialog({
               label="Scope"
               value={scope}
               onChange={setScope}
-              options={(['global', 'machine', 'pod'] as const).filter((k) => k === 'pod' || authz.can('secrets.write')).map((k) => ({ key: k, label: SCOPE_INFO[k].label }))}
+              options={(['global', 'machine', 'project', 'pod'] as const)
+                .filter((k) => k === 'pod' || (k === 'project' ? projectTargets.length > 0 : authz.can('secrets.write')))
+                .map((k) => ({ key: k, label: SCOPE_INFO[k].label }))}
             />
             <div className="field__hint">{SCOPE_INFO[scope].description}</div>
           </div>
@@ -368,6 +381,18 @@ export function SecretDialog({
               {writablePods.map((p) => (
                 <option key={p.name} value={p.name}>
                   {p.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {!existing && !pod && scope === 'project' && (
+          <Field label="Project" hint="A whole project, or one environment (that wins over the project's value)." error={submitted ? targetErr : null}>
+            <Select value={target} onChange={(e) => setTarget(e.target.value)}>
+              <option value="">Choose…</option>
+              {projectTargets.map((t) => (
+                <option key={t} value={t}>
+                  {t.includes('/') ? `${t.replace('/', ' → ')} only` : `${t} (every environment)`}
                 </option>
               ))}
             </Select>

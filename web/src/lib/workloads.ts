@@ -360,7 +360,7 @@ export interface DNSRecordView {
 
 // ---------- Secrets ----------
 
-export type SecretScope = 'global' | 'machine' | 'pod'
+export type SecretScope = 'global' | 'machine' | 'project' | 'pod'
 
 export interface SecretView {
   id: string
