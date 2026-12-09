@@ -21,8 +21,8 @@ import (
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
-	"github.com/mathiassol/cloudify/internal/projectconf"
 	"github.com/mathiassol/cloudify/internal/pods/rt"
+	"github.com/mathiassol/cloudify/internal/projectconf"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 

@@ -87,9 +87,9 @@ type Repo struct {
 	StatusSealed string `json:"statusSealed,omitempty"` // API token for commit statuses (when auth is not a token)
 
 	// Preview environments: each pull request gets environment pr-<n>.
-	Previews    bool   `json:"previews,omitempty"`
+	Previews bool `json:"previews,omitempty"`
 	// Prune (config): delete the project's pods and endpoints the file leaves out.
-	Prune bool `json:"prune,omitempty"`
+	Prune       bool   `json:"prune,omitempty"`
 	PreviewHost string `json:"previewHost,omitempty"` // e.g. pr-{n}.app.example.com ({n} is the pull request number)
 
 	CreatedAt time.Time `json:"createdAt"`
