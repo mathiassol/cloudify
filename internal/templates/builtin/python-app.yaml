@@ -31,7 +31,7 @@ pod: |
   env:
     PORT: {{ y .port }}
     PYTHONUNBUFFERED: "1"
-  command: ["/bin/sh", "-c", "if [ -d /app/.git ]; then git -C /app fetch --depth 1 origin {{ .branch }} && git -C /app reset --hard FETCH_HEAD; else git clone --depth 1 -b {{ .branch }} {{ .repo }} /app; fi && cd /app && ([ ! -f requirements.txt ] || pip install -r requirements.txt) && exec {{ .startCommand }}"]
+  command: ["/bin/sh", "-c", "if [ -d /app/.git ]; then git -C /app fetch --depth 1 origin {{ shq .branch }} && git -C /app reset --hard FETCH_HEAD; else git clone --depth 1 -b {{ shq .branch }} -- {{ shq .repo }} /app; fi && cd /app && ([ ! -f requirements.txt ] || pip install -r requirements.txt) && exec {{ yin .startCommand }}"]
   volumes:
     - name: app
       path: /app
