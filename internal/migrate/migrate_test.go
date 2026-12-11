@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,7 @@ func newMod(t *testing.T) (*Module, *pods.Module) {
 	t.Cleanup(func() { st.Close() })
 	c := core.New(core.Config{NodeID: "n1", NodeName: "srv1", DataDir: t.TempDir()}, st, nil)
 	nm, pm, m := nodes.New(), pods.New(), New()
+	m.HTTP = &http.Client{Timeout: time.Minute} // the stand-in servers listen on loopback
 	c.Register(nm, pm, m)
 	if err := c.Init(); err != nil {
 		t.Fatal(err)
@@ -414,5 +416,50 @@ func TestDockerAPIVersion(t *testing.T) {
 			t.Errorf("Api-Version %q: got %s, want %s", tc.header, got, tc.want)
 		}
 		srv.Close()
+	}
+}
+
+func TestHTTPClientRefusesLocalAddresses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("secret"))
+	}))
+	defer srv.Close()
+	c := newHTTPClient(10 * time.Second)
+	if _, err := c.Get(srv.URL); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("loopback allowed: %v", err)
+	}
+	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "0.0.0.0", "::ffff:127.0.0.1"} {
+		if !blockedIP(netip.MustParseAddr(a)) {
+			t.Errorf("%s not blocked", a)
+		}
+	}
+	for _, a := range []string{"192.168.92.1", "10.0.0.5", "172.16.1.1", "203.0.113.9", "fd00::1"} {
+		if blockedIP(netip.MustParseAddr(a)) {
+			t.Errorf("%s blocked (LAN and public servers are import sources)", a)
+		}
+	}
+	// Redirects: no downgrade to http, no API key to another host.
+	mk := func(u string, h http.Header) *http.Request {
+		r, _ := http.NewRequest("GET", u, nil)
+		if h != nil {
+			r.Header = h
+		}
+		return r
+	}
+	first := mk("https://panel.example/api", http.Header{"X-Api-Key": {"k"}})
+	if err := checkRedirect(mk("http://panel.example/api", nil), []*http.Request{first}); err == nil {
+		t.Error("https to http redirect followed")
+	}
+	next := mk("https://elsewhere.example/x", http.Header{"X-Api-Key": {"k"}})
+	if err := checkRedirect(next, []*http.Request{first}); err != nil || next.Header.Get("X-Api-Key") != "" {
+		t.Errorf("API key followed a redirect to another host: %v", err)
+	}
+	// Errors carry the status and a short message, never the body.
+	err := answerError("GET /x", 500, []byte("root:x:0:0:root:/root:/bin/bash"))
+	if strings.Contains(err.Error(), "root:") {
+		t.Errorf("body echoed: %v", err)
+	}
+	if err := answerError("GET /x", 422, []byte(`{"errors":[{"detail":"bad egg"}]}`)); !strings.Contains(err.Error(), "bad egg") {
+		t.Errorf("JSON message lost: %v", err)
 	}
 }
