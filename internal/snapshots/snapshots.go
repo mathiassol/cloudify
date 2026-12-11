@@ -129,6 +129,14 @@ func (m *Module) path(pod, id string) (string, error) {
 
 var errBadSnapshot = errors.New("invalid pod name or snapshot id")
 
+// podPath is a pod's folder on this server, for a pod name only.
+func (m *Module) podPath(pod string) (string, error) {
+	if !api.ValidName(pod) {
+		return "", errBadSnapshot
+	}
+	return filepath.Join(m.podDir, pod), nil
+}
+
 // List returns a pod's snapshots, newest first.
 func (m *Module) List(pod string) []Snapshot {
 	l, _ := m.col.FindBy("pod", pod)
@@ -198,7 +206,10 @@ func (m *Module) take(ctx context.Context, podName, reason string, replicate, pa
 		return fail(err)
 	}
 	_, _ = tw.Write(mb)
-	base := filepath.Join(m.podDir, podName)
+	base, err := m.podPath(podName)
+	if err != nil {
+		return fail(err)
+	}
 	if pause && p.Isolation != rt.IsolationVM && p.Status.Phase == pods.PhaseRunning {
 		if pr, ok := m.pods.Pauser(p.Isolation); ok {
 			if err := pr.Pause(ctx, podName); err == nil {
@@ -538,7 +549,10 @@ func (m *Module) prepare(ctx context.Context, s Snapshot) (pods.Pod, error) {
 		}
 		m.pods.WaitStopped(ctx, s.Pod, 90*time.Second)
 	}
-	base := filepath.Join(m.podDir, s.Pod)
+	base, err := m.podPath(s.Pod)
+	if err != nil {
+		return spec, err
+	}
 	for _, v := range spec.Volumes {
 		if v.From == "" && api.ValidName(v.Name) { // checked above; kept next to the removal
 			_ = os.RemoveAll(filepath.Join(base, "volumes", v.Name))
