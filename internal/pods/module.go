@@ -145,6 +145,8 @@ func (m *Module) Grants() []authz.Def {
 		{Action: ActManage, Group: "Pods", Label: "Manage pods", Description: "Edit, start, stop and restart pods", Kind: "pod"},
 		{Action: ActDelete, Group: "Pods", Label: "Delete pods", Description: "Delete pods and their data", Kind: "pod"},
 		{Action: ActLogs, Group: "Pods", Label: "Read logs", Description: "Read pod console output", Kind: "pod"},
+		{Action: ActPower, Group: "Pods", Label: "Start and stop", Description: "Start, stop and restart pods (without changing their settings)", Kind: "pod"},
+		{Action: ActConsole, Group: "Pods", Label: "Console commands", Description: "Type commands into a game server console (not a shell)", Kind: "pod"},
 		{Action: ActTerminal, Group: "Pods", Label: "Terminal & exec", Description: "Open a shell / run commands inside pods (includes SSH)", Kind: "pod"},
 		{Action: ActFilesRead, Group: "Pods", Label: "Read files", Description: "Browse and download pod files", Kind: "pod"},
 		{Action: ActFilesWrite, Group: "Pods", Label: "Write files", Description: "Upload, edit and delete pod files", Kind: "pod"},
@@ -177,6 +179,7 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.loop(ctx)
 	go m.healthLoop(ctx)
 	go m.replicaLoop(ctx)
+	go m.playersLoop(ctx)
 	rt.ClusterDial = m.dialService
 	return nil
 }

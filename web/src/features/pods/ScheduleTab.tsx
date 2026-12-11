@@ -23,7 +23,7 @@ import { formatDateTime, relativeTime } from '../../lib/format'
 import { useAuthz } from '../../lib/session'
 import type { Pod } from '../../lib/workloads'
 
-type Action = 'command' | 'restart' | 'start' | 'stop' | 'snapshot' | 'backup'
+type Action = 'command' | 'console' | 'restart' | 'start' | 'stop' | 'snapshot' | 'backup'
 
 interface Task {
   id: string
@@ -34,6 +34,8 @@ interface Task {
   actionLabel: string
   command?: string
   timeout?: number
+  warn?: string
+  warnSeconds?: number
   enabled: boolean
   next?: string
   last?: { at: string; ok: boolean; skipped?: boolean; message?: string; duration: number }
@@ -56,6 +58,7 @@ const key = (pod: string) => ['schedules', pod] as const
 
 const ACTIONS: { key: Action; label: string; hint: string }[] = [
   { key: 'command', label: 'Run a command', hint: 'A shell command inside the pod, e.g. save the game world or clear a cache.' },
+  { key: 'console', label: 'Type a console command', hint: 'Sent to the game server console, e.g. say Vote for us! or save-all.' },
   { key: 'restart', label: 'Restart', hint: 'Restart the pod, e.g. every night.' },
   { key: 'stop', label: 'Stop', hint: 'Stop the pod, e.g. outside opening hours.' },
   { key: 'start', label: 'Start', hint: 'Start the pod again.' },
@@ -167,7 +170,7 @@ export function ScheduleTab({ pod }: { pod: Pod }) {
             {t.name} {!t.enabled && <Badge>Off</Badge>}
           </div>
           <div className="muted truncate mono" style={{ fontSize: 12.5 }}>
-            {t.action === 'command' ? t.command : t.actionLabel}
+            {t.action === 'command' || t.action === 'console' ? t.command : t.actionLabel}
           </div>
         </div>
       ),
@@ -261,6 +264,8 @@ function TaskDialog({ pod, task, canCommand, onClose, onSaved }: { pod: Pod; tas
   const [name, setName] = useState(task?.name ?? '')
   const [action, setAction] = useState<Action>(task?.action ?? (canCommand ? 'command' : 'restart'))
   const [command, setCommand] = useState(task?.command ?? '')
+  const [warn, setWarn] = useState(task?.warn ?? '')
+  const [warnSeconds, setWarnSeconds] = useState(String(task?.warnSeconds ?? 60))
   const [timeout, setTimeoutMin] = useState(task?.timeout ? String(Math.round(task.timeout / 60)) : '')
   const [preset, setPreset] = useState<Preset>(task ? initial.preset : 'daily')
   const [time, setTime] = useState(task ? initial.time : '04:00')
@@ -274,6 +279,11 @@ function TaskDialog({ pod, task, canCommand, onClose, onSaved }: { pod: Pod; tas
         body.command = command
         body.timeout = timeout ? Number(timeout) * 60 : 0
       }
+      if (action === 'console') body.command = command
+      if (action === 'restart' || action === 'stop') {
+        body.warn = warn.trim()
+        body.warnSeconds = Number(warnSeconds) || 0
+      }
       return task ? api(`/schedules/${task.id}`, { method: 'PATCH', body }) : api('/schedules', { method: 'POST', body: { ...body, pod: pod.name } })
     },
     onSuccess: () => {
@@ -281,7 +291,7 @@ function TaskDialog({ pod, task, canCommand, onClose, onSaved }: { pod: Pod; tas
       onClose()
     },
   })
-  const valid = name.trim() !== '' && cron !== '' && (action !== 'command' || command.trim() !== '')
+  const valid = name.trim() !== '' && cron !== '' && ((action !== 'command' && action !== 'console') || command.trim() !== '')
   const hint = ACTIONS.find((a) => a.key === action)?.hint
   return (
     <Dialog
@@ -311,7 +321,7 @@ function TaskDialog({ pod, task, canCommand, onClose, onSaved }: { pod: Pod; tas
         </Field>
         <Field label="What it does" hint={hint}>
           <Select value={action} onChange={(e) => setAction(e.target.value as Action)}>
-            {ACTIONS.filter((a) => a.key !== 'command' || canCommand || action === 'command').map((a) => (
+            {ACTIONS.filter((a) => (a.key !== 'command' || canCommand || action === 'command') && (a.key !== 'console' || pod.console)).map((a) => (
               <option key={a.key} value={a.key}>
                 {a.label}
               </option>
@@ -327,6 +337,23 @@ function TaskDialog({ pod, task, canCommand, onClose, onSaved }: { pod: Pod; tas
               <Input type="number" min={1} max={1440} value={timeout} onChange={(e) => setTimeoutMin(e.target.value)} className="input--narrow" />
             </Field>
           </>
+        )}
+        {action === 'console' && (
+          <Field label="Console command">
+            <Input mono value={command} onChange={(e) => setCommand(e.target.value)} placeholder="say Vote for us!" />
+          </Field>
+        )}
+        {(action === 'restart' || action === 'stop') && pod.console && (
+          <div className="form-grid">
+            <Field label="Warn players first" optional hint="Typed into the console before it happens.">
+              <Input mono value={warn} onChange={(e) => setWarn(e.target.value)} placeholder="say Restarting in 1 minute" />
+            </Field>
+            {warn.trim() && (
+              <Field label="Seconds ahead">
+                <Input type="number" min={0} max={3600} value={warnSeconds} onChange={(e) => setWarnSeconds(e.target.value)} className="input--narrow" />
+              </Field>
+            )}
+          </div>
         )}
         <Field label="When">
           <div className="row" style={{ ['--gap' as string]: '8px', flexWrap: 'wrap' }}>

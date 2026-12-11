@@ -287,6 +287,31 @@ func sandboxInit(logDir string) []oci.SpecOpts {
 	}
 }
 
+// consoleInit feeds the process's stdin from the console pipe: it adds
+// --stdin to an existing pod-init wrapper, or wraps the process in one.
+func consoleInit(dir string) oci.SpecOpts {
+	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+		if s.Process == nil || len(s.Process.Args) == 0 {
+			return fmt.Errorf("image has no entrypoint or command")
+		}
+		hasInit := false
+		for _, m := range s.Mounts {
+			hasInit = hasInit || m.Destination == "/.cloudify/init"
+		}
+		if !hasInit {
+			s.Mounts = append(s.Mounts, specs.Mount{Destination: "/.cloudify/init", Type: "bind", Source: InitBinary(), Options: []string{"rbind", "ro"}})
+		}
+		s.Mounts = append(s.Mounts, specs.Mount{Destination: "/.cloudify/console", Type: "bind", Source: dir, Options: []string{"rbind", "rw"}})
+		const in = "/.cloudify/console/stdin"
+		if len(s.Process.Args) > 1 && s.Process.Args[0] == "/.cloudify/init" && s.Process.Args[1] == "pod-init" {
+			s.Process.Args = append([]string{"/.cloudify/init", "pod-init", "--stdin", in}, s.Process.Args[2:]...)
+			return nil
+		}
+		s.Process.Args = append([]string{"/.cloudify/init", "pod-init", "--stdin", in, "--"}, s.Process.Args...)
+		return nil
+	}
+}
+
 // resolvConf: project pods ask the server's name service (which knows the
 // project's names); other pods use public resolvers directly.
 func resolvConf(in *rt.Instance) string {
@@ -469,6 +494,21 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 			return nil, err
 		}
 		opts = append(opts, more...)
+	}
+	if s.Console {
+		dir := filepath.Dir(rt.ConsolePath(in.Dir))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		fifo := rt.ConsolePath(in.Dir)
+		if fi, err := os.Stat(fifo); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
+			_ = os.Remove(fifo)
+			if err := syscall.Mkfifo(fifo, 0o666); err != nil {
+				return nil, fmt.Errorf("console: %w", err)
+			}
+		}
+		_ = os.Chmod(fifo, 0o666) // workloads may run as non-root users
+		opts = append(opts, consoleInit(dir))
 	}
 	if r.isolation == rt.IsolationSandbox {
 		logDir := filepath.Dir(r.LogPath(s.Name))

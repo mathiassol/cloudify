@@ -25,13 +25,18 @@ import { displayName, useSession } from '../../lib/session'
 import type { Grant, Role, UserView } from '../../lib/types'
 import type { Pod } from '../../lib/workloads'
 
-type PresetKey = 'full' | 'files' | 'view' | 'custom'
+type PresetKey = 'full' | 'game' | 'files' | 'view' | 'custom'
 
 const PRESETS: Record<Exclude<PresetKey, 'custom'>, { label: string; description: string; actions: string[] }> = {
   full: {
     label: 'Full access',
     description: 'Everything for this pod: start and stop, settings, files, terminal, logs and delete. Can see its endpoints.',
     actions: ['pods.*', 'endpoints.view'],
+  },
+  game: {
+    label: 'Game server',
+    description: 'Start, stop and restart, type console commands, read logs and manage files. Can’t change settings, open a shell or delete the pod.',
+    actions: ['pods.view', 'pods.logs', 'pods.power', 'pods.console', 'pods.files.read', 'pods.files.write'],
   },
   files: {
     label: 'Files & terminal',
@@ -58,6 +63,7 @@ function describeAccess(grants: Grant[], res: string): string {
   const a = makeAuthz(false, grants)
   if (a.can('pods.manage', res) && a.can('pods.delete', res)) return 'Full access'
   if (a.can('pods.manage', res)) return 'Can manage'
+  if (a.can('pods.console', res) && a.can('pods.power', res)) return 'Game server'
   if (a.can('pods.files.write', res) || a.can('pods.terminal', res)) return 'Files & terminal'
   if (a.can('pods.view', res)) return 'Can view'
   return 'Limited access'
@@ -68,7 +74,7 @@ export function ShareDialog({ pod, open, onClose }: { pod: Pod; open: boolean; o
   const canInvite = authz.can('invites.manage')
   const canUsers = authz.can('users.manage')
   const [mode, setMode] = useState<'invite' | 'user'>(canInvite ? 'invite' : 'user')
-  const [preset, setPreset] = useState<PresetKey>('files')
+  const [preset, setPreset] = useState<PresetKey>(pod.console ? 'game' : 'files')
   const [custom, setCustom] = useState<string[]>(['pods.view'])
   const res = `pod:${pod.name}`
   const actions = preset === 'custom' ? custom : PRESETS[preset].actions
@@ -80,7 +86,7 @@ export function ShareDialog({ pod, open, onClose }: { pod: Pod; open: boolean; o
         <div className="field">
           <span className="field__label">What they can do</span>
           <div className="share-presets" role="radiogroup" aria-label="Access level">
-            {(['full', 'files', 'view', 'custom'] as const).map((k) => (
+            {(['full', ...(pod.console ? (['game'] as const) : []), 'files', 'view', 'custom'] as const).map((k) => (
               <button key={k} type="button" role="radio" aria-checked={preset === k} className="iso-card" onClick={() => setPreset(k)}>
                 <span className="iso-card__title">{k === 'custom' ? 'Custom' : PRESETS[k].label}</span>
                 <span className="iso-card__desc">{k === 'custom' ? 'Pick exactly which permissions they get on this pod.' : PRESETS[k].description}</span>
@@ -113,7 +119,7 @@ export function ShareDialog({ pod, open, onClose }: { pod: Pod; open: boolean; o
   )
 }
 
-const ORDER = ['pods.view', 'pods.logs', 'pods.files.read', 'pods.files.write', 'pods.terminal', 'pods.manage', 'pods.delete', 'endpoints.view', 'endpoints.manage', 'secrets.view', 'secrets.write', 'secrets.reveal']
+const ORDER = ['pods.view', 'pods.logs', 'pods.power', 'pods.console', 'pods.files.read', 'pods.files.write', 'pods.terminal', 'pods.manage', 'pods.delete', 'endpoints.view', 'endpoints.manage', 'secrets.view', 'secrets.write', 'secrets.reveal']
 const rank = (a: string) => (ORDER.indexOf(a) + 1 || ORDER.length + 1)
 
 function PodPermissionPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {

@@ -5,6 +5,7 @@ import { IconChevronDown, IconDownload, IconRefresh, IconSearch, IconTrash } fro
 import { API_BASE, api, errorMessage } from '../../lib/api'
 import { downloadText } from '../../lib/format'
 import { podPath } from '../../lib/pods'
+import { useAuthz } from '../../lib/session'
 import type { Pod } from '../../lib/workloads'
 import { AnsiLine } from './ansi'
 
@@ -31,6 +32,7 @@ export function LogsTab({ pod }: { pod: Pod }) {
 
 /** Follows /logs as a text stream with auto-scroll that pauses when you scroll up. */
 function LiveLogs({ pod, switcher }: { pod: Pod; switcher: ReactNode }) {
+  const authz = useAuthz()
   const [lines, setLines] = useState<string[]>([])
   const [state, setState] = useState<StreamState>('connecting')
   const [error, setError] = useState('')
@@ -179,7 +181,71 @@ function LiveLogs({ pod, switcher }: { pod: Pod; switcher: ReactNode }) {
           </button>
         )}
       </div>
+      {pod.console && authz.can('pods.console', `pod:${pod.name}`) && <ConsoleInput pod={pod} />}
     </div>
+  )
+}
+
+/** A line typed into the pod's console (its stdin), like a game server console. */
+function ConsoleInput({ pod }: { pod: Pod }) {
+  const [line, setLine] = useState('')
+  const [history, setHistory] = useState<string[]>([])
+  const [at, setAt] = useState(-1)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const send = async () => {
+    const cmd = line.trim()
+    if (!cmd) return
+    setBusy(true)
+    setError(null)
+    try {
+      await api(`${podPath(pod.name)}/console`, { method: 'POST', body: { command: cmd }, quiet: true })
+      setHistory((h) => [cmd, ...h.filter((x) => x !== cmd)].slice(0, 50))
+      setLine('')
+      setAt(-1)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form
+      className="console-input"
+      onSubmit={(e) => {
+        e.preventDefault()
+        send()
+      }}
+    >
+      <span className="console-input__prompt mono" aria-hidden>
+        &gt;
+      </span>
+      <Input
+        mono
+        value={line}
+        disabled={busy}
+        aria-label="Console command"
+        placeholder={pod.status.phase === 'running' ? 'Type a command, e.g. say Hello' : 'The pod is not running'}
+        onChange={(e) => setLine(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp' && history.length) {
+            e.preventDefault()
+            const n = Math.min(at + 1, history.length - 1)
+            setAt(n)
+            setLine(history[n])
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            const n = at - 1
+            setAt(n)
+            setLine(n >= 0 ? history[n] : '')
+          }
+        }}
+      />
+      <Button type="submit" size="sm" variant="primary" loading={busy} disabled={!line.trim()}>
+        Send
+      </Button>
+      {error && <span className="console-input__error">{error}</span>}
+    </form>
   )
 }
 

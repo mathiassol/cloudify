@@ -34,6 +34,8 @@ const (
 	ActionStop     = "stop"
 	ActionSnapshot = "snapshot"
 	ActionBackup   = "backup"
+	// ActionConsole types the command into the pod's console (game servers).
+	ActionConsole = "console"
 )
 
 var actions = map[string]string{
@@ -43,6 +45,7 @@ var actions = map[string]string{
 	ActionStop:     "Stop",
 	ActionSnapshot: "Take a snapshot",
 	ActionBackup:   "Back up",
+	ActionConsole:  "Type a console command",
 }
 
 const (
@@ -63,9 +66,13 @@ type Task struct {
 	Name    string `json:"name"`
 	Cron    string `json:"cron"` // 5 fields or @daily/@hourly/@every 6h, optionally "CRON_TZ=Europe/Oslo ..."
 	Action  string `json:"action"`
-	Command string `json:"command,omitempty"` // shell command (command action)
+	Command string `json:"command,omitempty"` // shell command (command action) or console line (console action)
 	Timeout int    `json:"timeout,omitempty"` // seconds (command action)
-	Enabled bool   `json:"enabled"`
+	// Warn is typed into the console before a restart or stop, WarnSeconds
+	// before it happens (game servers: "say Restarting in 1 minute").
+	Warn        string `json:"warn,omitempty"`
+	WarnSeconds int    `json:"warnSeconds,omitempty"`
+	Enabled     bool   `json:"enabled"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	CreatedBy string    `json:"createdBy,omitempty"`
@@ -114,6 +121,7 @@ type podOps interface {
 	Get(name string) (pods.Pod, bool)
 	ExecLocal(ctx context.Context, pod, shell string, stdin io.Reader, stdout io.Writer, timeout time.Duration) (string, int, error)
 	Act(name, action string) error
+	ConsoleLocal(name, line string) error
 }
 
 // Module implements core.Module.
@@ -337,7 +345,18 @@ func (m *Module) execute(ctx context.Context, t Task) (string, *int, error) {
 			return out, &code, fmt.Errorf("exited with code %d", code)
 		}
 		return out, &code, nil
+	case ActionConsole:
+		return "", nil, m.pods.ConsoleLocal(t.Pod, t.Command)
 	case ActionRestart, ActionStart, ActionStop:
+		if t.Warn != "" && p.Status.Phase == pods.PhaseRunning {
+			if err := m.pods.ConsoleLocal(t.Pod, t.Warn); err == nil && t.WarnSeconds > 0 {
+				select {
+				case <-ctx.Done():
+					return "", nil, ctx.Err()
+				case <-time.After(time.Duration(t.WarnSeconds) * time.Second):
+				}
+			}
+		}
 		return "", nil, m.pods.Act(t.Pod, t.Action)
 	case ActionSnapshot:
 		sm, ok := m.c.Module("snapshots").(*snapshots.Module)
@@ -428,13 +447,15 @@ func (m *Module) Runs(task string) ([]Run, error) {
 
 // Input creates or changes a task.
 type Input struct {
-	Pod     *string `json:"pod,omitempty"`
-	Name    *string `json:"name,omitempty"`
-	Cron    *string `json:"cron,omitempty"`
-	Action  *string `json:"action,omitempty"`
-	Command *string `json:"command,omitempty"`
-	Timeout *int    `json:"timeout,omitempty"`
-	Enabled *bool   `json:"enabled,omitempty"`
+	Pod         *string `json:"pod,omitempty"`
+	Name        *string `json:"name,omitempty"`
+	Cron        *string `json:"cron,omitempty"`
+	Action      *string `json:"action,omitempty"`
+	Command     *string `json:"command,omitempty"`
+	Timeout     *int    `json:"timeout,omitempty"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+	Warn        *string `json:"warn,omitempty"`
+	WarnSeconds *int    `json:"warnSeconds,omitempty"`
 }
 
 // apply validates in onto t.
@@ -460,10 +481,31 @@ func (m *Module) apply(t *Task, in Input) error {
 	if in.Enabled != nil {
 		t.Enabled = *in.Enabled
 	}
+	if in.Warn != nil {
+		t.Warn = strings.TrimSpace(*in.Warn)
+	}
+	if in.WarnSeconds != nil {
+		t.WarnSeconds = *in.WarnSeconds
+	}
+	hasConsole := true
 	if m.pods != nil {
-		if _, ok := m.pods.Get(t.Pod); !ok {
+		p, ok := m.pods.Get(t.Pod)
+		if !ok {
 			return api.BadRequest("unknown pod %q", t.Pod)
 		}
+		hasConsole = p.Console
+	}
+	if (t.Action == ActionConsole || t.Warn != "") && !hasConsole {
+		return api.BadRequest("%s has no console: turn it on in its settings first", t.Pod)
+	}
+	if t.Action == ActionConsole && (t.Command == "" || len(t.Command) > 4096 || strings.ContainsAny(t.Command, "\r\n")) {
+		return api.BadRequest("a console command is one line of up to 4096 characters")
+	}
+	if t.Action != ActionRestart && t.Action != ActionStop {
+		t.Warn, t.WarnSeconds = "", 0
+	}
+	if t.WarnSeconds < 0 || t.WarnSeconds > 3600 || strings.ContainsAny(t.Warn, "\r\n") {
+		return api.BadRequest("the warning is one line, given 0 to 3600 seconds ahead")
 	}
 	if t.Name == "" || len(t.Name) > 80 {
 		return api.BadRequest("give the task a name (up to 80 characters)")
@@ -488,8 +530,10 @@ func (m *Module) apply(t *Task, in Input) error {
 		if t.Timeout < 0 || time.Duration(t.Timeout)*time.Second > maxTimeout {
 			return api.BadRequest("timeout must be between 0 (10 minutes) and 86400 seconds")
 		}
-	} else {
+	} else if t.Action != ActionConsole {
 		t.Command, t.Timeout = "", 0
+	} else {
+		t.Timeout = 0
 	}
 	return nil
 }

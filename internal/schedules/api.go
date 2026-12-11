@@ -36,6 +36,9 @@ func canWrite(pr *authz.Principal, t Task) bool {
 	if !pr.Can(pods.ActManage, res(t.Pod)) {
 		return false
 	}
+	if t.Action == ActionConsole || t.Warn != "" {
+		return pr.Can(pods.ActConsole, res(t.Pod))
+	}
 	return t.Action != ActionCommand || pr.Can(pods.ActTerminal, res(t.Pod))
 }
 

@@ -99,6 +99,13 @@ type Pod struct {
 	// ClusterService makes the pod reachable from every pod and server as
 	// <name>.cluster.internal (a registry or cache for the whole cluster).
 	ClusterService bool `json:"clusterService,omitempty"`
+	// Console lets people type commands into the program (its stdin), as
+	// in a game server console.
+	Console bool `json:"console,omitempty"`
+	// Query asks a game server how many players are on.
+	Query *GameQuery `json:"query,omitempty"`
+	// Players is what the game server said last (written by its server).
+	Players *Players `json:"players,omitempty"`
 	// Surge marks a zero-downtime update of a single-copy pod in progress:
 	// a temporary second copy serves while the pod restarts with Pending.
 	Surge      bool      `json:"surge,omitempty"`
@@ -119,7 +126,7 @@ func (p *Pod) Resource() string { return "pod:" + p.Name }
 func (p *Pod) RuntimeSpec() rt.Spec {
 	return rt.Spec{Name: p.Name, Isolation: p.Isolation, Image: p.Image, Command: p.Command, WorkingDir: p.WorkingDir,
 		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB, Advanced: p.Advanced,
-		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Network: p.NetworkKey()}
+		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Network: p.NetworkKey(), Console: p.Console}
 }
 
 // Spec is the user-editable input for create/update.
@@ -160,6 +167,10 @@ type Spec struct {
 	// ClusterService: reachable from every pod and server as
 	// <name>.cluster.internal.
 	ClusterService bool `json:"clusterService,omitempty"`
+	// Console: commands can be typed into the program (game servers).
+	Console bool `json:"console,omitempty"`
+	// Query: ask the game server for its players.
+	Query *GameQuery `json:"query,omitempty"`
 	// Start defaults to true.
 	Start *bool `json:"start,omitempty"`
 }
@@ -172,6 +183,12 @@ func (s *Spec) Normalize() error {
 	}
 	if s.Isolation == "" {
 		s.Isolation = rt.IsolationContainer
+	}
+	if s.Console && s.Isolation != rt.IsolationContainer {
+		return api.BadRequest("a console needs a container pod (isolation container)")
+	}
+	if err := s.Query.validate(); err != nil {
+		return api.BadRequest("%s", err.Error())
 	}
 	switch s.Isolation {
 	case rt.IsolationContainer, rt.IsolationSandbox, rt.IsolationVM:
@@ -371,7 +388,7 @@ func (s *Spec) apply(p *Pod) {
 	p.Volumes, p.Ports, p.Secrets = s.Volumes, s.Ports, s.Secrets
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
 	p.HealthCheck, p.Replicas, p.Placement = s.HealthCheck, s.Replicas, s.Placement
-	p.ClusterService = s.ClusterService
+	p.ClusterService, p.Console, p.Query = s.ClusterService, s.Console, s.Query
 	p.Project, p.Environment, p.Aliases = s.Project, s.Environment, s.Aliases
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
 }

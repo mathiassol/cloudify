@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  Badge,
   Button,
   Callout,
   Dialog,
@@ -94,6 +95,7 @@ function PodView({ pod }: { pod: Pod }) {
 
   const can = {
     manage: authz.can('pods.manage', res),
+    power: authz.can('pods.manage', res) || authz.can('pods.power', res),
     del: authz.can('pods.delete', res),
     terminal: authz.can('pods.terminal', res),
     files: authz.can('pods.files.read', res),
@@ -152,6 +154,13 @@ function PodView({ pod }: { pod: Pod }) {
               <span className="pod-title__name">
                 <span className="truncate">{pod.name}</span>
                 <PhaseBadge pod={pod} large />
+                {pod.players && !pod.players.error && (
+                  <span title={pod.players.names?.length ? pod.players.names.join(', ') : pod.players.name}>
+                    <Badge tone="accent">
+                      {pod.players.online}/{pod.players.max} players
+                    </Badge>
+                  </span>
+                )}
               </span>
               <span className="pod-title__meta">
                 <span>{pod.nodeName || pod.node}</span>
@@ -162,14 +171,14 @@ function PodView({ pod }: { pod: Pod }) {
           </span>
         }
         actions={
-          (can.manage || can.del || can.share) && (
+          (can.power || can.del || can.share) && (
             <>
               {can.share && (
                 <Button icon={IconUserAdd} onClick={() => setSharing(true)}>
                   Share
                 </Button>
               )}
-              {can.manage &&
+              {can.power &&
                 (stopped ? (
                   <Button variant="primary" icon={IconPlay} loading={busy === 'start'} onClick={() => run('start')}>
                     Start

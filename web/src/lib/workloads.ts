@@ -137,7 +137,13 @@ export interface Pod {
   placement?: Placement
   /** Reachable from every pod and server as <name>.cluster.internal. */
   clusterService?: boolean
+  /** Commands can be typed into the program (game servers). */
+  console?: boolean
+  /** How to ask the game server for its players. */
+  query?: GameQuery
   health?: HealthState
+  /** What the game server said last. */
+  players?: Players
   replicaOf?: string
   surge?: boolean
   project?: string
@@ -186,6 +192,10 @@ export interface PodSpec {
   placement?: Placement
   /** Reachable from every pod and server as <name>.cluster.internal. */
   clusterService?: boolean
+  /** Commands can be typed into the program (game servers). */
+  console?: boolean
+  /** How to ask the game server for its players. */
+  query?: GameQuery
   project?: string
   environment?: string
   aliases?: string[]
@@ -433,4 +443,19 @@ export interface JoinToken {
   command: string
   token: string
   expiresAt: string
+}
+
+export interface GameQuery {
+  protocol: 'minecraft' | 'source'
+  port: number
+}
+
+export interface Players {
+  online: number
+  max: number
+  names?: string[]
+  version?: string
+  name?: string
+  error?: string
+  checkedAt: string
 }

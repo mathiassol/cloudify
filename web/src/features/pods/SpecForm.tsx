@@ -23,6 +23,9 @@ export interface SpecDraft {
   pin: boolean
   spread: string
   clusterService: boolean
+  console: boolean
+  queryProtocol: '' | 'minecraft' | 'source'
+  queryPort: string
   restart: RestartPolicy
   command: string
   workingDir: string
@@ -59,6 +62,9 @@ export function emptyDraft(): SpecDraft {
     pin: false,
     spread: '',
     clusterService: false,
+    console: false,
+    queryProtocol: '',
+    queryPort: '',
     restart: 'always',
     command: '',
     workingDir: '',
@@ -86,6 +92,9 @@ export function specToDraft(s: PodSpec): SpecDraft {
     pin: !!s.placement?.pin,
     spread: s.placement?.spread ?? '',
     clusterService: !!s.clusterService,
+    console: !!s.console,
+    queryProtocol: s.query?.protocol ?? '',
+    queryPort: s.query ? String(s.query.port) : '',
     restart: s.restart ?? 'always',
     command: joinCommand(s.command),
     workingDir: s.workingDir ?? '',
@@ -124,6 +133,8 @@ export function draftToSpec(d: SpecDraft): PodSpec {
   if (Number(d.diskGB) > 0) spec.diskGB = Math.round(Number(d.diskGB))
   if (Number(d.replicas) > 1) spec.replicas = Math.round(Number(d.replicas))
   if (d.clusterService) spec.clusterService = true
+  if (d.console) spec.console = true
+  if (d.queryProtocol && Number(d.queryPort) > 0) spec.query = { protocol: d.queryProtocol, port: Math.round(Number(d.queryPort)) }
   const labels = parseLabels(d.needsLabels)
   if (Object.keys(labels).length || d.pin || d.spread.trim()) {
     spec.placement = {
@@ -319,6 +330,31 @@ export function SpecForm({
           label="Cluster service"
           description={`Every pod and server can reach it as ${d.name || 'name'}.cluster.internal, for example a registry or a package cache.`}
         />
+      </section>
+
+      <section className="form-section">
+        <h3 className="form-section__title">Game server</h3>
+        <p className="form-section__desc">A console to type commands into, and player counts.</p>
+        <Switch
+          checked={d.console}
+          onChange={(v) => set('console', v)}
+          label="Console"
+          description="Type commands into the program from the Logs tab and schedules, as in a game server console. Restarts the pod."
+        />
+        <div className="form-grid">
+          <Field label="Ask for players with" optional>
+            <Select value={d.queryProtocol} onChange={(e) => set('queryProtocol', e.target.value as SpecDraft['queryProtocol'])}>
+              <option value="">Nothing</option>
+              <option value="minecraft">Minecraft (Java)</option>
+              <option value="source">Steam query (CS2, Rust, Valheim, ARK, …)</option>
+            </Select>
+          </Field>
+          {d.queryProtocol && (
+            <Field label="Query port" hint={d.queryProtocol === 'minecraft' ? 'Usually 25565.' : 'The game\'s query port, often the game port + 1.'}>
+              <Input mono value={d.queryPort} onChange={(e) => set('queryPort', e.target.value)} placeholder={d.queryProtocol === 'minecraft' ? '25565' : '27015'} />
+            </Field>
+          )}
+        </div>
       </section>
 
       <section className="form-section">

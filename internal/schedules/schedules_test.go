@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mathiassol/cloudify/internal/core"
+	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/store"
 )
@@ -19,6 +20,7 @@ type fakePods struct {
 	mu    sync.Mutex
 	pod   pods.Pod
 	execs []string
+	lines []string
 	acts  []string
 	code  int
 }
@@ -40,6 +42,14 @@ func (f *fakePods) Act(_, action string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.acts = append(f.acts, action)
+	return nil
+}
+
+func (f *fakePods) ConsoleLocal(_, line string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lines = append(f.lines, line)
+	f.acts = append(f.acts, "console")
 	return nil
 }
 
@@ -237,5 +247,45 @@ func TestPruneAndPodDeleted(t *testing.T) {
 	m.tick()
 	if _, ok, _ := m.tasks.Get("p1"); ok {
 		t.Fatal("task of a deleted pod kept")
+	}
+}
+
+func TestConsoleActions(t *testing.T) {
+	m, fp, _ := newMod(t)
+	in := Input{Pod: ptr("mc"), Name: ptr("announce"), Cron: ptr("@hourly"), Action: ptr(ActionConsole), Command: ptr("say hello")}
+	var tk Task
+	if err := m.apply(&tk, in); err == nil {
+		t.Fatal("console task accepted for a pod without a console")
+	}
+	fp.mu.Lock()
+	fp.pod.Console, fp.pod.Status.Phase = true, pods.PhaseRunning
+	fp.mu.Unlock()
+	if err := m.apply(&tk, in); err != nil || tk.Command != "say hello" {
+		t.Fatalf("console task: %+v %v", tk, err)
+	}
+	if c := tk; m.apply(&c, Input{Command: ptr("a\nb")}) == nil {
+		t.Fatal("two lines accepted")
+	}
+	tk.ID, tk.Enabled = "con1", true
+	_ = m.tasks.Put(tk.ID, tk)
+	_, _ = m.Trigger(tk, "manual", "u")
+	m.waitIdle(t)
+	// A restart warns first.
+	var rt Task
+	if err := m.apply(&rt, Input{Pod: ptr("mc"), Name: ptr("nightly"), Cron: ptr("@daily"), Action: ptr(ActionRestart), Warn: ptr("say Restarting now"), WarnSeconds: ptr(0)}); err != nil {
+		t.Fatal(err)
+	}
+	rt.ID, rt.Enabled = "rs1", true
+	_ = m.tasks.Put(rt.ID, rt)
+	_, _ = m.Trigger(rt, "manual", "u")
+	m.waitIdle(t)
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	if strings.Join(fp.lines, "|") != "say hello|say Restarting now" || strings.Join(fp.acts, ",") != "console,console,restart" {
+		t.Fatalf("lines %v acts %v", fp.lines, fp.acts)
+	}
+	if !canWrite(&authz.Principal{Grants: []authz.Grant{{Action: "pods.manage", Resource: "*"}}}, Task{Pod: "mc", Action: ActionRestart}) ||
+		canWrite(&authz.Principal{Grants: []authz.Grant{{Action: "pods.manage", Resource: "*"}}}, rt) {
+		t.Fatal("a restart warning needs the console permission")
 	}
 }

@@ -15,15 +15,23 @@ import (
 // stderr at the console log and execs the real entrypoint. Invoked before
 // cobra so it stays tiny and dependency free:
 //
-//	/.cloudify/init pod-init [--log <file>] [--reap] -- <command> [args...]
+//	/.cloudify/init pod-init [--log <file>] [--stdin <fifo>] [--reap] -- <command> [args...]
+//
+// With --stdin the program reads its standard input from a named pipe the
+// server writes console commands to.
 //
 // With --reap it stays as process 1: it runs the command as a child, passes
 // signals on and reaps orphaned processes (what Docker's --init does).
 func podInit(args []string) {
-	logPath, reap := "", false
+	logPath, stdinPath, reap := "", "", false
 	for len(args) > 0 && args[0] != "--" {
 		if args[0] == "--log" && len(args) > 1 {
 			logPath = args[1]
+			args = args[2:]
+			continue
+		}
+		if args[0] == "--stdin" && len(args) > 1 {
+			stdinPath = args[1]
 			args = args[2:]
 			continue
 		}
@@ -46,7 +54,16 @@ func podInit(args []string) {
 			f.Close()
 		}
 	}
-	if logPath != "" {
+	if stdinPath != "" {
+		_ = syscall.Mkfifo(stdinPath, 0o666)
+		// Read-write: the pipe never reports end of input when a writer closes.
+		if f, err := os.OpenFile(stdinPath, os.O_RDWR, 0); err == nil {
+			_ = syscall.Dup3(int(f.Fd()), 0, 0)
+			f.Close()
+		} else {
+			fmt.Fprintf(os.Stderr, "pod-init: console: %v\n", err)
+		}
+	} else if logPath != "" {
 		if devnull, err := os.Open("/dev/null"); err == nil {
 			_ = syscall.Dup3(int(devnull.Fd()), 0, 0)
 			devnull.Close()

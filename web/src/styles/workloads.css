@@ -1439,3 +1439,27 @@
 /* compose import */
 .plain-list { margin: 4px 0 0; padding-left: 18px; }
 .plain-list li { margin: 2px 0; }
+
+/* Game server console input, under the live logs. */
+.console-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-top: 1px solid var(--hairline);
+  flex-wrap: wrap;
+}
+.console-input__prompt {
+  color: var(--muted);
+  font-weight: 600;
+}
+.console-input .input-wrap,
+.console-input input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.console-input__error {
+  flex-basis: 100%;
+  font-size: 12.5px;
+  color: var(--danger);
+}

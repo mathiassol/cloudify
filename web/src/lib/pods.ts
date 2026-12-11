@@ -279,6 +279,8 @@ export function podToSpec(p: Pod): PodSpec {
     replicas: p.replicas,
     placement: p.placement,
     clusterService: p.clusterService,
+    console: p.console,
+    query: p.query,
   }
 }
 

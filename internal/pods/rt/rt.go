@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"time"
 )
 
@@ -51,12 +52,14 @@ type Spec struct {
 	Command   []string `json:"command,omitempty"`
 	// Entrypoint and Args replace the image's ENTRYPOINT and CMD separately
 	// (Compose semantics); Command replaces both at once.
-	Entrypoint []string          `json:"entrypoint,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	User       string            `json:"user,omitempty"`  // "uid[:gid]" or a user name from the image
-	ShmMB      int               `json:"shmMB,omitempty"` // size of /dev/shm in MB (default 64)
-	Advanced   *Advanced         `json:"advanced,omitempty"`
-	Files      []File            `json:"files,omitempty"`
+	Entrypoint []string  `json:"entrypoint,omitempty"`
+	Args       []string  `json:"args,omitempty"`
+	User       string    `json:"user,omitempty"`  // "uid[:gid]" or a user name from the image
+	ShmMB      int       `json:"shmMB,omitempty"` // size of /dev/shm in MB (default 64)
+	Advanced   *Advanced `json:"advanced,omitempty"`
+	Files      []File    `json:"files,omitempty"`
+	// Console feeds the program's stdin from a pipe the server writes to.
+	Console    bool              `json:"console,omitempty"`
 	WorkingDir string            `json:"workingDir,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	CPU        float64           `json:"cpu,omitempty"`      // cores, 0 = unlimited
@@ -242,3 +245,7 @@ type Pauser interface {
 	Pause(ctx context.Context, name string) error
 	Resume(ctx context.Context, name string) error
 }
+
+// ConsolePath is the named pipe a console pod reads its stdin from, inside
+// the pod's directory.
+func ConsolePath(podDir string) string { return filepath.Join(podDir, ".console", "stdin") }

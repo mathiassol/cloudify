@@ -134,7 +134,8 @@ func schedulesCmd() *cobra.Command {
 	ls.Flags().StringVar(&pod, "pod", "", "only this pod's tasks")
 	cmd.AddCommand(ls)
 
-	var name, spec, command string
+	var name, spec, command, consoleLine, warn string
+	var warnSeconds int
 	var timeout time.Duration
 	var restart, start, stop, snapshot, backup, disabled bool
 	add := &cobra.Command{
@@ -146,20 +147,22 @@ func schedulesCmd() *cobra.Command {
 "CRON_TZ=Europe/Oslo 0 4 * * *". Without a time zone they follow the server's clock.`,
 		Example: `  cloudify schedules add mc --name save --cron "*/30 * * * *" --command "rcon-cli save-all"
   cloudify schedules add mc --name nightly-restart --cron "CRON_TZ=Europe/Oslo 0 5 * * *" --restart
-  cloudify schedules add db --name hourly-snapshot --cron @hourly --snapshot`,
+  cloudify schedules add db --name hourly-snapshot --cron @hourly --snapshot
+  cloudify schedules add mc --name restart --cron "0 5 * * *" --restart --warn "say Restarting in 1 minute" --warn-seconds 60
+  cloudify schedules add mc --name announce --cron @hourly --console "say Vote for us!"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := client()
 			if err != nil {
 				return err
 			}
 			action, n := "", 0
-			for a, set := range map[string]bool{"command": command != "", "restart": restart, "start": start, "stop": stop, "snapshot": snapshot, "backup": backup} {
+			for a, set := range map[string]bool{"command": command != "", "console": consoleLine != "", "restart": restart, "start": start, "stop": stop, "snapshot": snapshot, "backup": backup} {
 				if set {
 					action, n = a, n+1
 				}
 			}
 			if n != 1 {
-				return fmt.Errorf("choose exactly one of --command, --restart, --start, --stop, --snapshot or --backup")
+				return fmt.Errorf("choose exactly one of --command, --console, --restart, --start, --stop, --snapshot or --backup")
 			}
 			if name == "" {
 				name = action
@@ -168,6 +171,12 @@ func schedulesCmd() *cobra.Command {
 			if command != "" {
 				body["command"] = command
 				body["timeout"] = int(timeout.Seconds())
+			}
+			if consoleLine != "" {
+				body["command"] = consoleLine
+			}
+			if warn != "" {
+				body["warn"], body["warnSeconds"] = warn, warnSeconds
 			}
 			var res struct {
 				Schedule scheduleView `json:"schedule"`
@@ -189,6 +198,9 @@ func schedulesCmd() *cobra.Command {
 	add.Flags().StringVar(&spec, "cron", "", `when to run, e.g. "0 4 * * *", @daily, "@every 6h"`)
 	add.Flags().StringVar(&command, "command", "", "shell command to run inside the pod")
 	add.Flags().DurationVar(&timeout, "timeout", 0, "stop the command after this long (default 10m, max 24h)")
+	add.Flags().StringVar(&consoleLine, "console", "", "type this into the pod's console (game servers)")
+	add.Flags().StringVar(&warn, "warn", "", "with --restart or --stop: type this into the console first")
+	add.Flags().IntVar(&warnSeconds, "warn-seconds", 60, "how long before the restart or stop to warn")
 	add.Flags().BoolVar(&restart, "restart", false, "restart the pod")
 	add.Flags().BoolVar(&start, "start", false, "start the pod")
 	add.Flags().BoolVar(&stop, "stop", false, "stop the pod")
