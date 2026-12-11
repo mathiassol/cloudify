@@ -145,7 +145,7 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 // Connected is a newly connected repository and its first deploy (if any).
 type Connected struct {
 	Repo   RepoView `json:"repo"`
-	Deploy *Deploy   `json:"deploy"`
+	Deploy *Deploy  `json:"deploy"`
 }
 
 // Connect connects a repository on behalf of user by (and deploys it unless
