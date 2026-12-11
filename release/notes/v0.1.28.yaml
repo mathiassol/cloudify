@@ -31,6 +31,10 @@ notes: |
     touch targets on phones.
   - `cloudify sso set --role` takes role names. `cloudify templates rm`. Platform imports list
     domains they could not publish.
+  - Sandbox (gVisor) pods on Debian 12 and 13: new installs get the gVisor release that works with
+    Debian's containerd (newer gVisor needs containerd 2), and servers with the wrong one say so on
+    the Nodes page instead of failing each pod. Existing Debian servers: see Troubleshooting in the
+    documentation.
   - The installer explains how to turn on the memory controller on Raspberry Pi OS.
   - Every release is now tested on Debian 12/13 and Ubuntu 22.04/24.04 (amd64 and arm64), and
     updated from every earlier release.
