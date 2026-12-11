@@ -130,15 +130,23 @@ func (m *Module) Routes(r chi.Router) {
 			r.Post("/logout", api.Handler(m.handleLogout))
 			r.Get("/me", api.Handler(m.handleMe))
 			r.Patch("/me", api.Handler(m.handleMePatch))
-			r.Post("/password", api.Handler(m.handleChangePassword))
-			r.Post("/totp/setup", api.Handler(m.handleTOTPSetup))
-			r.Post("/totp/confirm", api.Handler(m.handleTOTPConfirm))
-			r.Post("/totp/disable", api.Handler(m.handleTOTPDisable))
-			r.Post("/recovery/regenerate", api.Handler(m.handleRecoveryRegen))
 			r.Get("/passkeys", api.Handler(m.handlePasskeyList))
-			r.Post("/passkeys/register/begin", api.Handler(m.handlePasskeyRegisterBegin))
-			r.Post("/passkeys/register/finish", api.Handler(m.handlePasskeyRegisterFinish))
-			r.Delete("/passkeys/{id}", api.Handler(m.handlePasskeyDelete))
+			// Sign-in methods change only from a signed-in browser: a
+			// passkey or authenticator added with an access token would turn
+			// a token (perhaps restricted to a few permissions) into full
+			// sign-ins as its user.
+			r.Group(func(r chi.Router) {
+				r.Use(sessionOnly)
+				r.Post("/password", api.Handler(m.handleChangePassword))
+				r.Post("/totp/setup", api.Handler(m.handleTOTPSetup))
+				r.Post("/totp/confirm", api.Handler(m.handleTOTPConfirm))
+				r.Post("/totp/disable", api.Handler(m.handleTOTPDisable))
+				r.Post("/recovery/regenerate", api.Handler(m.handleRecoveryRegen))
+				r.Post("/passkeys/register/begin", api.Handler(m.handlePasskeyRegisterBegin))
+				r.Post("/passkeys/register/finish", api.Handler(m.handlePasskeyRegisterFinish))
+				r.Delete("/passkeys/{id}", api.Handler(m.handlePasskeyDelete))
+				r.Delete("/sso/links/{provider}", api.Handler(m.handleSSOUnlink))
+			})
 			r.Get("/sessions", api.Handler(m.handleSessionList))
 			r.Delete("/sessions/{id}", api.Handler(m.handleSessionRevoke))
 			r.Get("/device/{code}", api.Handler(m.handleDeviceInfo))
@@ -187,6 +195,18 @@ func (m *Module) Routes(r chi.Router) {
 	}))
 	r.With(authz.Authenticated, authz.Require(ActAuditView, authz.Any)).Get("/audit", api.Handler(m.handleAuditList))
 	m.accessRoutes(r)
+}
+
+// sessionOnly refuses access tokens: the route changes how the account
+// signs in, which only the person at a console session may do.
+func sessionOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := authz.From(r.Context()); p == nil || p.TokenID != "" || p.SessionID == "" {
+			api.Fail(w, api.E(http.StatusForbidden, "session_required", "change sign-in methods from the console, not with an access token"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // settings returns cluster auth settings with defaults.

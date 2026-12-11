@@ -390,6 +390,33 @@ func TestUsernameConflictResolution(t *testing.T) {
 	_, _ = ua, ub
 }
 
+// An access token, even a restricted one, must not add or change the ways
+// its user signs in: a passkey added with it would give full sign-ins.
+func TestTokensCannotChangeSignIn(t *testing.T) {
+	e := newEnv(t)
+	u, _ := e.m.CreateUser(CreateUserInput{Username: "tok", Password: "0123456789ab", Grants: []authz.Grant{{Action: "users.manage", Resource: "*"}}})
+	_, tok, _ := e.m.CreatePAT(u.ID, "narrow", 0, []authz.Grant{{Action: "pods.view", Resource: "pod:web"}})
+	c := e.client()
+	c.token = tok
+	for _, path := range []string{"/api/v1/auth/passkeys/register/begin", "/api/v1/auth/passkeys/register/finish", "/api/v1/auth/totp/setup",
+		"/api/v1/auth/totp/confirm", "/api/v1/auth/totp/disable", "/api/v1/auth/recovery/regenerate", "/api/v1/auth/password"} {
+		if st, out := c.do("POST", path, map[string]any{}); st != 403 || errCode(out) != "session_required" {
+			t.Errorf("POST %s with a token: %d %v", path, st, out)
+		}
+	}
+	for _, path := range []string{"/api/v1/auth/passkeys/x", "/api/v1/auth/sso/links/kc"} {
+		if st, out := c.do("DELETE", path, nil); st != 403 || errCode(out) != "session_required" {
+			t.Errorf("DELETE %s with a token: %d %v", path, st, out)
+		}
+	}
+	// The same user in a browser session can.
+	b := e.client()
+	if st, out := b.do("POST", "/api/v1/auth/login", map[string]any{"username": "tok", "password": "0123456789ab"}); st != 200 {
+		t.Fatalf("login: %d %v", st, out)
+	}
+	enrollTOTP(t, b)
+}
+
 func mustURL(s string) *url.URL {
 	u, err := url.Parse(s)
 	if err != nil {

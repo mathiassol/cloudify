@@ -100,7 +100,6 @@ func (m *Module) ssoRoutes(r chi.Router) {
 	r.Get("/sso/{provider}/callback", m.handleSSOCallback)
 	r.Group(func(r chi.Router) {
 		r.Use(authz.Authenticated)
-		r.Delete("/sso/links/{provider}", api.Handler(m.handleSSOUnlink))
 		r.With(authz.Require(ActSettings, authz.Any)).Get("/sso/providers", api.Handler(m.handleSSOProviders))
 		r.With(authz.Require(ActSettings, authz.Any)).Put("/sso/providers/{provider}", api.Handler(m.handleSSOSave))
 		r.With(authz.Require(ActSettings, authz.Any)).Delete("/sso/providers/{provider}", api.Handler(m.handleSSODelete))
