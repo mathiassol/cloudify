@@ -161,11 +161,16 @@ ok "base packages"
 # gVisor's containerd shim needs containerd 2 from release 20261005 on (shim
 # protocol 3); with containerd 1.x (the distributions' own) stay on the last
 # release that works with it. Keep in sync with hardware.GVisorPin.
+# containerd 1.6 (Debian 12) cannot start the shim of any current gVisor.
 GVISOR_DIST=release
-case "$(containerd --version 2>/dev/null | awk '{print $3}' | sed 's/^v//')" in
-  1.*|0.*) GVISOR_DIST=20260928 ;;
+CTRD_VER=$(containerd --version 2>/dev/null | awk '{print $3}' | sed 's/^v//')
+case "$CTRD_VER" in
+  1.7.*) GVISOR_DIST=20260928 ;;
+  0.*|1.[0-6].*) GVISOR_DIST="" ;;
 esac
-if ! command -v runsc >/dev/null 2>&1; then
+if [ -z "$GVISOR_DIST" ]; then
+  warn "sandboxed pods need containerd 1.7 or newer (this server has ${CTRD_VER%%~*}): disabled; containers and VMs work"
+elif ! command -v runsc >/dev/null 2>&1; then
   if curl -fsSL https://gvisor.dev/archive.key 2>>"$LOG" | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg 2>>"$LOG" \
      && echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases $GVISOR_DIST main" > /etc/apt/sources.list.d/gvisor.list \
      && apt_get update -q && apt_get install -y -q runsc; then ok "gVisor (sandboxed pods)"

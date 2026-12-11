@@ -108,7 +108,7 @@ Common causes:
 
 ## Sandbox pods fail to start
 
-If sandbox (gVisor) pods fail with `unsupported shim version (3)` or `failed to start shim`, or the Nodes page says sandboxes are off because "the installed gVisor needs containerd 2", the server has a gVisor release that is too new for its containerd. gVisor releases from 2026-10-05 on need containerd 2, and Debian 12 and 13 ship containerd 1.x (Ubuntu 22.04 and 24.04 ship containerd 2, so they are not affected). Servers installed since Cloudify 0.1.28 get the right release automatically. On an older server, switch to the last compatible release:
+If sandbox (gVisor) pods fail with `unsupported shim version (3)` or `failed to start shim`, or the Nodes page says sandboxes are off because "the installed gVisor needs containerd 2", the server has a gVisor release that is too new for its containerd. gVisor releases from 2026-10-05 on need containerd 2. Debian 13 ships containerd 1.7, which works with gVisor 20260928; Debian 12 ships containerd 1.6, which no current gVisor works with, so sandbox pods are not available there. Ubuntu 22.04 and 24.04 ship containerd 2 and are not affected. Servers installed since Cloudify 0.1.28 get the right release automatically. On an older server, switch to the last compatible release:
 
 ```sh
 sudo sed -i 's#/releases release main#/releases 20260928 main#' /etc/apt/sources.list.d/gvisor.list
