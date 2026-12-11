@@ -38,3 +38,5 @@ jobs:
           node-version: 22
       - name: Console (shipped inside cloudifyd)
         run: cd web && npm audit --omit=dev --audit-level=high
+      - name: Docs site build tools
+        run: cd site && npm audit --audit-level=high
