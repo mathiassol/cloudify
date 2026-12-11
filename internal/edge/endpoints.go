@@ -112,8 +112,107 @@ type CreateInput struct {
 	Options
 }
 
-// reservedPorts cannot be used as public TCP/UDP ports.
-var reservedPorts = map[int]bool{22: true, 7080: true, 7443: true}
+// reservedPorts cannot be used as public TCP/UDP ports: SSH, the console,
+// DNS and DHCP for pods (served on the pod bridge's gateway) and the
+// WireGuard mesh.
+var reservedPorts = map[int]bool{22: true, 53: true, 67: true, 7080: true, 7443: true, defaultMeshPort: true}
+
+// defaultMeshPort is the mesh's WireGuard port unless meshPort is set
+// (mesh.DefaultPort; the mesh package imports this one).
+const defaultMeshPort = 51820
+
+func (m *Module) reservedPort(port int) bool {
+	return reservedPorts[port] || port == m.c.Cfg.MeshPort
+}
+
+// errAccessDirect: Cloudflare Access only applies to traffic through
+// Cloudflare, and direct endpoints have unproxied DNS.
+var errAccessDirect = api.BadRequest("Cloudflare Access needs the endpoint to be served through Cloudflare (tunnel mode), not HTTPS without Cloudflare")
+
+// relayHosts lists the servers' relay hostnames (cfy-<node>.<zone>).
+func (m *Module) relayHosts(s ClusterSettings) []string {
+	var out []string
+	if rh := m.NodeRelayHost(); rh != "" {
+		out = append(out, rh)
+	}
+	if s.ZoneName != "" {
+		for _, n := range m.nodes.List() {
+			out = append(out, relayHostFor(n.ID, s.ZoneName))
+		}
+	}
+	return out
+}
+
+// reservedCovered returns the console or relay hostname that host is or (as
+// a wildcard) covers, or "". Those names are never served by an endpoint.
+func (m *Module) reservedCovered(host string, s ClusterSettings) string {
+	for _, h := range append([]string{s.ConsoleHost}, m.relayHosts(s)...) {
+		if h != "" && (h == host || covers(host, h)) {
+			return h
+		}
+	}
+	return ""
+}
+
+// reservedHost reports whether a request for host belongs to Cloudify
+// itself (the console or a relay hostname) rather than to an endpoint.
+func (m *Module) reservedHost(host string, s ClusterSettings) bool {
+	if host == "" {
+		return false
+	}
+	if host == s.ConsoleHost || host == m.NodeRelayHost() {
+		return true
+	}
+	// Any server's relay name, including servers that joined since.
+	label, ok := strings.CutSuffix(host, "."+s.ZoneName)
+	return ok && s.ZoneName != "" && strings.HasPrefix(label, "cfy-") && !strings.Contains(label, ".")
+}
+
+// principal is who acts: the request's principal, else the user by.
+func (m *Module) principal(ctx context.Context, by string) *authz.Principal {
+	if p := authz.From(ctx); p != nil && (by == "" || p.UserID == by) {
+		return p
+	}
+	if by == "" {
+		return nil
+	}
+	if u, ok := m.c.Module("auth").(interface {
+		PrincipalForUser(string) (*authz.Principal, bool)
+	}); ok {
+		if p, ok := u.PrincipalForUser(by); ok {
+			return p
+		}
+	}
+	return nil
+}
+
+// mayShareHost checks that whoever adds an endpoint for pod on host (or
+// changes the path of endpoint self) may manage every pod already published
+// on that hostname (or, for a wildcard, on the names it covers): a new path
+// or wildcard takes requests away from them.
+func (m *Module) mayShareHost(ctx context.Context, by, pod, host, self string, existing []Endpoint) error {
+	var others []string
+	for _, e := range existing {
+		if e.ID == self || (e.Pod == pod && pod != "") || (e.Host != host && !covers(host, e.Host)) {
+			continue
+		}
+		others = append(others, e.Pod)
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	p := m.principal(ctx, by)
+	for _, o := range others {
+		res := "pod:" + o
+		if o == "" {
+			res = "*" // a redirect: only someone allowed every endpoint
+		}
+		if !p.Can(ActManage, res) {
+			return api.E(http.StatusForbidden, "host_in_use", "%s is already published by a pod you may not manage", host)
+		}
+	}
+	return nil
+}
 
 // Create validates the request, writes DNS (rolling back on failure) and
 // stores the endpoint.
@@ -148,11 +247,17 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 	if in.Host == s.ConsoleHost {
 		return nil, api.Conflict("%s is the console domain", in.Host)
 	}
+	if m.reservedHost(in.Host, s) {
+		return nil, api.Conflict("%s is reserved for Cloudify's own relay hostnames", in.Host)
+	}
+	if h := m.reservedCovered(in.Host, s); h != "" {
+		return nil, api.Conflict("%s would take over %s, which Cloudify uses itself", in.Host, h)
+	}
 	if in.Kind != KindHTTP {
 		if in.PublicPort == 0 {
 			in.PublicPort = in.Port
 		}
-		if in.PublicPort < 1 || in.PublicPort > 65535 || reservedPorts[in.PublicPort] {
+		if in.PublicPort < 1 || in.PublicPort > 65535 || m.reservedPort(in.PublicPort) {
 			return nil, api.BadRequest("public port %d is not allowed", in.PublicPort)
 		}
 		if (in.PublicPort == 80 || in.PublicPort == 443) && m.DirectSettings().Enabled {
@@ -167,6 +272,9 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 		return nil, err
 	}
 	existing, _ := m.endpoints.List()
+	if err := m.mayShareHost(ctx, by, pod.Name, in.Host, "", existing); err != nil {
+		return nil, err
+	}
 	var sameHost, wildcard *Endpoint
 	for i, e := range existing {
 		if e.Host == in.Host && (e.Kind == KindHTTP) != (in.Kind == KindHTTP) {
@@ -194,6 +302,15 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 		if mode == ModeDirect && Wildcard(ep.Host) {
 			return nil, api.BadRequest("wildcard hostnames need a domain in Cloudflare: HTTPS without Cloudflare gets certificates for one name at a time")
 		}
+	}
+	mode := ep.Mode
+	if sameHost != nil {
+		mode = sameHost.Mode
+	} else if wildcard != nil {
+		mode = wildcard.Mode
+	}
+	if mode == ModeDirect && len(ep.AccessEmails) > 0 {
+		return nil, errAccessDirect
 	}
 	switch {
 	case sameHost != nil:
@@ -410,6 +527,10 @@ func (m *Module) Update(ctx context.Context, id string, o Options) (*Endpoint, e
 				return nil, api.Conflict("%s%s is already published (endpoint %s)", ep.Host, ep.Path, e.ID)
 			}
 		}
+		// A new path takes requests from the other endpoints on the hostname.
+		if err := m.mayShareHost(ctx, "", ep.Pod, ep.Host, ep.ID, all); err != nil {
+			return nil, err
+		}
 	}
 	if o.AccessEmails != nil {
 		if err := m.syncAccess(ctx, &ep); err != nil {
@@ -535,6 +656,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 // CreateFromDeploy creates endpoints requested in a template deploy.
 func (m *Module) CreateFromDeploy(ctx context.Context, r *http.Request, pod *pods.Pod, raw []json.RawMessage) ([]any, error) {
 	p := authz.From(r.Context())
+	ctx = authz.With(ctx, p) // host checks in Create act as the deployer
 	var out []any
 	for _, b := range raw {
 		var in CreateInput

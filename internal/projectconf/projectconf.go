@@ -263,6 +263,8 @@ func (m *Module) Apply(ctx context.Context, principal *authz.Principal, f File, 
 	if principal == nil {
 		return nil, api.ErrUnauthorized
 	}
+	// Endpoint changes check who may share a hostname against this principal.
+	ctx = authz.With(ctx, principal)
 	if err := f.normalize(); err != nil {
 		return nil, err
 	}
