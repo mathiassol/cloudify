@@ -250,8 +250,11 @@ func (m *Module) Create(ctx context.Context, in CreateInput, by string) (*Endpoi
 	if m.reservedHost(in.Host, s) {
 		return nil, api.Conflict("%s is reserved for Cloudify's own relay hostnames", in.Host)
 	}
-	if h := m.reservedCovered(in.Host, s); h != "" {
-		return nil, api.Conflict("%s would take over %s, which Cloudify uses itself", in.Host, h)
+	// A wildcard over the console or relay names never serves them (route
+	// skips them), but it does catch every other name in the zone: only
+	// someone allowed every endpoint may create one.
+	if h := m.reservedCovered(in.Host, s); h != "" && !m.principal(ctx, by).Can(ActManage, "*") {
+		return nil, api.E(http.StatusForbidden, "host_in_use", "%s covers %s and every other name in the domain: it needs permission for all endpoints", in.Host, h)
 	}
 	if in.Kind != KindHTTP {
 		if in.PublicPort == 0 {

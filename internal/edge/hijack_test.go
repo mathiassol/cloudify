@@ -34,7 +34,7 @@ func TestConsoleAndRelayHostsStayCloudifys(t *testing.T) {
 	e := newEnv(t)
 	e.configure(t)
 	web := e.app(t, "web")
-	ctx := context.Background()
+	ctx := as("u", "web")
 	for _, h := range []string{"*.example.dev", "cfy-n1.example.dev", "cfy-n2.example.dev"} {
 		if _, err := e.m.Create(ctx, CreateInput{Host: h, Pod: "web", Port: web}, "u"); err == nil {
 			t.Errorf("%s accepted: it covers the console or a relay hostname", h)
@@ -43,6 +43,17 @@ func TestConsoleAndRelayHostsStayCloudifys(t *testing.T) {
 	if _, err := e.m.Create(ctx, CreateInput{Host: "*.apps.example.dev", Pod: "web", Port: web}, "u"); err != nil {
 		t.Fatalf("an unrelated wildcard: %v", err)
 	}
+	// Someone allowed every endpoint may publish the whole zone (the console
+	// and relay names stay Cloudify's, below); relay names stay reserved.
+	admin := authz.With(context.Background(), &authz.Principal{UserID: "a", Grants: []authz.Grant{{Action: ActManage, Resource: "*"}}})
+	if _, err := e.m.Create(admin, CreateInput{Host: "cfy-n1.example.dev", Pod: "web", Port: web}, "a"); err == nil {
+		t.Error("a relay hostname was accepted for an admin")
+	}
+	zone, err := e.m.Create(admin, CreateInput{Host: "*.example.dev", Pod: "web", Port: web}, "a")
+	if err != nil {
+		t.Fatalf("an admin's zone wildcard: %v", err)
+	}
+	_ = e.m.endpoints.Delete(zone.ID)
 	// Even a wildcard stored by an older version never gets the console.
 	_ = e.m.endpoints.Put("old", Endpoint{ID: "old", Host: "*.example.dev", Kind: KindHTTP, Pod: "web", Port: web})
 	e.m.refresh()
