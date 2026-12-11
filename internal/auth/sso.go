@@ -190,9 +190,20 @@ func (m *Module) oauthConfig(ctx context.Context, p SSOProvider, redirect string
 	}
 }
 
-// safeNext keeps redirects on this site.
+// safeNext keeps redirects on this site: a path that starts with a single
+// '/'. Browsers drop tabs and newlines inside URLs and read '\' as '/', so
+// "/\t/evil.com" or "/\evil.com" would become "//evil.com", another site.
 func safeNext(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") || strings.ContainsAny(next, "\r\n") {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	for _, c := range next {
+		if c < 0x20 || c == 0x7f || c == '\\' {
+			return "/"
+		}
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
 		return "/"
 	}
 	return next
@@ -622,6 +633,7 @@ func (m *Module) handleSSOSave(w http.ResponseWriter, r *http.Request) error {
 	if !exists {
 		p = SSOProvider{ID: id, CreatedAt: now}
 	}
+	old := p
 	switch in.Kind {
 	case SSOKindOIDC, SSOKindGitHub:
 		p.Kind = in.Kind
@@ -674,10 +686,24 @@ func (m *Module) handleSSOSave(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	p.UpdatedAt = now
+	// Accounts are linked by the subject alone, and a subject only means
+	// something at the provider that issued it. Pointing the provider at
+	// another identity service would let whoever runs that service sign in
+	// as the linked accounts (skipping their 2FA), so links do not survive
+	// a change of who issues the identities. A new provider drops leftovers
+	// from a deleted one with the same id.
+	unlinked := 0
+	if !exists || old.Kind != p.Kind || old.Issuer != p.Issuer || old.ClientID != p.ClientID {
+		n, err := m.unlinkSSO(p.ID)
+		if err != nil {
+			return err
+		}
+		unlinked = n
+	}
 	if err := m.ssoProviders().Put(p.ID, p); err != nil {
 		return err
 	}
-	m.Audit(r, "auth.sso_provider_save", p.ID, map[string]any{"kind": p.Kind, "enabled": p.Enabled, "autoCreate": p.AutoCreate})
+	m.Audit(r, "auth.sso_provider_save", p.ID, map[string]any{"kind": p.Kind, "enabled": p.Enabled, "autoCreate": p.AutoCreate, "unlinked": unlinked})
 	v := SSOProviderView{SSOProvider: p, HasSecret: true, CallbackURL: BaseURL(r) + "/api/v1/auth/sso/" + p.ID + "/callback"}
 	v.SecretSealed = ""
 	api.OK(w, map[string]any{"provider": v})
@@ -692,9 +718,38 @@ func (m *Module) handleSSODelete(w http.ResponseWriter, r *http.Request) error {
 	if err := m.ssoProviders().Delete(id); err != nil {
 		return err
 	}
-	m.Audit(r, "auth.sso_provider_delete", id, nil)
+	n, err := m.unlinkSSO(id)
+	if err != nil {
+		return err
+	}
+	m.Audit(r, "auth.sso_provider_delete", id, map[string]any{"unlinked": n})
 	api.OK(w, map[string]any{"ok": true})
 	return nil
+}
+
+// unlinkSSO removes every account's link to a provider.
+func (m *Module) unlinkSSO(provider string) (int, error) {
+	users, err := m.users.List()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, u := range users {
+		if _, ok := u.SSO[provider]; !ok {
+			continue
+		}
+		links := map[string]string{}
+		for k, v := range u.SSO {
+			if k != provider {
+				links[k] = v
+			}
+		}
+		if err := m.users.Patch(u.ID, map[string]any{"sso": links}); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 // handleSSOUnlink removes one of the caller's sign-in links, unless it is
