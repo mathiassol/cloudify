@@ -1,0 +1,40 @@
+# Dependency updates, grouped so they arrive as one pull request per
+# ecosystem and week (security fixes come at once, also grouped). CI and the
+# security workflow test each one before it is merged.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/", "/terraform"]
+    schedule: {interval: weekly, day: monday}
+    open-pull-requests-limit: 5
+    commit-message: {prefix: "deps(go)"}
+    groups:
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      go:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories: ["/web", "/site"]
+    schedule: {interval: weekly, day: monday}
+    open-pull-requests-limit: 5
+    commit-message: {prefix: "deps(npm)"}
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      npm:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: {interval: weekly, day: monday}
+    commit-message: {prefix: "deps(actions)"}
+    groups:
+      actions:
+        patterns: ["*"]
