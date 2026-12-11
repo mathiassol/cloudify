@@ -487,7 +487,7 @@ func (m *Module) adoptOne(ctx context.Context, j *Job, i int, d *docker, p Docke
 			return err
 		}
 	}
-	if _, err := m.pods.Create(p.Spec, pr.UserID); err != nil {
+	if _, err := m.pods.Create(p.Spec, pr); err != nil {
 		return err
 	}
 	if in.Domain != "" && m.Endpoints != nil {

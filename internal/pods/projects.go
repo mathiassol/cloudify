@@ -472,7 +472,7 @@ func (m *Module) handleAddEnvironment(w http.ResponseWriter, r *http.Request) er
 	var created []string
 	var copies []dataCopy
 	if in.From != "" {
-		by := authz.From(r.Context()).UserID
+		by := authz.From(r.Context())
 		var srcs []Pod
 		names := map[string]string{} // source pod -> its copy
 		for _, src := range m.List() {
@@ -482,9 +482,6 @@ func (m *Module) handleAddEnvironment(w http.ResponseWriter, r *http.Request) er
 			}
 		}
 		for _, src := range srcs {
-			if err := CheckAdvanced(authz.From(r.Context()), nil, src.Advanced); err != nil {
-				return err
-			}
 			spec := specOf(src)
 			spec.Name = names[src.Name]
 			spec.Environment = env
@@ -743,6 +740,7 @@ func (m *Module) WouldChange(spec Spec) (bool, error) {
 	if err := spec.Normalize(); err != nil {
 		return false, err
 	}
+	inheritSecretScopes(&cur, &spec)
 	np := cur
 	spec.apply(&np)
 	a, _ := json.Marshal(cur)

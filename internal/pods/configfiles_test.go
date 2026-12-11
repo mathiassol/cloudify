@@ -53,3 +53,29 @@ func TestConfigFiles(t *testing.T) {
 		t.Fatal("a config file escaped the volume")
 	}
 }
+
+// The pod owns its volume: a link it leaves there must not lead the server
+// to a file outside.
+func TestConfigFileLinkOut(t *testing.T) {
+	base := t.TempDir()
+	vol, outside := filepath.Join(base, "vol"), filepath.Join(base, "outside")
+	_ = os.Mkdir(vol, 0o755)
+	_ = os.Mkdir(outside, 0o755)
+	target := filepath.Join(outside, "server.properties")
+	_ = os.WriteFile(target, []byte("server-port=1\n"), 0o644)
+	if err := os.Symlink(target, filepath.Join(vol, "server.properties")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(vol, "dir")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	env := map[string]string{"SERVER_PORT": "2"}
+	_ = applyConfigFile(vol, ConfigFile{File: "server.properties", Parser: "properties", Find: map[string]string{"server-port": "{{env.SERVER_PORT}}"}}, env)
+	_ = applyConfigFile(vol, ConfigFile{File: "dir/new.txt", Parser: "properties", Create: true, Find: map[string]string{"a": "b"}}, env)
+	if b, _ := os.ReadFile(target); string(b) != "server-port=1\n" {
+		t.Fatalf("a file outside the volume was changed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.txt")); err == nil {
+		t.Fatal("a file was created outside the volume")
+	}
+}

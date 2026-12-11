@@ -7,11 +7,11 @@ import (
 	"syscall"
 )
 
-// chownLike gives path the owner of ref.
-func chownLike(path, ref string) {
-	if st, err := os.Stat(ref); err == nil {
+// chownLike gives name (inside root) the owner of root's folder.
+func chownLike(root *os.Root, name string) {
+	if st, err := root.Stat("."); err == nil {
 		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-			_ = os.Lchown(path, int(sys.Uid), int(sys.Gid))
+			_ = root.Lchown(name, int(sys.Uid), int(sys.Gid))
 		}
 	}
 }

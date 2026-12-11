@@ -26,8 +26,7 @@ func (r *Runtime) runInstall(ctx context.Context, in *rt.Instance) error {
 	}
 	name := in.Spec.Name
 	volDir := filepath.Join(in.Dir, "volumes", ins.Volume)
-	marker := filepath.Join(volDir, rt.InstalledMarker)
-	if _, err := os.Stat(marker); err == nil {
+	if rt.Installed(volDir) {
 		return nil
 	}
 	if err := os.MkdirAll(volDir, 0o755); err != nil {
@@ -47,6 +46,19 @@ func (r *Runtime) runInstall(ctx context.Context, in *rt.Instance) error {
 	}
 	logPath := r.LogPath(name)
 	appendLine(logPath, fmt.Sprintf("\n[cloudify] Installing with %s\n", ins.Image))
+	// A container pod's log is the server's alone, so the install writes to
+	// it as it goes. A sandbox pod writes its log folder itself (it could
+	// leave a link there for the shim to follow): the install writes a file
+	// of its own, added to the pod's log afterwards.
+	jobLog := logPath
+	ldir := filepath.Join(in.Dir, ".install-log")
+	if r.isolation == rt.IsolationSandbox {
+		_ = os.RemoveAll(ldir)
+		if err := os.MkdirAll(ldir, 0o755); err != nil {
+			return err
+		}
+		jobLog = filepath.Join(ldir, "install.log")
+	}
 	entry := ins.Entrypoint
 	if len(entry) == 0 {
 		entry = []string{"sh"}
@@ -57,12 +69,16 @@ func (r *Runtime) runInstall(ctx context.Context, in *rt.Instance) error {
 		Args:       append(append([]string{}, entry...), "/mnt/install/install.sh"),
 		Env:        envList(in.Spec.Env, in.SecretEnv),
 		Mounts:     []rt.JobMount{{Source: volDir, Dest: "/mnt/server"}, {Source: idir, Dest: "/mnt/install", ReadOnly: true}},
-		LogPath:    logPath,
+		LogPath:    jobLog,
 		Registries: in.Registries,
 		NetNS:      podnet.NetnsPath(name),
 		ResolvConf: resolvConf(in),
 	}
 	code, err := r.RunJob(ctx, job)
+	if jobLog != logPath {
+		_ = rt.AppendFile(logPath, jobLog)
+		_ = os.RemoveAll(ldir)
+	}
 	if err != nil {
 		return fmt.Errorf("install: %w", err)
 	}
@@ -74,7 +90,7 @@ func (r *Runtime) runInstall(ctx context.Context, in *rt.Instance) error {
 		return err
 	}
 	appendLine(logPath, "[cloudify] Installed\n")
-	return os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+	return rt.WriteInstalledMarker(volDir, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
 }
 
 // giveToOwner hands every file under dir to dir's owner (the install ran as
@@ -97,11 +113,13 @@ func giveToOwner(dir string) error {
 	})
 }
 
+// appendLine adds to a pod's log; a link in its place is refused (sandbox
+// pods write their log folder themselves).
 func appendLine(path, s string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := rt.OpenNoFollow(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return
 	}

@@ -7,11 +7,14 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
 
-// tailLines returns the last n lines of a file.
+// tailLines returns the last n lines of a file. Sandbox pods write their
+// log folder themselves, so a link (to a server file) is not followed.
 func tailLines(path string, n int) ([]byte, int64, error) {
-	f, err := os.Open(path)
+	f, err := rt.OpenNoFollow(path, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -88,19 +91,17 @@ func (m *Module) handleLogs(w http.ResponseWriter, r *http.Request) error {
 			return nil
 		case <-t.C:
 		}
-		st, err := os.Stat(path)
+		f, err := rt.OpenNoFollow(path, os.O_RDONLY, 0)
 		if err != nil {
+			continue
+		}
+		st, err := f.Stat()
+		if err != nil || st.Size() == offset {
+			f.Close()
 			continue
 		}
 		if st.Size() < offset { // rotated/truncated
 			offset = 0
-		}
-		if st.Size() == offset {
-			continue
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			continue
 		}
 		_, _ = f.Seek(offset, io.SeekStart)
 		nr, _ := io.Copy(w, io.LimitReader(f, 4<<20))

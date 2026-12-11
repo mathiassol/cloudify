@@ -22,6 +22,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
 
 // Settings is the cluster-wide log retention (settings/logs).
@@ -174,8 +175,9 @@ func (m *Module) saveCursor(pod string, c *cursor) {
 }
 
 // copyNew appends what was written to the console log since the last round.
+// Sandbox pods write their log folder themselves: links there are refused.
 func (m *Module) copyNew(pod, path string, truncatable bool, c *cursor, now time.Time) {
-	f, err := os.Open(path)
+	f, err := rt.OpenNoFollow(path, os.O_RDWR, 0)
 	if err != nil {
 		return
 	}
@@ -189,7 +191,7 @@ func (m *Module) copyNew(pod, path string, truncatable bool, c *cursor, now time
 		// A new run (the runtime started a fresh file) or the file was
 		// emptied: first finish the previous file if it was rotated aside.
 		if c.Inode != 0 && c.Inode != ino {
-			if old, err := os.Open(path + ".1"); err == nil {
+			if old, err := rt.OpenNoFollow(path+".1", os.O_RDONLY, 0); err == nil {
 				if ofi, err := old.Stat(); err == nil && inodeOf(ofi) == c.Inode && ofi.Size() > c.Offset {
 					m.copyRange(pod, old, c, ofi.Size(), now)
 				}
@@ -205,7 +207,7 @@ func (m *Module) copyNew(pod, path string, truncatable bool, c *cursor, now time
 	}
 	if truncatable && c.Offset >= truncateAbove && c.Offset == size {
 		// The writer appends, so emptying the file is safe; we have it all.
-		if err := os.Truncate(path, 0); err == nil {
+		if err := f.Truncate(0); err == nil {
 			c.Offset = 0
 		}
 	}

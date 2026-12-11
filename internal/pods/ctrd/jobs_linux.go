@@ -12,6 +12,7 @@ import (
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/contrib/seccomp"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/images/archive"
 	"github.com/containerd/containerd/v2/pkg/cio"
@@ -63,11 +64,21 @@ func (r *Runtime) RunJob(ctx context.Context, j rt.Job) (int, error) {
 			mounts = append(mounts, specs.Mount{Destination: "/etc/resolv.conf", Type: "bind", Source: f.Name(), Options: []string{"rbind", "ro"}})
 		}
 	}
+	args := j.Args
+	// gVisor cannot hand the process's output to the shim (see newIO): the
+	// in-pod init writes it to the log file, as for sandbox pods.
+	sandboxLog := r.isolation == rt.IsolationSandbox && j.LogPath != ""
+	if sandboxLog {
+		mounts = append(mounts,
+			specs.Mount{Destination: "/.cloudify/init", Type: "bind", Source: InitBinary(), Options: []string{"rbind", "ro"}},
+			specs.Mount{Destination: "/.cloudify/log", Type: "bind", Source: filepath.Dir(j.LogPath), Options: []string{"rbind", "rw"}})
+		args = append([]string{"/.cloudify/init", "pod-init", "--log", "/.cloudify/log/" + filepath.Base(j.LogPath), "--"}, args...)
+	}
 	opts := []oci.SpecOpts{
 		oci.WithImageConfig(img),
 		oci.WithoutRunMount,
 		oci.WithMounts(mounts),
-		oci.WithProcessArgs(j.Args...),
+		oci.WithProcessArgs(args...),
 		oci.WithEnv(j.Env),
 		withNoFile(1 << 20),
 	}
@@ -77,6 +88,9 @@ func (r *Runtime) RunJob(ctx context.Context, j rt.Job) (int, error) {
 		// it needs a writable cgroup filesystem in its own cgroup namespace.
 		opts = append(opts, oci.WithPrivileged, oci.WithAllDevicesAllowed, oci.WithHostDevices,
 			oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.CgroupNamespace}), withCgroupRW)
+	} else if r.isolation == rt.IsolationContainer {
+		// Like Docker, other jobs (install scripts) get the default seccomp profile.
+		opts = append(opts, seccomp.WithDefaultProfile())
 	}
 	name := j.Name
 	if name == "" {
@@ -89,9 +103,12 @@ func (r *Runtime) RunJob(ctx context.Context, j rt.Job) (int, error) {
 		}
 		_ = old.Delete(ctx, containerd.WithSnapshotCleanup)
 	}
+	// The job runs under this runtime: an install step of a sandbox pod
+	// runs in gVisor like the pod.
 	cont, err := c.NewContainer(ctx, name,
 		containerd.WithImage(img),
 		containerd.WithNewSnapshot(name+"-snap", img),
+		containerd.WithRuntime(r.runtime, r.runtimeOptions()),
 		containerd.WithNewSpec(opts...),
 		containerd.WithContainerLabels(map[string]string{labelJob: "1"}),
 	)
@@ -104,7 +121,7 @@ func (r *Runtime) RunJob(ctx context.Context, j rt.Job) (int, error) {
 		_ = cont.Delete(dctx, containerd.WithSnapshotCleanup)
 	}()
 	creator := cio.NullIO
-	if j.LogPath != "" {
+	if j.LogPath != "" && !sandboxLog {
 		if err := os.MkdirAll(filepath.Dir(j.LogPath), 0o755); err != nil {
 			return -1, err
 		}

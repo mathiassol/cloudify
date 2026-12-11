@@ -142,7 +142,7 @@ func TestPterodactylImport(t *testing.T) {
 		x := plans[0]
 		x.Pod, x.Spec.Name = "mc", "mc"
 		return []PteroPlan{x}
-	}(), in)
+	}(), in, &authz.Principal{UserID: "u", Owner: true})
 	got, _, _ := m.jobs.Get(job.ID)
 	if got.State != "done" || got.Steps[0].State != "done" {
 		t.Fatalf("job %+v", got)

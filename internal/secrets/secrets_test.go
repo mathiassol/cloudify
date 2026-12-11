@@ -67,6 +67,15 @@ func TestSecretScopeResolution(t *testing.T) {
 	if _, _, err := m.Resolve(context.Background(), "web", []pods.SecretRef{{Name: "MISSING", Env: "X"}}); err == nil {
 		t.Fatal("missing secret resolved")
 	}
+	// A reference limited to the project never reaches machine or global
+	// secrets (added by someone who may not reveal them).
+	if env, _, err := m.Resolve(context.Background(), "other", []pods.SecretRef{{Name: "TOKEN", Env: "T", Scope: pods.SecretScopeProject}}); err == nil {
+		t.Fatalf("a project-limited reference read a server-wide secret: %v", env)
+	}
+	env, _, _ = m.Resolve(context.Background(), "web", []pods.SecretRef{{Name: "TOKEN", Env: "T", Scope: pods.SecretScopeProject}})
+	if env["T"] != "pod" {
+		t.Fatalf("a project-limited reference misses the pod's own secret: %v", env)
+	}
 	v1, _ := m.Generate(ScopeMachine, "n1", "GEN", 16, "u")
 	v2, _ := m.Generate(ScopeMachine, "n1", "GEN", 16, "u")
 	if len(v1) != 16 || v1 != v2 {

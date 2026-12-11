@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
 
 // ConfigFile sets values in a file of the server's data before every start,
@@ -51,15 +54,28 @@ func configValue(v string, env map[string]string) string {
 	})
 }
 
-// applyConfigFile edits one file under root.
-func applyConfigFile(root string, cf ConfigFile, env map[string]string) error {
-	rel := filepath.Clean("/" + filepath.FromSlash(cf.File))
-	path := filepath.Join(root, rel)
-	b, err := os.ReadFile(path)
+// applyConfigFile edits one file in a volume folder. The pod owns what is
+// in the folder and the server edits it as root, so every step goes through
+// os.Root: a link (or "..") leading out of the folder is refused.
+func applyConfigFile(dir string, cf ConfigFile, env map[string]string) error {
+	root, err := os.OpenRoot(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel := strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(cf.File)), "/")
+	if rel == "" {
+		return fmt.Errorf("%q is not a file", cf.File)
+	}
+	rel = filepath.FromSlash(rel)
+	b, err := rt.ReadRegular(root, rel)
 	created := false
 	switch {
 	case os.IsNotExist(err) && cf.Create:
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 			return err
 		}
 		b, created = nil, true
@@ -115,15 +131,15 @@ func applyConfigFile(root string, cf ConfigFile, env map[string]string) error {
 		return nil
 	}
 	mode := os.FileMode(0o644)
-	if st, err := os.Stat(path); err == nil {
+	if st, err := root.Stat(rel); err == nil {
 		mode = st.Mode().Perm()
 	}
-	if err := os.WriteFile(path, out, mode); err != nil {
+	if err := root.WriteFile(rel, out, mode); err != nil {
 		return err
 	}
 	if created {
 		// A new file belongs to whoever owns the folder (the server's user).
-		chownLike(path, root)
+		chownLike(root, rel)
 	}
 	return nil
 }

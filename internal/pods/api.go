@@ -145,8 +145,99 @@ func CheckAdvanced(pr *authz.Principal, old, new *rt.Advanced) error {
 	return nil
 }
 
-// Create validates, schedules and stores a new pod. Exported for templates.
-func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
+// System stands for Cloudify itself in Create and Update: its own changes
+// (a replicated pod's copies, a backup adding its WAL volume) only carry
+// over settings a person already made, so they are not checked again. It
+// holds no permissions anywhere else.
+var System = &authz.Principal{}
+
+// actRevealSecrets is the secrets module's permission to read secret values
+// (that module imports this one).
+const actRevealSecrets = "secrets.reveal"
+
+// checkSpec refuses what by may not put into a pod although they may create
+// or manage the pod itself: advanced options, another pod's volume, a move
+// into another project or environment (its variables, secrets and network),
+// and server-wide secrets. old is the pod before an update (nil for a new
+// one); settings it already had are not checked again. New secret
+// references of someone who may not reveal server-wide secrets are limited
+// to the pod's and its project's secrets (SecretScopeProject), so they keep
+// out even if a secret of that name appears or goes away later.
+func (m *Module) checkSpec(by *authz.Principal, old *Pod, spec *Spec) error {
+	if by == System {
+		return nil
+	}
+	if by == nil {
+		return api.ErrForbidden
+	}
+	var oldAdv *rt.Advanced
+	if old != nil {
+		oldAdv = old.Advanced
+	}
+	if err := CheckAdvanced(by, oldAdv, spec.Advanced); err != nil {
+		return err
+	}
+	if old != nil && old.NetworkKey() != (&Pod{Project: spec.Project, Environment: spec.Environment}).NetworkKey() &&
+		!CanCreate(by, spec.Project, spec.Environment) {
+		to := "out of its project"
+		if spec.Project != "" {
+			to = "to " + spec.Project + "/" + spec.Environment
+		}
+		return api.E(http.StatusForbidden, "forbidden", "moving %s %s needs permission to create pods there (%s)", spec.Name, to, ActCreate)
+	}
+	for _, v := range spec.Volumes {
+		if v.From == "" || (old != nil && borrowed(old.Volumes, v)) {
+			continue
+		}
+		res := "pod:" + v.From
+		if !by.Can(ActManage, res) && !by.Can(ActFilesWrite, res) && !(v.ReadOnly && by.Can(ActFilesRead, res)) {
+			return api.E(http.StatusForbidden, "forbidden", "volume %s belongs to pod %s: using it needs permission to manage %s or to write its files", v.Name, v.From, v.From)
+		}
+	}
+	if !by.Can(actRevealSecrets, "*") {
+		for i, r := range spec.Secrets {
+			if r.Scope == "" && (old == nil || !hasSecretRef(old.Secrets, r.Name)) {
+				spec.Secrets[i].Scope = SecretScopeProject
+			}
+		}
+	}
+	return nil
+}
+
+// borrowed reports whether vols already mounted v's volume from the same pod
+// (read-only then, or writable both times).
+func borrowed(vols []rt.Volume, v rt.Volume) bool {
+	for _, o := range vols {
+		if o.Name == v.Name && o.From == v.From && (v.ReadOnly || !o.ReadOnly) {
+			return true
+		}
+	}
+	return false
+}
+
+// borrowsNew reports whether spec mounts another pod's volume old did not.
+func borrowsNew(old *Pod, spec Spec) bool {
+	for _, v := range spec.Volumes {
+		if v.From != "" && !borrowed(old.Volumes, rt.Volume{Name: v.Name, From: v.From, ReadOnly: true}) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSecretRef(refs []SecretRef, name string) bool {
+	for _, r := range refs {
+		if r.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Create validates, schedules and stores a new pod, checking what by may
+// put into it (see checkSpec). Callers check that by may create pods in
+// the spec's project first.
+func (m *Module) Create(spec Spec, by *authz.Principal) (*Pod, error) {
 	if err := spec.Normalize(); err != nil {
 		return nil, err
 	}
@@ -155,6 +246,13 @@ func (m *Module) Create(spec Spec, createdBy string) (*Pod, error) {
 	}
 	if _, ok, _ := m.pods.Get(spec.Name); ok {
 		return nil, api.Conflict("a pod named %q already exists", spec.Name)
+	}
+	if err := m.checkSpec(by, nil, &spec); err != nil {
+		return nil, err
+	}
+	createdBy := ""
+	if by != nil {
+		createdBy = by.UserID
 	}
 	if owner, err := m.volumeOwnerNode(spec); err != nil {
 		return nil, err
@@ -190,10 +288,7 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 	if !CanCreate(authz.From(r.Context()), spec.Project, spec.Environment) {
 		return api.E(http.StatusForbidden, "forbidden", "missing permission %s", ActCreate)
 	}
-	if err := CheckAdvanced(authz.From(r.Context()), nil, spec.Advanced); err != nil {
-		return err
-	}
-	p, err := m.Create(spec, authz.From(r.Context()).UserID)
+	p, err := m.Create(spec, authz.From(r.Context()))
 	if err != nil {
 		return err
 	}
@@ -311,10 +406,7 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	spec.Name = p.Name
-	if err := CheckAdvanced(authz.From(r.Context()), p.Advanced, spec.Advanced); err != nil {
-		return err
-	}
-	np, _, err := m.Update(spec)
+	np, _, err := m.Update(spec, authz.From(r.Context()))
 	if err != nil {
 		return err
 	}
@@ -323,9 +415,10 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 }
 
 // Update replaces an existing pod's spec (restarting it if the change
-// affects the workload) and reports whether it restarts. Exported for
-// stacks.
-func (m *Module) Update(spec Spec) (*Pod, bool, error) {
+// affects the workload) and reports whether it restarts, checking what by
+// may change (see checkSpec; callers check that by may manage the pod).
+// Exported for stacks.
+func (m *Module) Update(spec Spec, by *authz.Principal) (*Pod, bool, error) {
 	cur, ok := m.Get(spec.Name)
 	if !ok {
 		return nil, false, api.ErrNotFound
@@ -347,6 +440,18 @@ func (m *Module) Update(spec Spec) (*Pod, bool, error) {
 	}
 	if err := m.checkProject(&spec); err != nil {
 		return nil, false, err
+	}
+	inheritSecretScopes(p, &spec)
+	if err := m.checkSpec(by, p, &spec); err != nil {
+		return nil, false, err
+	}
+	if borrowsNew(p, spec) {
+		// A newly borrowed volume must be on this pod's server.
+		check := spec
+		check.Node = p.Node
+		if _, err := m.volumeOwnerNode(check); err != nil {
+			return nil, false, err
+		}
 	}
 	np := *p
 	spec.apply(&np)

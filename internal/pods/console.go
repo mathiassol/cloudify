@@ -62,11 +62,15 @@ func (m *Module) ConsoleLocal(name, line string) error {
 		return api.BadRequest("send one line of up to 4096 characters")
 	}
 	// Non-blocking: with nobody reading (the pod is stopped) this fails
-	// instead of hanging.
-	f, err := os.OpenFile(rt.ConsolePath(m.PodDir(name)), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	// instead of hanging. The pod can write the pipe's folder: a link it
+	// left there is refused, never followed.
+	f, err := rt.OpenPipe(rt.ConsolePath(m.PodDir(name)))
 	if err != nil {
 		if errors.Is(err, syscall.ENXIO) || errors.Is(err, os.ErrNotExist) {
 			return api.E(http.StatusConflict, "not_running", "%s is not running", name)
+		}
+		if errors.Is(err, rt.ErrNotPipe) {
+			return api.E(http.StatusConflict, "console_replaced", "%s's console pipe was replaced by something else; restart the pod to recreate it", name)
 		}
 		return err
 	}
@@ -183,8 +187,8 @@ func (m *Module) applyConfigFiles(p *Pod, env map[string]string) error {
 		if vol == "" && len(p.Volumes) > 0 {
 			vol = p.Volumes[0].Name
 		}
-		if vol == "" {
-			continue
+		if vol == "" || !hasVolume(p.Volumes, vol) {
+			continue // only the pod's own volumes (pods saved before this was checked)
 		}
 		if err := applyConfigFile(filepath.Join(m.PodDir(p.Name), "volumes", vol), cf, env); err != nil {
 			m.log.Warn("config file not updated", "pod", p.Name, "file", cf.File, "err", err)
