@@ -346,6 +346,7 @@ Progress:
 Still open from Phase 8 (placed here so they are not lost):
 - An external security review by an independent firm (needs the owner to commission one); the internal review above is the stand-in.
 - Turn on GitHub private vulnerability reporting and GitHub Pages (Settings → Pages → GitHub Actions) for the repository; both are repository settings for the owner.
+- Release the updater fallback for GitHub's API limit (60 requests an hour per address; found by the first CI platforms run, where shared runner addresses got no release list). It is on main; servers up to 0.1.28 still need the API.
 - Both real servers run Debian 13 with a gVisor too new for its containerd, so sandbox pods are off there until gVisor is switched (Troubleshooting in the docs); the owner decides.
 - Run Cloudify on a real Raspberry Pi and other arm64 boards (verified only in emulation and on arm64 CI runners), and the soak test across real sites.
 - Security follow-ups found in the review, not yet done:
