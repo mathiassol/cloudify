@@ -171,3 +171,50 @@ func TestJournalRoundtrip(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// TestGitHubRateLimited: when the API refuses (60 requests an hour per
+// address), the latest release still comes from its downloads, and a given
+// version can be fetched directly.
+func TestGitHubRateLimited(t *testing.T) {
+	pub, priv := testKey(t)
+	files := map[string][]byte{}
+	for _, v := range []string{"1.2.3", "1.2.4"} {
+		data := manifestFor(v, map[string][]byte{"cloudifyd-linux-amd64": []byte("bin " + v)})
+		sig, _ := Sign(data, priv)
+		files["/o/r/releases/download/v"+v+"/manifest.json"] = data
+		files["/o/r/releases/download/v"+v+"/manifest.json.sig"] = []byte(sig)
+	}
+	files["/o/r/releases/latest/download/manifest.json"] = files["/o/r/releases/download/v1.2.4/manifest.json"]
+	files["/o/r/releases/latest/download/manifest.json.sig"] = files["/o/r/releases/download/v1.2.4/manifest.json.sig"]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/o/r/releases" {
+			http.Error(w, "rate limited", http.StatusForbidden)
+			return
+		}
+		b, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	githubAPI, githubWeb = srv.URL, srv.URL
+	defer func() { githubAPI, githubWeb = "https://api.github.com", "https://github.com" }()
+
+	g := &GitHubSource{Repo: "o/r", ExtraKeys: []string{pub}}
+	rels, err := g.Releases(context.Background())
+	if err != nil || len(rels) != 1 || rels[0].Manifest.Version != "1.2.4" {
+		t.Fatalf("latest by download: %v %+v", err, rels)
+	}
+	if u := rels[0].URLs["cloudifyd-linux-amd64"]; u != srv.URL+"/o/r/releases/download/v1.2.4/cloudifyd-linux-amd64" {
+		t.Fatalf("asset url %q", u)
+	}
+	r, err := g.Release(context.Background(), "1.2.3")
+	if err != nil || r.Manifest.Version != "1.2.3" {
+		t.Fatalf("one version: %v", err)
+	}
+	if _, err := (&GitHubSource{Repo: "o/r"}).Release(context.Background(), "1.2.3"); err == nil {
+		t.Fatal("a manifest signed by an untrusted key was accepted")
+	}
+}

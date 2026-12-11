@@ -306,6 +306,14 @@ func (m *Module) release(ctx context.Context, v string) (update.Release, bool) {
 			return r, true
 		}
 	}
+	// Not in the list (it may be cut short): ask for that version directly.
+	if one, ok := m.Source.(interface {
+		Release(context.Context, string) (*update.Release, error)
+	}); ok && v != "" {
+		if r, err := one.Release(ctx, v); err == nil {
+			return *r, true
+		}
+	}
 	return update.Release{}, false
 }
 

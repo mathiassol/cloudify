@@ -57,6 +57,12 @@ func get(ctx context.Context, url string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, limit))
 }
 
+// GitHub addresses (variables for tests).
+var (
+	githubAPI = "https://api.github.com"
+	githubWeb = "https://github.com"
+)
+
 // GitHubSource reads GitHub releases of a repository.
 type GitHubSource struct {
 	Repo      string
@@ -82,8 +88,14 @@ func (g *GitHubSource) Releases(ctx context.Context) ([]Release, error) {
 	if repo == "" {
 		repo = DefaultRepo
 	}
-	b, err := get(ctx, "https://api.github.com/repos/"+repo+"/releases?per_page=40", 8<<20)
+	b, err := get(ctx, githubAPI+"/repos/"+repo+"/releases?per_page=40", 8<<20)
 	if err != nil {
+		// The API allows 60 unauthenticated requests an hour per address, which
+		// shared addresses (large NATs, CI runners) run out of. Release
+		// downloads have no such limit: offer at least the latest release.
+		if r, derr := g.byDownload(ctx, repo, "latest"); derr == nil {
+			return []Release{*r}, nil
+		}
 		return nil, err
 	}
 	var list []ghRelease
@@ -132,6 +144,53 @@ func (g *GitHubSource) Releases(ctx context.Context) ([]Release, error) {
 	}
 	sortReleases(out)
 	return out, nil
+}
+
+// Release fetches one version straight from its release downloads, for when
+// the release list (GitHub API) is unavailable.
+func (g *GitHubSource) Release(ctx context.Context, version string) (*Release, error) {
+	repo := g.Repo
+	if repo == "" {
+		repo = DefaultRepo
+	}
+	return g.byDownload(ctx, repo, "v"+Normalize(version))
+}
+
+// byDownload reads a release's signed manifest from its download URLs; ref
+// is a tag (v1.2.3) or "latest".
+func (g *GitHubSource) byDownload(ctx context.Context, repo, ref string) (*Release, error) {
+	base := githubWeb + "/" + repo + "/releases/download/" + ref + "/"
+	if ref == "latest" {
+		base = githubWeb + "/" + repo + "/releases/latest/download/"
+	}
+	data, err := get(ctx, base+"manifest.json", 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := get(ctx, base+"manifest.json.sig", 4096)
+	if err != nil {
+		return nil, err
+	}
+	m, err := ParseSigned(data, string(sig), g.ExtraKeys...)
+	if err != nil {
+		return nil, err
+	}
+	if ref != "latest" && "v"+m.Version != ref {
+		return nil, fmt.Errorf("release %s carries the manifest of %s", ref, m.Version)
+	}
+	tag := githubWeb + "/" + repo + "/releases/download/v" + m.Version + "/"
+	urls := map[string]string{"manifest.json": tag + "manifest.json", "manifest.json.sig": tag + "manifest.json.sig"}
+	for name := range m.Assets {
+		urls[name] = tag + name
+	}
+	g.mu.Lock()
+	if g.cache == nil {
+		g.cache = map[string]*cached{}
+	}
+	g.cache["v"+m.Version] = &cached{m: m, raw: data, sig: string(sig)}
+	g.mu.Unlock()
+	return &Release{Manifest: m, Raw: data, Sig: string(sig), URLs: urls,
+		PageURL: githubWeb + "/" + repo + "/releases/tag/v" + m.Version}, nil
 }
 
 // StaticSource reads <base>/index.json ({"releases":["0.1.0",...]}) and
