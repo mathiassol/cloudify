@@ -389,6 +389,10 @@ type Match struct {
 }
 
 func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) error {
+	pod := chi.URLParam(r, "id")
+	if !api.ValidName(pod) {
+		return api.ErrNotFound // the logs of a deleted pod are read without a lookup
+	}
 	if m.forwardIfRemote(w, r) {
 		return nil
 	}
@@ -419,7 +423,7 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) error {
 	ring := make([]Match, 0, limit)
 	total := 0
 	start := time.Now()
-	_ = scanLines(m.podDir(chi.URLParam(r, "id")), since, until, func(t time.Time, line string) bool {
+	_ = scanLines(m.podDir(pod), since, until, func(t time.Time, line string) bool {
 		if !match(line) {
 			return true
 		}
@@ -442,6 +446,10 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) error {
+	pod := chi.URLParam(r, "id")
+	if !api.ValidName(pod) {
+		return api.ErrNotFound // the logs of a deleted pod are read without a lookup
+	}
 	if m.forwardIfRemote(w, r) {
 		return nil
 	}
@@ -449,7 +457,6 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return api.BadRequest("%s", err.Error())
 	}
-	pod := chi.URLParam(r, "id")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-logs-%s.txt"`, pod, time.Now().UTC().Format("2006-01-02")))
 	bw := bufioWriter(w)

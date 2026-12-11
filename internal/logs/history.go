@@ -61,6 +61,10 @@ func addDay(tw *tar.Writer, d dayFile) error {
 // PullPodHistory copies a pod's stored logs from the server it moves from.
 // An older server without the route leaves the history behind.
 func (m *Module) PullPodHistory(ctx context.Context, pod, from string) error {
+	// The name may come from the server the pod moves from (its spec).
+	if !api.ValidName(pod) {
+		return fmt.Errorf("logs: invalid pod name %q", pod)
+	}
 	cl, _ := m.c.Module("cluster").(*cluster.Module)
 	if cl == nil || from == "" || from == m.c.NodeID {
 		return nil
