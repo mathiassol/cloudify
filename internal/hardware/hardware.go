@@ -53,7 +53,9 @@ type NIC struct {
 type Runtimes struct {
 	Container bool `json:"container"`
 	Sandbox   bool `json:"sandbox"`
-	VM        bool `json:"vm"`
+	// SandboxNote says why sandboxes are off although gVisor is installed.
+	SandboxNote string `json:"sandboxNote,omitempty"`
+	VM          bool   `json:"vm"`
 }
 
 // Info is a hardware inventory.
@@ -103,6 +105,11 @@ func Detect(ctx context.Context) Info {
 	in.CgroupV2 = err == nil
 	in.Runtimes.Container = has("containerd") && has("runc")
 	in.Runtimes.Sandbox = in.Runtimes.Container && has("runsc")
+	if in.Runtimes.Sandbox {
+		if note := sandboxMismatch(ctx); note != "" {
+			in.Runtimes.Sandbox, in.Runtimes.SandboxNote = false, note
+		}
+	}
 	in.Runtimes.VM = in.CPU.KVM && has("qemu-system-x86_64", "qemu-system-aarch64")
 	in.PublicIP = PublicIP(ctx)
 	return in

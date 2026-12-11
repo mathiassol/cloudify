@@ -158,9 +158,16 @@ apt_get update -q || fail "apt-get update failed"
 apt_get install -y -q ca-certificates curl gnupg openssl iproute2 nftables iptables containerd runc \
   "$QEMU" qemu-utils genisoimage || fail "installing packages failed"
 ok "base packages"
+# gVisor's containerd shim needs containerd 2 from release 20261005 on (shim
+# protocol 3); with containerd 1.x (the distributions' own) stay on the last
+# release that works with it. Keep in sync with hardware.GVisorPin.
+GVISOR_DIST=release
+case "$(containerd --version 2>/dev/null | awk '{print $3}' | sed 's/^v//')" in
+  1.*|0.*) GVISOR_DIST=20260928 ;;
+esac
 if ! command -v runsc >/dev/null 2>&1; then
   if curl -fsSL https://gvisor.dev/archive.key 2>>"$LOG" | gpg --batch --yes --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg 2>>"$LOG" \
-     && echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" > /etc/apt/sources.list.d/gvisor.list \
+     && echo "deb [arch=$ARCH signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases $GVISOR_DIST main" > /etc/apt/sources.list.d/gvisor.list \
      && apt_get update -q && apt_get install -y -q runsc; then ok "gVisor (sandboxed pods)"
   else warn "gVisor unavailable: sandboxed pods disabled (containers and VMs still work)"; fi
 else ok "gVisor (sandboxed pods)"; fi
