@@ -2,6 +2,8 @@ module github.com/mathiassol/cloudify/terraform
 
 go 1.26.11
 
+toolchain go1.27.5
+
 require (
 	github.com/hashicorp/terraform-plugin-framework v1.19.0
 	gopkg.in/yaml.v3 v3.0.1

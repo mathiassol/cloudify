@@ -1,0 +1,36 @@
+name: security
+
+# Known-vulnerability scan of everything Cloudify ships: on every push, and
+# weekly so new advisories show up even when nothing changes here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Cloudify (server and CLI)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Terraform provider
+        run: cd terraform && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Console (shipped inside cloudifyd)
+        run: cd web && npm audit --omit=dev --audit-level=high
