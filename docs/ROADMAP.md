@@ -286,6 +286,40 @@ Why: people already run things somewhere. Moving must be a guided import, not a 
 
 Done when: someone on Coolify or Pterodactyl moves their setup in an afternoon.
 
+Progress (lab-verified by `test/e2e/migrate-e2e.sh` on two servers, one of them already running Docker):
+- 7.1 (Migrate → Docker, `cloudify migrate docker ls|adopt`):
+  - Running and stopped containers become pods with their image, command, variables, ports, restart policy, limits and data. Named volumes and bind-mounted folders are copied with their owners; small bind-mounted files become pod files.
+  - Compose projects become projects, and services keep their names, so they still find each other.
+  - Images that exist only on that server are copied over.
+  - The container is stopped in Docker with its restart policy set to "no", so it does not come back at boot. `--keep-docker` leaves it running.
+  - Each container shows a plan first, with notes on what does not carry over.
+- 7.2 (Migrate → Other platform, `cloudify migrate platform scan|import`):
+  - Coolify (applications, services, databases), Dokploy (applications, compose, databases), CapRover (apps) and Portainer (stacks).
+  - Apps built from Git become connected repositories, image apps become pods, and compose stacks go through the compose import. Domains become endpoints.
+  - Each app shows whether it maps cleanly, with notes on what does not.
+  - Portainer is verified against the real thing. Coolify, Dokploy and CapRover are verified against stand-ins built from their API documentation.
+- 7.3:
+  - Eggs (PTDL_v1, PTDL_v2 and Pelican's format) become templates (`cloudify migrate egg`, Migrate → Egg). Startup variables become template settings, and the egg's install script runs once before the first start.
+  - Config files (properties, ini, yaml, json, file) are kept in step with the settings at every start, and the stop command stops the server cleanly.
+  - Existing servers on a Pterodactyl or Pelican panel (`cloudify migrate pterodactyl scan|import`) come over with their settings, ports, limits and files (owned by the same user as under Wings). The server on the panel is stopped first.
+  - Verified with the real Paper egg and a stand-in panel.
+- 7.4:
+  - A console for container pods (`--console`): type commands from the Logs tab, `cloudify console`, or a schedule.
+  - Player counts for Minecraft and Steam (A2S) games (`--query minecraft:25565`), shown on the pod.
+  - Scheduled restarts and stops can warn players over the console first.
+  - New permissions `pods.console` and `pods.power`, and a "Game server" access level in Share, for sub-users who may start, stop, use the console and files but not change settings or open a shell.
+  - "Run the install again" in the pod menu.
+
+Still open from Phase 7 (placed here so they are not lost):
+- Run the platform imports once against real Coolify, Dokploy and CapRover servers, and the game server import against a real Pterodactyl and Pelican panel. Verified only against stand-ins.
+- Platform imports do not copy data. Adopting the old server's Docker containers brings it, but that needs Cloudify on that server.
+- Egg config parsers `xml`, and egg variable rules (`required|integer|between:..`) checked when a setting is changed.
+- A browser of the public egg collections, so people pick a game instead of pasting an egg's address.
+- Docker networks other than the compose default, `links`, and swarm services are listed as notes, not converted.
+- A console for VM and sandbox pods (today only container pods).
+- Egg stop commands that are a signal other than `^C` (for example `^D`) are treated as a plain stop.
+- Player counts for other query protocols (GameSpy, Bedrock's RakNet ping).
+
 ## Phase 8: Ready for everyone (quality)
 
 | # | Item | Effort |

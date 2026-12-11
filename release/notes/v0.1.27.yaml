@@ -1,0 +1,28 @@
+priority: normal
+security: false
+summary: Easy to switch to - adopt Docker containers with their data, import game servers from Pterodactyl and Pelican, import apps from Coolify, Dokploy, CapRover and Portainer, and game server consoles.
+notes: |
+  - **Adopt Docker containers** (Migrate → Docker, `cloudify migrate docker`): on a server
+    that already runs Docker, containers become pods with their settings and data (named
+    volumes and bind-mounted folders, with their owners). Compose projects become projects,
+    and services keep finding each other by name. The containers stop in Docker and do not
+    come back at boot. Images built on that server are copied over.
+  - **Pterodactyl and Pelican eggs** (`cloudify migrate egg`): an egg becomes a template.
+    Its install script runs once before the first start, its config files (server.properties
+    and the like) are kept in step, and its stop command is used to stop the server cleanly.
+  - **Import game servers from a Pterodactyl or Pelican panel** (`cloudify migrate
+    pterodactyl`): servers come over with their egg's settings, ports, limits and files.
+  - **Import from Coolify, Dokploy, CapRover and Portainer** (`cloudify migrate platform`):
+    apps, compose stacks and databases, with their domains, and a list of what does not map
+    cleanly. Data stays on the old server: adopt its Docker containers to bring it.
+  - **Game server essentials:**
+    - A console: type commands into the server from the Logs tab, `cloudify console`, or a
+      schedule.
+    - Player counts for Minecraft and Steam games (`--query minecraft:25565`).
+    - Scheduled restarts can warn players first.
+    - A "Game server" access level for sub-users: start, stop, console and files, but not
+      settings or a shell (new permissions pods.console and pods.power).
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
