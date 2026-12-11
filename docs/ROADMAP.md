@@ -309,6 +309,7 @@ Progress (lab-verified by `test/e2e/migrate-e2e.sh` on two servers, one of them 
   - Scheduled restarts and stops can warn players over the console first.
   - New permissions `pods.console` and `pods.power`, and a "Game server" access level in Share, for sub-users who may start, stop, use the console and files but not change settings or open a shell.
   - "Run the install again" in the pod menu.
+- Released as v0.1.27 and installed on both servers. On the real cluster, the Paper egg installed, started, showed 0/20 players, took console commands and stopped cleanly with its stop command.
 
 Still open from Phase 7 (placed here so they are not lost):
 - Run the platform imports once against real Coolify, Dokploy and CapRover servers, and the game server import against a real Pterodactyl and Pelican panel. Verified only against stand-ins.

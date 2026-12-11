@@ -112,6 +112,19 @@ func templatesCmd() *cobra.Command {
 				}
 			})
 		},
+	}, &cobra.Command{
+		Use: "rm <id>", Short: "Remove a template you added (pods deployed from it keep running)", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := client()
+			if err != nil {
+				return err
+			}
+			if err := c.Do(cmd.Context(), "DELETE", "/templates/"+args[0], nil, nil); err != nil {
+				return err
+			}
+			fmt.Println("Removed template", args[0])
+			return nil
+		},
 	})
 	return cmd
 }

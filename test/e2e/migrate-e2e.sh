@@ -209,7 +209,7 @@ err as_gamer pods edit mc --memory 512 | grep -qi "permission\|forbidden" || fai
 err as_gamer exec mc -- id | grep -qi "permission\|forbidden" || fail "a sub-user opened a shell"
 as_gamer pods stop mc >/dev/null || fail "sub-user stop"
 for i in $(seq 1 60); do [ "$($CLI api GET /pods/mc | jq -r .pod.status.phase)" = stopped ] && break; sleep 2; done
-$CLI logs mc -n 80 | grep -qi 'Stopping server\|Saving' || { $CLI logs mc -n 30; fail "the stop command was not typed (no clean shutdown)"; }
+$CLI logs mc -n 80 | grep -q 'Stopping server' || { $CLI logs mc -n 30; fail "the stop command was not typed (no clean shutdown)"; }
 
 log "a panel server with its files (stand-in panel)"
 python3 "$REPO/test/e2e/fake_panel.py" $NET.1 9100 & PANEL=$!
