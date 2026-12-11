@@ -398,3 +398,21 @@ func TestPlatformScans(t *testing.T) {
 		t.Fatalf("import: %v %s", err, did)
 	}
 }
+
+func TestDockerAPIVersion(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{{"1.52", "1.52"}, {"", "1.41"}, {"junk", "1.41"}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/_ping" {
+				t.Errorf("asked %s", r.URL.Path)
+			}
+			if tc.header != "" {
+				w.Header().Set("Api-Version", tc.header)
+			}
+			_, _ = w.Write([]byte("OK"))
+		}))
+		if got := apiVersion(srv.Client(), srv.URL); got != tc.want {
+			t.Errorf("Api-Version %q: got %s, want %s", tc.header, got, tc.want)
+		}
+		srv.Close()
+	}
+}

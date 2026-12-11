@@ -43,7 +43,28 @@ func (m *Module) docker() (*docker, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", DockerSocket)
 	}}
-	return &docker{http: &http.Client{Transport: tr, Timeout: 10 * time.Minute}, base: "http://docker/v1.41"}, nil
+	c := &http.Client{Transport: tr, Timeout: 10 * time.Minute}
+	return &docker{http: c, base: "http://docker/v" + apiVersion(c, "http://docker")}, nil
+}
+
+// apiVersion asks the engine which API version it speaks, like the Docker
+// client does: engines drop old versions (Docker 29 needs 1.44 or later), and
+// the fields read here have been stable since 1.41.
+func apiVersion(c *http.Client, host string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, host+"/_ping", nil)
+	resp, err := c.Do(req)
+	if err != nil {
+		return "1.41"
+	}
+	resp.Body.Close()
+	v := resp.Header.Get("Api-Version")
+	var major, minor int
+	if _, err := fmt.Sscanf(v, "%d.%d", &major, &minor); err != nil || major != 1 || minor < 24 {
+		return "1.41"
+	}
+	return fmt.Sprintf("%d.%d", major, minor)
 }
 
 func (d *docker) do(ctx context.Context, method, path string, body, out any) error {

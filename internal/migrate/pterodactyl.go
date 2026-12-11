@@ -542,6 +542,9 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 	tr := tar.NewReader(gz)
 	owners := map[string]int{}
 	root, _ := filepath.Abs(dir)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
+	}
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -562,11 +565,14 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 		mode := os.FileMode(h.Mode).Perm()
 		switch h.Typeflag {
 		case tar.TypeDir:
+			if err := mkParents(root, filepath.Dir(target), h.Uid, h.Gid); err != nil {
+				return "", err
+			}
 			if err := os.MkdirAll(target, mode|0o700); err != nil {
 				return "", err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := mkParents(root, filepath.Dir(target), h.Uid, h.Gid); err != nil {
 				return "", err
 			}
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
@@ -589,7 +595,7 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 			if dest != root && !strings.HasPrefix(dest, root+string(filepath.Separator)) {
 				continue
 			}
-			_ = os.MkdirAll(filepath.Dir(target), 0o755)
+			_ = mkParents(root, filepath.Dir(target), h.Uid, h.Gid)
 			_ = os.Remove(target)
 			if err := os.Symlink(h.Linkname, target); err != nil {
 				return "", err
@@ -614,4 +620,23 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 		}
 	}
 	return best, nil
+}
+
+// mkParents creates the missing folders between root and dir, owned like the
+// entry that needs them (archives often leave folder entries out).
+func mkParents(root, dir string, uid, gid int) error {
+	var missing []string
+	for d := dir; d != root && len(d) > len(root); d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			break
+		}
+		missing = append(missing, d)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		if err := os.Mkdir(missing[i], 0o755); err != nil && !os.IsExist(err) {
+			return err
+		}
+		lchown(missing[i], uid, gid)
+	}
+	return nil
 }

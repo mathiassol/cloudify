@@ -34,7 +34,7 @@ func TestEggTemplate(t *testing.T) {
 	}
 	s := r.Spec
 	switch {
-	case s.Image != "ghcr.io/pterodactyl/yolks:java_17": // first label in order: "Java 17"
+	case s.Image != "ghcr.io/pterodactyl/yolks:java_21": // the egg lists Java 21 first
 		t.Fatalf("image %s", s.Image)
 	case s.Env["STARTUP"] != "java -Xms128M -XX:MaxRAMPercentage=95.0 -jar {{SERVER_JARFILE}}":
 		t.Fatalf("startup %q", s.Env["STARTUP"])

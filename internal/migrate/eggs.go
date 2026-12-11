@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -18,11 +19,13 @@ type Egg struct {
 	Meta struct {
 		Version string `json:"version"`
 	} `json:"meta"`
-	Name            string            `json:"name"`
-	Author          string            `json:"author"`
-	Description     string            `json:"description"`
-	Features        []string          `json:"features"`
-	DockerImages    map[string]string `json:"docker_images"`
+	Name         string            `json:"name"`
+	Author       string            `json:"author"`
+	Description  string            `json:"description"`
+	Features     []string          `json:"features"`
+	DockerImages map[string]string `json:"docker_images"`
+	// imageOrder keeps docker_images in the egg's order (the first is the default).
+	imageOrder      []string
 	Startup         string            `json:"startup"`
 	StartupCommands map[string]string `json:"startup_commands"` // Pelican
 	Config          struct {
@@ -81,6 +84,7 @@ func ParseEgg(b []byte) (*Egg, error) {
 	if err := json.Unmarshal(b, &e); err != nil {
 		return nil, fmt.Errorf("not an egg (JSON): %w", err)
 	}
+	e.imageOrder = keyOrder(b, "docker_images")
 	v := e.Meta.Version
 	if !strings.HasPrefix(v, "PTDL_") && !strings.HasPrefix(v, "PLCN_") {
 		return nil, fmt.Errorf("not a Pterodactyl or Pelican egg (meta.version %q)", v)
@@ -103,11 +107,14 @@ func ParseEgg(b []byte) (*Egg, error) {
 
 // images lists the egg's runtime images, its default (first by label) first.
 func (e *Egg) images() []string {
-	labels := make([]string, 0, len(e.DockerImages))
-	for l := range e.DockerImages {
-		labels = append(labels, l)
+	labels := e.imageOrder
+	if len(labels) != len(e.DockerImages) {
+		labels = make([]string, 0, len(e.DockerImages))
+		for l := range e.DockerImages {
+			labels = append(labels, l)
+		}
+		sort.Strings(labels)
 	}
-	sort.Strings(labels)
 	out := make([]string, 0, len(labels))
 	for _, l := range labels {
 		out = append(out, e.DockerImages[l])
@@ -356,4 +363,31 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// keyOrder lists the keys of the top-level object field in the order the
+// JSON has them.
+func keyOrder(b []byte, field string) []string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(b, &top) != nil {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(top[field]))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil
+	}
+	var out []string
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		k, _ := t.(string)
+		out = append(out, k)
+		var skip json.RawMessage
+		if dec.Decode(&skip) != nil {
+			return nil
+		}
+	}
+	return out
 }
