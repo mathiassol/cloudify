@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/store"
 )
