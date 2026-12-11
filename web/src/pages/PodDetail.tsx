@@ -193,11 +193,25 @@ function PodView({ pod }: { pod: Pod }) {
                     </Button>
                   </>
                 ))}
-              {(can.del || canMove) && (
+              {(can.del || canMove || (can.manage && !!pod.install)) && (
                 <Menu
                   trigger={(t) => <Button {...t} iconOnly icon={IconMore} aria-label="More actions" />}
                   items={[
                     { label: 'Move to another server…', icon: IconRoute, onSelect: () => setMoving(true), hidden: !canMove || !!activeMove },
+                    {
+                      label: 'Run the install again',
+                      icon: IconRestart,
+                      hidden: !can.manage || !pod.install,
+                      onSelect: async () => {
+                        if (!window.confirm('Run the install script again? It may overwrite server files; the pod restarts.')) return
+                        try {
+                          await api(`${podPath(pod.name)}/reinstall`, { method: 'POST' })
+                          toast.success('Installing again', 'Follow it in the Logs tab.')
+                        } catch (e) {
+                          toast.error(e, 'Could not reinstall')
+                        }
+                      },
+                    },
                     { label: 'Delete pod', icon: IconTrash, danger: true, onSelect: () => setDeleting(true), hidden: !can.del },
                   ]}
                 />

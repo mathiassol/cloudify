@@ -3,6 +3,7 @@
 // hides it (and guards the route) for users without the grant.
 import { Projects } from './pages/Projects'
 import { Apps } from './pages/Apps'
+import { Migrate } from './pages/Migrate'
 import { Repos } from './pages/Repos'
 import { RepoDetail } from './pages/RepoDetail'
 import { ProjectDetail } from './pages/ProjectDetail'
@@ -17,6 +18,7 @@ import {
   IconInvites,
   IconKeySquare,
   IconApps,
+  IconUpload,
   IconCode,
   IconLayer,
   IconNodes,
@@ -73,6 +75,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: 'apps', title: 'Apps', element: <Apps />, nav: { group: 'workloads', icon: IconApps }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects', title: 'Projects', element: <Projects />, nav: { group: 'workloads', icon: IconLayer }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects/:id', title: 'Project', element: <ProjectDetail />, requires: (a) => a.canAny('pods.view') },
+  { path: 'migrate', title: 'Migrate', element: <Migrate />, nav: { group: 'workloads', icon: IconUpload }, requires: (a) => a.can('pods.create') },
   { path: 'deploy', title: 'Deploy', element: <Deploy />, nav: { group: 'workloads', icon: IconDeploy }, requires: (a) => a.can('pods.create') },
   { path: 'endpoints', title: 'Endpoints', element: <Endpoints />, nav: { group: 'workloads', icon: IconEndpoints }, requires: (a) => a.canAny('endpoints.view') },
   { path: 'dns', title: 'DNS', element: <Dns />, nav: { group: 'workloads', icon: IconDNS }, requires: (a) => a.canAny('settings.manage') },
