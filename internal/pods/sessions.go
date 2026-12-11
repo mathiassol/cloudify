@@ -3,11 +3,11 @@ package pods
 import (
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/mathiassol/cloudify/internal/api"
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/store"
@@ -69,16 +69,4 @@ func (m *Module) SSHHostFingerprint() string {
 	return ssh.FingerprintSHA256(s.PublicKey())
 }
 
-func requestIP(r *http.Request) string {
-	if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
-		return ip
-	}
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
-		return strings.TrimSpace(strings.Split(xf, ",")[0])
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return strings.Trim(host, "[]")
-}
+func requestIP(r *http.Request) string { return api.ClientIP(r) }
