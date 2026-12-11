@@ -1,8 +1,14 @@
 package templates
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mathiassol/cloudify/internal/api"
+	"github.com/mathiassol/cloudify/internal/authz"
+	"github.com/mathiassol/cloudify/internal/pods"
 )
 
 func load(t *testing.T) *Module {
@@ -77,6 +83,55 @@ func TestAllBuiltinsRender(t *testing.T) {
 		if err := r.Spec.Normalize(); err != nil {
 			t.Fatalf("%s spec invalid: %v", id, err)
 		}
+	}
+}
+
+// Parameters stay values: they cannot add YAML fields (advanced container
+// options) or shell commands around them.
+func TestParamsCannotInject(t *testing.T) {
+	m := load(t)
+	evil := `x", "privileged": true, "y": "`
+	for _, id := range []string{"node-app", "python-app"} {
+		r, err := m.builtin[id].Render("app", map[string]any{"repo": "https://h/r.git; touch /pwned " + evil, "branch": "main$(id)'", "startCommand": "node " + evil})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		s := r.Spec
+		if !s.Advanced.IsZero() || len(s.Command) != 3 {
+			t.Fatalf("%s: injected: %+v %q", id, s.Advanced, s.Command)
+		}
+		c := s.Command[2]
+		if !strings.Contains(c, `-- 'https://h/r.git; touch /pwned `+evil+`' /app`) || !strings.Contains(c, `-b 'main$(id)'\'''`) ||
+			!strings.HasSuffix(c, "exec node "+evil) {
+			t.Fatalf("%s: command %q", id, c)
+		}
+		if _, err := m.builtin[id].Render("app", map[string]any{"repo": "https://h/r.git\nprivileged: true"}); err == nil || !strings.Contains(err.Error(), "single line") {
+			t.Fatalf("%s: newline accepted: %v", id, err)
+		}
+	}
+	r, err := m.builtin["ubuntu-box"].Render("box", map[string]any{"packages": []any{"git", "vim; reboot"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := r.Spec.Command[2]; !strings.Contains(c, `install -y -- 'git' 'vim; reboot' &&`) {
+		t.Fatalf("packages: %q", c)
+	}
+}
+
+func TestDeployChecksAdvanced(t *testing.T) {
+	m := load(t)
+	tp, err := Parse([]byte("id: adv\nname: adv\nparams: []\npod: |\n  image: nginx\n  advanced:\n    privileged: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.builtin["adv"] = tp
+	pr := &authz.Principal{UserID: "u", Grants: []authz.Grant{{Action: pods.ActCreate, Resource: "*"}}}
+	req := httptest.NewRequest("POST", "/deploy", strings.NewReader(`{"template":"adv","name":"adv"}`))
+	req = req.WithContext(authz.With(req.Context(), pr))
+	w := httptest.NewRecorder()
+	api.Handler(m.handleDeploy)(w, req)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "advanced") {
+		t.Fatalf("deploy with advanced options: %d %s", w.Code, w.Body.String())
 	}
 }
 

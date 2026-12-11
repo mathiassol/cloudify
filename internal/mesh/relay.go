@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"crypto/hmac"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -46,7 +47,7 @@ func (m *Module) verifyRelayToken(tok string) (string, bool) {
 		return "", false
 	}
 	want := m.relayToken(parts[0], m.c.NodeID, ts)
-	return parts[0], want == tok
+	return parts[0], hmac.Equal([]byte(want), []byte(tok)) // constant time: no timing hints about the MAC
 }
 
 // handleRelay accepts a relay connection from another node.

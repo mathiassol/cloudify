@@ -48,6 +48,9 @@ type Module struct {
 	audit    store.Collection[AuditEntry]
 
 	throttle *throttle
+	// userThrottle limits failed sign-ins per account from all addresses
+	// together, so guessing from many addresses is slowed down too.
+	userThrottle *throttle
 	// Insecure disables the Secure cookie flag (dev over http).
 	Insecure bool
 	// now is replaceable in tests.
@@ -60,7 +63,7 @@ type Module struct {
 
 // New returns the module.
 func New() *Module {
-	return &Module{throttle: newThrottle(5, 15*time.Minute), now: time.Now, lastSeen: map[string]time.Time{}}
+	return &Module{throttle: newThrottle(5, 15*time.Minute), userThrottle: newThrottle(20, 15*time.Minute), now: time.Now, lastSeen: map[string]time.Time{}}
 }
 
 func (m *Module) Name() string { return "auth" }
@@ -130,15 +133,23 @@ func (m *Module) Routes(r chi.Router) {
 			r.Post("/logout", api.Handler(m.handleLogout))
 			r.Get("/me", api.Handler(m.handleMe))
 			r.Patch("/me", api.Handler(m.handleMePatch))
-			r.Post("/password", api.Handler(m.handleChangePassword))
-			r.Post("/totp/setup", api.Handler(m.handleTOTPSetup))
-			r.Post("/totp/confirm", api.Handler(m.handleTOTPConfirm))
-			r.Post("/totp/disable", api.Handler(m.handleTOTPDisable))
-			r.Post("/recovery/regenerate", api.Handler(m.handleRecoveryRegen))
 			r.Get("/passkeys", api.Handler(m.handlePasskeyList))
-			r.Post("/passkeys/register/begin", api.Handler(m.handlePasskeyRegisterBegin))
-			r.Post("/passkeys/register/finish", api.Handler(m.handlePasskeyRegisterFinish))
-			r.Delete("/passkeys/{id}", api.Handler(m.handlePasskeyDelete))
+			// Sign-in methods change only from a signed-in browser: a
+			// passkey or authenticator added with an access token would turn
+			// a token (perhaps restricted to a few permissions) into full
+			// sign-ins as its user.
+			r.Group(func(r chi.Router) {
+				r.Use(sessionOnly)
+				r.Post("/password", api.Handler(m.handleChangePassword))
+				r.Post("/totp/setup", api.Handler(m.handleTOTPSetup))
+				r.Post("/totp/confirm", api.Handler(m.handleTOTPConfirm))
+				r.Post("/totp/disable", api.Handler(m.handleTOTPDisable))
+				r.Post("/recovery/regenerate", api.Handler(m.handleRecoveryRegen))
+				r.Post("/passkeys/register/begin", api.Handler(m.handlePasskeyRegisterBegin))
+				r.Post("/passkeys/register/finish", api.Handler(m.handlePasskeyRegisterFinish))
+				r.Delete("/passkeys/{id}", api.Handler(m.handlePasskeyDelete))
+				r.Delete("/sso/links/{provider}", api.Handler(m.handleSSOUnlink))
+			})
 			r.Get("/sessions", api.Handler(m.handleSessionList))
 			r.Delete("/sessions/{id}", api.Handler(m.handleSessionRevoke))
 			r.Get("/device/{code}", api.Handler(m.handleDeviceInfo))
@@ -187,6 +198,18 @@ func (m *Module) Routes(r chi.Router) {
 	}))
 	r.With(authz.Authenticated, authz.Require(ActAuditView, authz.Any)).Get("/audit", api.Handler(m.handleAuditList))
 	m.accessRoutes(r)
+}
+
+// sessionOnly refuses access tokens: the route changes how the account
+// signs in, which only the person at a console session may do.
+func sessionOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := authz.From(r.Context()); p == nil || p.TokenID != "" || p.SessionID == "" {
+			api.Fail(w, api.E(http.StatusForbidden, "session_required", "change sign-in methods from the console, not with an access token"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // settings returns cluster auth settings with defaults.
@@ -273,16 +296,7 @@ func (m *Module) Audit(r *http.Request, action, target string, details map[strin
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
-		return ip
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return strings.Trim(host, "[]")
-}
+func clientIP(r *http.Request) string { return api.ClientIP(r) }
 
 // janitor purges expired sessions, device codes and invites hourly.
 func (m *Module) janitor(ctx context.Context) {

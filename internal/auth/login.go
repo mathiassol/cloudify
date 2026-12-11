@@ -36,9 +36,14 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	if err := api.Decode(r, &req); err != nil {
 		return err
 	}
-	key := strings.ToLower(req.Username) + "|" + clientIP(r)
-	if m.throttle.blocked(key, m.now()) {
+	name := strings.ToLower(strings.TrimSpace(req.Username))
+	key := name + "|" + clientIP(r)
+	if m.throttle.blocked(key, m.now()) || m.userThrottle.blocked(name, m.now()) {
 		return errThrottled
+	}
+	failed := func() {
+		m.throttle.fail(key, m.now())
+		m.userThrottle.fail(name, m.now())
 	}
 	u, err := m.userByName(req.Username)
 	if err != nil {
@@ -46,12 +51,12 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	}
 	if u == nil || u.Disabled || u.PasswordHash == "" {
 		CheckPassword(dummyHash, req.Password)
-		m.throttle.fail(key, m.now())
+		failed()
 		m.Audit(r, "auth.login_failed", req.Username, nil)
 		return api.E(http.StatusUnauthorized, "invalid_credentials", "wrong username or password")
 	}
 	if !CheckPassword(u.PasswordHash, req.Password) {
-		m.throttle.fail(key, m.now())
+		failed()
 		m.Audit(r, "auth.login_failed", u.Username, nil)
 		return api.E(http.StatusUnauthorized, "invalid_credentials", "wrong username or password")
 	}

@@ -320,6 +320,41 @@ func TestLoginThrottle(t *testing.T) {
 	}
 }
 
+// Guessing one account's password from many addresses is limited too, and
+// a CF-Connecting-IP header from a client does not give a new address.
+func TestLoginThrottlePerAccount(t *testing.T) {
+	e := newEnv(t)
+	e.m.CreateUser(CreateUserInput{Username: "uu", Password: "0123456789ab"})
+	try := func(ip, pw string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"uu","password":"`+pw+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("CF-Connecting-IP", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// The test server is on loopback, so the header counts there: each
+	// address gets its own per-address limit, the account's limit still hits.
+	for i := 0; i < 20; i++ {
+		if st := try(fmt.Sprintf("198.51.100.%d", i), "wrong-password"); st != 401 {
+			t.Fatalf("attempt %d: %d", i, st)
+		}
+	}
+	if st := try("198.51.100.200", "0123456789ab"); st != 429 {
+		t.Fatalf("per-account limit: %d", st)
+	}
+	// From elsewhere than this machine, the header is ignored.
+	r := httptest.NewRequest("POST", "/", nil)
+	r.RemoteAddr = "203.0.113.5:1234"
+	r.Header.Set("CF-Connecting-IP", "1.1.1.1")
+	if ip := clientIP(r); ip != "203.0.113.5" {
+		t.Fatalf("spoofed address believed: %s", ip)
+	}
+}
+
 func TestSessionRevocationAcrossNodes(t *testing.T) {
 	// A session minted on node A is accepted on node B within the grace window
 	// before replication, and rejected on B once the revocation replicates.
@@ -388,6 +423,69 @@ func TestUsernameConflictResolution(t *testing.T) {
 		t.Fatalf("expected exactly one alex: %s", names(la))
 	}
 	_, _ = ua, ub
+}
+
+// An access token, even a restricted one, must not add or change the ways
+// its user signs in: a passkey added with it would give full sign-ins.
+func TestTokensCannotChangeSignIn(t *testing.T) {
+	e := newEnv(t)
+	u, _ := e.m.CreateUser(CreateUserInput{Username: "tok", Password: "0123456789ab", Grants: []authz.Grant{{Action: "users.manage", Resource: "*"}}})
+	_, tok, _ := e.m.CreatePAT(u.ID, "narrow", 0, []authz.Grant{{Action: "pods.view", Resource: "pod:web"}})
+	c := e.client()
+	c.token = tok
+	for _, path := range []string{"/api/v1/auth/passkeys/register/begin", "/api/v1/auth/passkeys/register/finish", "/api/v1/auth/totp/setup",
+		"/api/v1/auth/totp/confirm", "/api/v1/auth/totp/disable", "/api/v1/auth/recovery/regenerate", "/api/v1/auth/password"} {
+		if st, out := c.do("POST", path, map[string]any{}); st != 403 || errCode(out) != "session_required" {
+			t.Errorf("POST %s with a token: %d %v", path, st, out)
+		}
+	}
+	for _, path := range []string{"/api/v1/auth/passkeys/x", "/api/v1/auth/sso/links/kc"} {
+		if st, out := c.do("DELETE", path, nil); st != 403 || errCode(out) != "session_required" {
+			t.Errorf("DELETE %s with a token: %d %v", path, st, out)
+		}
+	}
+	// The same user in a browser session can.
+	b := e.client()
+	if st, out := b.do("POST", "/api/v1/auth/login", map[string]any{"username": "tok", "password": "0123456789ab"}); st != 200 {
+		t.Fatalf("login: %d %v", st, out)
+	}
+	enrollTOTP(t, b)
+}
+
+// users.manage must not take over or lock out an account that holds more.
+func TestUsersManageCannotTakeOverMorePrivileged(t *testing.T) {
+	e := newEnv(t)
+	_ = e.m.roles.Put("admins", Role{ID: "admins", Name: "admins", Grants: []authz.Grant{{Action: "*", Resource: "*"}}})
+	admin, _ := e.m.CreateUser(CreateUserInput{Username: "admin", Password: "0123456789ab", Roles: []string{"admins"}})
+	peer, _ := e.m.CreateUser(CreateUserInput{Username: "peer", Password: "0123456789ab", Grants: []authz.Grant{{Action: "pods.view", Resource: "*"}}})
+	e.m.CreateUser(CreateUserInput{Username: "mgr", Password: "0123456789ab", Grants: []authz.Grant{{Action: "users.manage", Resource: "*"}, {Action: "pods.view", Resource: "*"}}})
+	c := e.client()
+	if st, out := c.do("POST", "/api/v1/auth/login", map[string]any{"username": "mgr", "password": "0123456789ab"}); st != 200 {
+		t.Fatalf("login: %d %v", st, out)
+	}
+	for _, x := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/api/v1/users/" + admin.ID + "/password", map[string]any{"password": "taken-over-now"}},
+		{"POST", "/api/v1/users/" + admin.ID + "/reset-2fa", nil},
+		{"PATCH", "/api/v1/users/" + admin.ID, map[string]any{"disabled": true}},
+		{"DELETE", "/api/v1/users/" + admin.ID, nil},
+	} {
+		if st, out := c.do(x.method, x.path, x.body); st != 403 {
+			t.Errorf("%s %s: %d %v", x.method, x.path, st, out)
+		}
+	}
+	if u := mustUser(t, e, admin.ID); u.Disabled || !CheckPassword(u.PasswordHash, "0123456789ab") {
+		t.Fatal("admin account changed")
+	}
+	// Someone who holds no more than the manager stays manageable.
+	if st, out := c.do("POST", "/api/v1/users/"+peer.ID+"/password", map[string]any{"password": "a-new-password"}); st != 200 {
+		t.Fatalf("peer password: %d %v", st, out)
+	}
+	if st, out := c.do("PATCH", "/api/v1/users/"+peer.ID, map[string]any{"disabled": true}); st != 200 {
+		t.Fatalf("peer disable: %d %v", st, out)
+	}
 }
 
 func mustURL(s string) *url.URL {

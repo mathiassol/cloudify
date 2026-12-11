@@ -30,13 +30,13 @@ endpoints:
     protocol: http
     label: App
 pod: |
-  image: docker.io/library/node:{{ .nodeVersion }}
+  image: {{ y (print "docker.io/library/node:" .nodeVersion) }}
   memoryMB: 1024
   workingDir: /app
   env:
     PORT: {{ y .port }}
     NODE_ENV: production
-  command: ["/bin/sh", "-c", "if [ -d /app/.git ]; then git -C /app fetch --depth 1 origin {{ .branch }} && git -C /app reset --hard FETCH_HEAD; else git clone --depth 1 -b {{ .branch }} {{ .repo }} /app; fi && cd /app && (npm ci || npm install) && exec {{ .startCommand }}"]
+  command: ["/bin/sh", "-c", "if [ -d /app/.git ]; then git -C /app fetch --depth 1 origin {{ shq .branch }} && git -C /app reset --hard FETCH_HEAD; else git clone --depth 1 -b {{ shq .branch }} -- {{ shq .repo }} /app; fi && cd /app && (npm ci || npm install) && exec {{ yin .startCommand }}"]
   volumes:
     - name: app
       path: /app

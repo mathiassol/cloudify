@@ -33,7 +33,8 @@ import (
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
-// ActManage manages destinations and reveals recovery keys.
+// ActManage manages destinations. Anything that exposes the cluster keys
+// (cluster state at a destination, recovery keys) also needs an owner.
 const ActManage = "settings.manage"
 
 // Destination types.

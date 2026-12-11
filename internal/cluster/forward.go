@@ -46,9 +46,9 @@ func (m *Module) Forward(w http.ResponseWriter, r *http.Request, nodeID string) 
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host // keep console host so the target routes it to the API
 			pr.Out.Header.Set(ForwardedHeader, m.c.NodeID)
-			if ip := pr.In.Header.Get("CF-Connecting-IP"); ip != "" {
-				pr.Out.Header.Set("CF-Connecting-IP", ip)
-			}
+			// The client's address as this server worked it out (the
+			// target believes it from a cluster server).
+			pr.Out.Header.Set("CF-Connecting-IP", api.ClientIP(pr.In))
 		},
 		Transport:     m.client(hp).Transport,
 		FlushInterval: -1,

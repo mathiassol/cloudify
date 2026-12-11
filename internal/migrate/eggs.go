@@ -256,7 +256,7 @@ func EggTemplate(e *Egg) (string, error) {
 			params = append(params, p)
 			val = "{{ y ." + p.Key + " }}"
 		}
-		env = append(env, fmt.Sprintf("    %s: %s", v.EnvVariable, val))
+		env = append(env, fmt.Sprintf("    %s: %s", tmplLiteral(v.EnvVariable), val)) // quoted: the name comes from the egg
 	}
 	var b strings.Builder
 	b.WriteString("image: {{ y .image }}\nconsole: true\n")

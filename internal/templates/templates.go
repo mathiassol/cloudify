@@ -112,6 +112,27 @@ var funcs = template.FuncMap{
 			return string(b)
 		}
 	},
+	// yin escapes a value for use inside a double-quoted YAML string, e.g.
+	// command: ["/bin/sh", "-c", "exec {{ yin .startCommand }}"].
+	"yin": func(v any) string { return yamlInner(scalar(v)) },
+	// shq quotes a value (or each item of a list, separated by spaces) as a
+	// shell word, escaped for use inside a double-quoted YAML string.
+	"shq": func(v any) string {
+		var words []string
+		switch x := v.(type) {
+		case []string:
+			for _, e := range x {
+				words = append(words, shellQuote(e))
+			}
+		case []any:
+			for _, e := range x {
+				words = append(words, shellQuote(scalar(e)))
+			}
+		default:
+			words = []string{shellQuote(scalar(v))}
+		}
+		return yamlInner(strings.Join(words, " "))
+	},
 	"join": func(v any, sep string) string {
 		switch x := v.(type) {
 		case []string:
@@ -141,6 +162,36 @@ var funcs = template.FuncMap{
 		f, _ := strconv.ParseFloat(s, 64)
 		return int(f * float64(mult))
 	},
+}
+
+func scalar(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+// yamlInner is s as JSON string content without the quotes: YAML's
+// double-quoted strings take the same escapes.
+func yamlInner(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b[1 : len(b)-1])
+}
+
+// shellQuote makes s one POSIX shell word.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// oneLine refuses control characters (newlines above all) in a parameter:
+// templates put values on one line of YAML or of a shell command.
+func oneLine(label, s string) error {
+	for _, c := range s {
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return api.BadRequest("%s must be a single line of text", label)
+		}
+	}
+	return nil
 }
 
 func toInt(v any) int {
@@ -213,6 +264,13 @@ func (t *Template) coerce(in map[string]any) (map[string]any, error) {
 				}
 				v = l
 			}
+			if l, ok := v.([]string); ok {
+				for _, s := range l {
+					if err := oneLine(p.Label, s); err != nil {
+						return nil, err
+					}
+				}
+			}
 		case "enum":
 			s := fmt.Sprint(v)
 			if v == nil {
@@ -233,6 +291,9 @@ func (t *Template) coerce(in map[string]any) (map[string]any, error) {
 				v = ""
 			} else {
 				v = fmt.Sprint(v)
+			}
+			if err := oneLine(p.Label, v.(string)); err != nil {
+				return nil, err
 			}
 		}
 		if p.Required && (v == "" || v == nil) {
@@ -525,14 +586,22 @@ func (m *Module) handleDeploy(w http.ResponseWriter, r *http.Request) error {
 	if err := api.Decode(r, &req); err != nil {
 		return err
 	}
-	if m.pods == nil {
-		return api.E(http.StatusServiceUnavailable, "unavailable", "pods module unavailable")
-	}
 	t, rd, err := m.render(req)
 	if err != nil {
 		return err
 	}
+	// The same checks as creating the pod directly: a template (a custom
+	// one, or its parameters) can produce any spec.
 	p := authz.From(r.Context())
+	if !pods.CanCreate(p, rd.Spec.Project, rd.Spec.Environment) {
+		return api.E(http.StatusForbidden, "forbidden", "missing permission %s", pods.ActCreate)
+	}
+	if err := pods.CheckAdvanced(p, nil, rd.Spec.Advanced); err != nil {
+		return err
+	}
+	if m.pods == nil {
+		return api.E(http.StatusServiceUnavailable, "unavailable", "pods module unavailable")
+	}
 	start := len(t.Secrets) == 0
 	rd.Spec.Start = &start
 	pod, err := m.pods.Create(rd.Spec, p.UserID)

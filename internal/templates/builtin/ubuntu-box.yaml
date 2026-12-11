@@ -14,11 +14,11 @@ params:
     options: [container, sandbox]
     default: container
 pod: |
-  isolation: {{ .isolation }}
+  isolation: {{ y .isolation }}
   image: docker.io/library/ubuntu:24.04
   memoryMB: 2048
   workingDir: /root
-  command: ["/bin/sh", "-c", "if [ ! -f /var/lib/cloudify-ready ]; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y {{ join .packages " " }} && touch /var/lib/cloudify-ready; fi; exec sleep infinity"]
+  command: ["/bin/sh", "-c", "if [ ! -f /var/lib/cloudify-ready ]; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y -- {{ shq .packages }} && touch /var/lib/cloudify-ready; fi; exec sleep infinity"]
   volumes:
     - name: home
       path: /root

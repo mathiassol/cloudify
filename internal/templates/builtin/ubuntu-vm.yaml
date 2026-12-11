@@ -23,7 +23,7 @@ params:
     default: 20
 pod: |
   isolation: vm
-  image: {{ .image }}
+  image: {{ y .image }}
   cpu: {{ .cpu }}
   memoryMB: {{ .memoryMB }}
   diskGB: {{ .diskGB }}

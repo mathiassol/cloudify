@@ -93,6 +93,22 @@ func checkDelegation(p *authz.Principal, gs []authz.Grant) error {
 	return nil
 }
 
+// checkTarget refuses taking over or locking out an account that holds
+// permissions the caller does not: setting its password or resetting its
+// 2FA would let the caller sign in as it, and disabling or deleting it
+// would let them remove someone above them.
+func (m *Module) checkTarget(p *authz.Principal, u *User, what string) error {
+	if u.Owner && !p.Owner {
+		return api.E(http.StatusForbidden, "forbidden", "only an owner can %s an owner account", what)
+	}
+	for _, g := range m.effectiveGrants(u) {
+		if !p.Can(g.Action, g.Resource) {
+			return api.E(http.StatusForbidden, "forbidden", "you cannot %s %s: they hold %s on %s, which you do not", what, u.Username, g.Action, g.Resource)
+		}
+	}
+	return nil
+}
+
 func (m *Module) checkRoleDelegation(p *authz.Principal, roleIDs []string) error {
 	for _, rid := range roleIDs {
 		role, ok, _ := m.roles.Get(rid)
@@ -189,6 +205,15 @@ func (m *Module) handleUserPatch(w http.ResponseWriter, r *http.Request) error {
 		if u.ID == p.UserID && *in.Disabled {
 			return api.BadRequest("you cannot disable yourself")
 		}
+		if *in.Disabled != u.Disabled {
+			what := "enable"
+			if *in.Disabled {
+				what = "disable"
+			}
+			if err := m.checkTarget(p, &u, what); err != nil {
+				return err
+			}
+		}
 		fields["disabled"] = *in.Disabled
 	}
 	if in.Require2FA != nil {
@@ -240,6 +265,9 @@ func (m *Module) handleUserDelete(w http.ResponseWriter, r *http.Request) error 
 	if u.ID == p.UserID {
 		return api.BadRequest("you cannot delete yourself")
 	}
+	if err := m.checkTarget(p, &u, "delete"); err != nil {
+		return err
+	}
 	m.revokeSessions(u.ID, "")
 	if l, _ := m.pats.FindBy("userId", u.ID); l != nil {
 		for _, t := range l {
@@ -271,8 +299,8 @@ func (m *Module) handleUserSetPassword(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return api.ErrNotFound
 	}
-	if u.Owner && !p.Owner {
-		return api.E(http.StatusForbidden, "forbidden", "only the owner can change the owner password")
+	if err := m.checkTarget(p, &u, "set the password of"); err != nil {
+		return err
 	}
 	if err := ValidatePassword(in.Password); err != nil {
 		return err
@@ -292,8 +320,8 @@ func (m *Module) handleUserReset2FA(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return api.ErrNotFound
 	}
-	if u.Owner && !p.Owner {
-		return api.E(http.StatusForbidden, "forbidden", "only the owner can reset the owner's 2FA")
+	if err := m.checkTarget(p, &u, "reset the two-factor sign-in of"); err != nil {
+		return err
 	}
 	if err := m.users.Patch(u.ID, map[string]any{"totpSealed": nil, "totpPending": nil, "recovery": nil}); err != nil {
 		return err

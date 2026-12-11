@@ -27,7 +27,7 @@ endpoints:
     label: Database
     optional: true
 pod: |
-  image: docker.io/library/postgres:{{ .version }}
+  image: {{ y (print "docker.io/library/postgres:" .version) }}
   memoryMB: 1024
   env:
     POSTGRES_DB: {{ y .database }}

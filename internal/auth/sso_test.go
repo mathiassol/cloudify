@@ -240,6 +240,45 @@ func TestSSOOpenIDConnect(t *testing.T) {
 	if st, _ := ac.do("DELETE", "/api/v1/auth/sso/links/kc", nil); st != 400 {
 		t.Fatalf("only sign-in removed: %d (%s)", st, alice.ID)
 	}
+
+	// Saving the provider unchanged keeps the links.
+	if st, out := oc.do("PUT", "/api/v1/auth/sso/providers/kc", cfg); st != 200 {
+		t.Fatalf("save again: %d %v", st, out)
+	}
+	if u := mustUser(t, e, carol.ID); u.SSO["kc"] != "carol-9" {
+		t.Fatalf("link lost on an unchanged save: %v", u.SSO)
+	}
+	// Pointing the provider at another identity service drops every link:
+	// that service saying "carol-9" must not open Carol's account.
+	evil := newFakeIdP(t)
+	cfg["issuer"] = evil.srv.URL
+	if st, out := oc.do("PUT", "/api/v1/auth/sso/providers/kc", cfg); st != 200 {
+		t.Fatalf("change issuer: %d %v", st, out)
+	}
+	if u := mustUser(t, e, carol.ID); len(u.SSO) != 0 {
+		t.Fatalf("link kept after the issuer changed: %v", u.SSO)
+	}
+	if u := mustUser(t, e, alice.ID); len(u.SSO) != 0 {
+		t.Fatalf("alice's link kept after the issuer changed: %v", u.SSO)
+	}
+	evil.as(map[string]any{"sub": "carol-9", "groups": []string{}})
+	if st, body := get(t, e.browser(), e.srv.URL+"/api/v1/auth/sso/kc/start"); st != 403 || !strings.Contains(body, "no Cloudify account is linked") {
+		t.Fatalf("replayed subject let in: %d %s", st, body)
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	for _, n := range []string{"//evil.example/x", "https://evil.example", "/\\evil", "/\t/evil.example", "/\n/evil.example",
+		"/\r/evil.example", "/x\\y", "", "evil", "/\x00", "javascript:alert(1)"} {
+		if got := safeNext(n); got != "/" {
+			t.Errorf("safeNext(%q) = %q", n, got)
+		}
+	}
+	for _, n := range []string{"/", "/pods", "/pods/web?tab=logs", "/account?linked=kc#x"} {
+		if got := safeNext(n); got != n {
+			t.Errorf("safeNext(%q) = %q", n, got)
+		}
+	}
 }
 
 func (e *env) httpGetWith(c *http.Client, path string) (int, string) {

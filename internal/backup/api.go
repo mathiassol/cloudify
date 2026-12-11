@@ -16,6 +16,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/ids"
 	"github.com/mathiassol/cloudify/internal/pods"
+	"github.com/mathiassol/cloudify/internal/recovery"
 )
 
 func podRes(r *http.Request) string { return "pod:" + chi.URLParam(r, "id") }
@@ -212,6 +213,19 @@ func (m *Module) handleCreateDest(w http.ResponseWriter, r *http.Request) error 
 	if err := in.validate(); err != nil {
 		return err
 	}
+	// The daily cluster recovery file (cluster keys included) is sealed with
+	// the destination's recovery key, so only an owner may send it somewhere
+	// (the default), or choose a key someone already knows.
+	if in.ClusterState == nil || *in.ClusterState {
+		if err := recovery.OwnerOnly(r, "store the cluster recovery file at a destination (turn cluster state off to add it without)"); err != nil {
+			return err
+		}
+	}
+	if in.Password != "" {
+		if err := recovery.OwnerOnly(r, "connect a destination with an existing recovery key"); err != nil {
+			return err
+		}
+	}
 	d := Destination{ID: ids.New(), Name: in.Name, Type: in.Type, Endpoint: strings.TrimSuffix(in.Endpoint, "/"), Bucket: in.Bucket,
 		Region: in.Region, Host: in.Host, Port: in.Port, User: in.User, Path: in.Path,
 		CreatedAt: m.Now().UTC(), CreatedBy: authz.From(r.Context()).UserID, ClusterState: in.ClusterState}
@@ -270,6 +284,11 @@ func (m *Module) handleUpdateDest(w http.ResponseWriter, r *http.Request) error 
 		d.Name = n
 	}
 	if in.ClusterState != nil {
+		if *in.ClusterState && !d.ClusterStateOn() {
+			if err := recovery.OwnerOnly(r, "store the cluster recovery file at a destination"); err != nil {
+				return err
+			}
+		}
 		d.ClusterState = in.ClusterState
 	}
 	if in.AccessKey != "" || in.SecretKey != "" {
@@ -353,6 +372,12 @@ func (m *Module) handleClusterState(w http.ResponseWriter, r *http.Request) erro
 	if !ok {
 		return api.ErrNotFound
 	}
+	if err := recovery.OwnerOnly(r, "store the cluster recovery file"); err != nil {
+		return err
+	}
+	if !d.ClusterStateOn() {
+		return api.BadRequest("cluster state is off for %s", d.Name)
+	}
 	if !d.Ready {
 		return api.BadRequest("%s is not connected yet", d.Name)
 	}
@@ -369,6 +394,11 @@ func (m *Module) handleRecoveryKey(w http.ResponseWriter, r *http.Request) error
 	d, ok, _ := m.dests.Get(chi.URLParam(r, "dest"))
 	if !ok {
 		return api.ErrNotFound
+	}
+	// The key decrypts the cluster recovery files stored there (or stored
+	// there later, once cluster state is turned on).
+	if err := recovery.OwnerOnly(r, "reveal a recovery key"); err != nil {
+		return err
 	}
 	sec, err := m.secret(d)
 	if err != nil {

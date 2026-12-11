@@ -130,7 +130,9 @@ func (c *Core) Init() error {
 
 func (c *Core) buildRouter() chi.Router {
 	r := chi.NewRouter()
-	r.Use(middleware.RealIP, middleware.Recoverer, securityHeaders)
+	// No RealIP: it believes X-Forwarded-For from anyone. api.ClientIP
+	// believes those headers only from a local or cluster proxy.
+	r.Use(middleware.Recoverer, securityHeaders)
 	r.Route("/api/v1", func(api chi.Router) {
 		api.NotFound(jsonNotFound)
 		api.MethodNotAllowed(jsonMethodNotAllowed)

@@ -277,16 +277,9 @@ func (m *Module) approvalGate(r *http.Request, jt *JoinToken, req JoinRequest) e
 	}
 }
 
-func requestIP(r *http.Request) string {
-	if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
-		return ip
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return strings.Trim(host, "[]")
-}
+// requestIP is shown when approving a join: it must not be what the joining
+// machine claims in a header.
+func requestIP(r *http.Request) string { return api.ClientIP(r) }
 
 // ProvisionScript is the provider setup script: a POSIX sh script that
 // installs a one-shot first-boot service which waits for the network,
@@ -305,13 +298,17 @@ mkdir -p /etc/cloudify /usr/local/sbin /etc/systemd/system/multi-user.target.wan
 (umask 077; echo %[2]s > /etc/cloudify/setup-url)
 cat > /usr/local/sbin/cloudify-setup <<'RUN'
 #!/bin/sh
+# The log is for root only and never shows the setup URL's token.
+(umask 077; touch /var/log/cloudify-setup.log)
+chmod 0600 /var/log/cloudify-setup.log
 exec >>/var/log/cloudify-setup.log 2>&1
 echo "== $(date) Cloudify setup"
 [ -s /etc/cloudify/cloudifyd.json ] && { echo "already set up"; exit 0; }
 url=$(cat /etc/cloudify/setup-url)
+shown="${url%%/join/*}/join/..."
 if ! command -v curl >/dev/null 2>&1; then
   if command -v wget >/dev/null 2>&1; then
-    until wget -q -O /root/cloudify-join.sh "$url"; do echo "waiting for $url"; sleep 15; done
+    until wget -q -O /root/cloudify-join.sh "$url"; do echo "waiting for $shown"; sleep 15; done
   fi
   [ -s /root/cloudify-join.sh ] || DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q curl || { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q curl; }
 fi
@@ -319,7 +316,7 @@ until [ -s /root/cloudify-join.sh ] || curl -fsS --retry 3 -o /root/cloudify-joi
   # 410: the script was revoked, used up or expired. Retrying cannot help.
   code=$(curl -s -o /dev/null -w '%%{http_code}' "$url" || true)
   [ "$code" = 410 ] && { echo "this setup script is no longer valid; create a new one in the console"; systemctl disable cloudify-setup.service >/dev/null 2>&1; exit 0; }
-  echo "waiting for $url"; sleep 15
+  echo "waiting for $shown"; sleep 15
 done
 if ! bash /root/cloudify-join.sh; then
   if tail -n 20 /var/log/cloudify-setup.log | grep -qiE 'denied|invalid, used or expired'; then
