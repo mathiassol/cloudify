@@ -417,6 +417,42 @@ func TestTokensCannotChangeSignIn(t *testing.T) {
 	enrollTOTP(t, b)
 }
 
+// users.manage must not take over or lock out an account that holds more.
+func TestUsersManageCannotTakeOverMorePrivileged(t *testing.T) {
+	e := newEnv(t)
+	_ = e.m.roles.Put("admins", Role{ID: "admins", Name: "admins", Grants: []authz.Grant{{Action: "*", Resource: "*"}}})
+	admin, _ := e.m.CreateUser(CreateUserInput{Username: "admin", Password: "0123456789ab", Roles: []string{"admins"}})
+	peer, _ := e.m.CreateUser(CreateUserInput{Username: "peer", Password: "0123456789ab", Grants: []authz.Grant{{Action: "pods.view", Resource: "*"}}})
+	e.m.CreateUser(CreateUserInput{Username: "mgr", Password: "0123456789ab", Grants: []authz.Grant{{Action: "users.manage", Resource: "*"}, {Action: "pods.view", Resource: "*"}}})
+	c := e.client()
+	if st, out := c.do("POST", "/api/v1/auth/login", map[string]any{"username": "mgr", "password": "0123456789ab"}); st != 200 {
+		t.Fatalf("login: %d %v", st, out)
+	}
+	for _, x := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/api/v1/users/" + admin.ID + "/password", map[string]any{"password": "taken-over-now"}},
+		{"POST", "/api/v1/users/" + admin.ID + "/reset-2fa", nil},
+		{"PATCH", "/api/v1/users/" + admin.ID, map[string]any{"disabled": true}},
+		{"DELETE", "/api/v1/users/" + admin.ID, nil},
+	} {
+		if st, out := c.do(x.method, x.path, x.body); st != 403 {
+			t.Errorf("%s %s: %d %v", x.method, x.path, st, out)
+		}
+	}
+	if u := mustUser(t, e, admin.ID); u.Disabled || !CheckPassword(u.PasswordHash, "0123456789ab") {
+		t.Fatal("admin account changed")
+	}
+	// Someone who holds no more than the manager stays manageable.
+	if st, out := c.do("POST", "/api/v1/users/"+peer.ID+"/password", map[string]any{"password": "a-new-password"}); st != 200 {
+		t.Fatalf("peer password: %d %v", st, out)
+	}
+	if st, out := c.do("PATCH", "/api/v1/users/"+peer.ID, map[string]any{"disabled": true}); st != 200 {
+		t.Fatalf("peer disable: %d %v", st, out)
+	}
+}
+
 func mustURL(s string) *url.URL {
 	u, err := url.Parse(s)
 	if err != nil {
