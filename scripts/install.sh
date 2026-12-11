@@ -123,6 +123,21 @@ mkdir -p "$DATA"
 FREE_GB=$(df -Pk "$DATA" | awk 'NR==2 {print int($4/1048576)}')
 [ "$FREE_GB" -ge 3 ] || fail "at least 3 GB of free disk space is needed in $DATA (found ${FREE_GB} GB)"
 ok "$(nproc) CPU threads, $((MEM_MB/1024)) GB RAM, ${FREE_GB} GB free disk"
+# Pod memory limits need the cgroup v2 memory controller. Raspberry Pi OS
+# (and some other boards) ship with it switched off.
+if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
+  if ! grep -qw memory /sys/fs/cgroup/cgroup.controllers; then
+    CMDLINE=/boot/firmware/cmdline.txt; [ -f "$CMDLINE" ] || CMDLINE=/boot/cmdline.txt
+    if [ -f "$CMDLINE" ]; then
+      fail "the kernel's memory controller is off (Raspberry Pi OS does this). Add ' cgroup_memory=1 cgroup_enable=memory' to the end of the line in $CMDLINE, reboot, and run this again"
+    fi
+    fail "the kernel's memory controller is off: boot with cgroup_enable=memory, then run this again"
+  fi
+else
+  fail "this system does not use cgroup v2 (/sys/fs/cgroup/cgroup.controllers is missing); Ubuntu 22.04+ and Debian 12+ use it by default"
+fi
+PAGE=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+[ "$PAGE" = 4096 ] || info "this kernel uses ${PAGE}-byte memory pages: some images (older jemalloc builds) fail to start. On a Raspberry Pi 5, kernel=kernel8.img in config.txt switches to 4K pages"
 if [ -e /dev/kvm ] || grep -qE 'vmx|svm' /proc/cpuinfo; then ok "hardware virtualization available (VM pods)"; else info "no hardware virtualization: VM pods disabled, containers work"; fi
 if [ -s /etc/cloudify/cloudifyd.json ] && [ "${CLOUDIFY_FORCE:-}" != 1 ]; then
   CUR=$(cloudifyd version 2>/dev/null | awk '{print $2}')
