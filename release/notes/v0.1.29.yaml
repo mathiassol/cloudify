@@ -1,0 +1,30 @@
+priority: high
+security: true
+summary: Security release - fixes found by code scanning (a database backup that could reach server files, path checks, VM host keys) and updates that work behind shared addresses.
+notes: |
+  **Security.** GitHub code scanning is now on for Cloudify; its first run and the review of each
+  finding led to these fixes. Update soon.
+
+  - Point-in-time backups of MySQL/MariaDB pods copied the database's change logs by the names the
+    database reported. A pod's owner could use that to make Cloudify read or overwrite files on the
+    server. Change logs are now plain file names, copied only inside the pod's own folders.
+  - Names that become folders (pods, snapshots, volumes, restores, log downloads, moves between
+    servers) are checked where they are used, so a crafted name from a request or another server
+    cannot reach outside Cloudify's folders.
+  - The VM terminal remembers each VM's SSH host key from the first login and refuses a different
+    one, so nothing else on the pod network can pose as the VM. Recreating the VM's disk resets it.
+  - Server-to-server TLS checks the cluster's certificate chain on every connection, including
+    resumed ones.
+
+  **Also fixed**
+  - Updates work when GitHub's API limit is reached (60 requests an hour per address, common
+    behind shared addresses): the latest release, or the one asked for, comes straight from its
+    downloads, with the signature checked as before.
+  - Docker adoption copied files for a pod named with capitals (`Web`) into the wrong folder, so
+    the pod started without its data.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
+  extraDowntimeSeconds: 0
+  notes: "Pods keep running."
