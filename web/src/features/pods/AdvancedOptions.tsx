@@ -18,6 +18,7 @@ export function advancedSummary(a?: AdvancedOptions): string[] {
   if (a.extraHosts?.length) out.push('extra hosts')
   if (a.readOnlyRootFS) out.push('read-only root')
   if (a.init) out.push('init')
+  if (a.seccompUnconfined) out.push('no seccomp')
   return out
 }
 
@@ -117,6 +118,12 @@ export function AdvancedOptionsEditor({ value, onChange }: { value?: AdvancedOpt
             onChange={(v) => set('privileged', v || undefined)}
             label="Privileged"
             description="Every capability and every host device. Avoid unless the app's documentation asks for it."
+          />
+          <Switch
+            checked={!!a.seccompUnconfined}
+            onChange={(v) => set('seccompUnconfined', v || undefined)}
+            label="No seccomp filter"
+            description="Turns off the system call filter Docker also applies by default. Only for apps that fail with it, such as some sandboxes and debuggers."
           />
           <Switch
             checked={!!a.readOnlyRootFS}

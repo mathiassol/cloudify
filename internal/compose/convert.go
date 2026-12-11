@@ -560,6 +560,14 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 		// Options that reach into the server (advanced, need their own permission).
 		adv := &rt.Advanced{Privileged: s.Privileged, CapAdd: s.CapAdd, CapDrop: s.CapDrop, ReadOnlyRootFS: s.ReadOnly,
 			Init: s.Init != nil && *s.Init, HostNetwork: s.NetworkMode == "host"}
+		var otherSecOpts bool
+		for _, o := range s.SecurityOpt {
+			if o == "seccomp=unconfined" || o == "seccomp:unconfined" {
+				adv.SeccompUnconfined = true
+			} else {
+				otherSecOpts = true
+			}
+		}
 		for _, d := range s.Devices {
 			dev, target, perms := d.Source, d.Target, d.Permissions
 			if target == "" {
@@ -668,8 +676,8 @@ func Convert(proj *types.Project, dir, project, env string, src Source) (*Plan, 
 				}
 			}
 		}
-		if len(s.SecurityOpt) > 0 || s.Pid == "host" || s.Ipc == "host" {
-			note("security options and host pid/ipc are ignored")
+		if otherSecOpts || s.Pid == "host" || s.Ipc == "host" {
+			note("security options other than seccomp=unconfined, and host pid/ipc, are ignored")
 		}
 		if s.ShmSize > 0 {
 			spec.ShmMB = int(s.ShmSize >> 20)

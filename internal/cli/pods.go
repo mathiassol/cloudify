@@ -139,6 +139,7 @@ type specFlags struct {
 	spread                                                        string
 	// Advanced container options (need the pods.advanced permission).
 	privileged, hostNetwork, readOnly, init              bool
+	seccompUnconfined                                    bool
 	capAdd, capDrop, devices, sysctls, ulimits, addHosts []string
 	gpus                                                 string
 }
@@ -173,6 +174,7 @@ func (f *specFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.health, "health", "", "health check: http:PORT/PATH, tcp:PORT, cmd:COMMAND or off (see: cloudify pods health)")
 	// Advanced options: they weaken isolation, so they need their own permission.
 	cmd.Flags().BoolVar(&f.privileged, "privileged", false, "advanced: every capability and all host devices")
+	cmd.Flags().BoolVar(&f.seccompUnconfined, "seccomp-unconfined", false, "advanced: no seccomp filter (for apps that need system calls Docker's default profile blocks)")
 	cmd.Flags().BoolVar(&f.hostNetwork, "host-network", false, "advanced: use the server's network instead of a private one")
 	cmd.Flags().StringArrayVar(&f.capAdd, "cap-add", nil, "advanced: add a Linux capability, e.g. NET_ADMIN (repeatable)")
 	cmd.Flags().StringArrayVar(&f.capDrop, "cap-drop", nil, "advanced: drop a Linux capability, or ALL (repeatable)")
@@ -206,6 +208,7 @@ func (f *specFlags) advanced(cmd *cobra.Command, spec map[string]any) error {
 	set("add-host", "extraHosts", f.addHosts)
 	set("read-only", "readOnlyRootFS", f.readOnly)
 	set("init", "init", f.init)
+	set("seccomp-unconfined", "seccompUnconfined", f.seccompUnconfined)
 	if cmd.Flags().Changed("sysctl") {
 		m := map[string]string{}
 		for _, kv := range f.sysctls {

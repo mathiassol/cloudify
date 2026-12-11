@@ -263,6 +263,7 @@ services:
     read_only: true
     cap_add: [net_admin, CAP_NET_RAW]
     devices: ["/dev/ttyUSB0:/dev/ttyACM0:rw"]
+    security_opt: ["seccomp:unconfined"]
 `})
 	byService := map[string]Planned{}
 	for _, pp := range p.Pods {
@@ -277,7 +278,7 @@ services:
 	h := byService["homeassistant"]
 	a := h.Spec.Advanced
 	if a == nil || !a.HostNetwork || !a.Privileged || !a.ReadOnlyRootFS || strings.Join(a.CapAdd, ",") != "NET_ADMIN,NET_RAW" ||
-		a.Devices[0] != "/dev/ttyUSB0:/dev/ttyACM0:rw" {
+		a.Devices[0] != "/dev/ttyUSB0:/dev/ttyACM0:rw" || !a.SeccompUnconfined {
 		t.Fatalf("home assistant: %+v", a)
 	}
 	if h.Spec.Project != "" || len(h.Spec.Aliases) != 0 {

@@ -33,6 +33,7 @@ export interface AdvancedOptions {
   extraHosts?: string[]
   readOnlyRootFS?: boolean
   init?: boolean
+  seccompUnconfined?: boolean
 }
 
 /** Runtime fields the forms do not edit but must keep on save. */
