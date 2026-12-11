@@ -169,6 +169,9 @@ func parseDotEnv(s string) map[string]string {
 
 // Load reads a compose file (with its .env and files) in a scratch folder.
 func Load(ctx context.Context, name string, src Source) (*types.Project, string, func(), error) {
+	if err := checkSources(src); err != nil {
+		return nil, "", func() {}, err
+	}
 	dir, err := os.MkdirTemp("", "cloudify-compose-")
 	if err != nil {
 		return nil, "", func() {}, err
@@ -218,7 +221,9 @@ func Load(ctx context.Context, name string, src Source) (*types.Project, string,
 		envList = append(envList, k+"="+v)
 	}
 	opts, err := cli.NewProjectOptions([]string{filepath.Join(dir, "compose.yaml")},
-		cli.WithWorkingDirectory(dir), cli.WithName(name), cli.WithEnv(envList), cli.WithProfiles(src.Profiles), cli.WithResolvedPaths(true))
+		cli.WithWorkingDirectory(dir), cli.WithName(name), cli.WithEnv(envList), cli.WithProfiles(src.Profiles), cli.WithResolvedPaths(true),
+		// env_file and label_file are read below, once their paths are checked.
+		cli.WithoutEnvironmentResolution, cli.WithoutLabelsResolution)
 	if err != nil {
 		cleanup()
 		return nil, "", func() {}, err
@@ -229,6 +234,10 @@ func Load(ctx context.Context, name string, src Source) (*types.Project, string,
 	if err != nil {
 		cleanup()
 		return nil, "", func() {}, fmt.Errorf("the compose file: %w", err)
+	}
+	if proj, err = resolveFiles(proj, dir); err != nil {
+		cleanup()
+		return nil, "", func() {}, err
 	}
 	return proj, dir, cleanup, nil
 }
