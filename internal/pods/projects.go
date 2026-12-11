@@ -162,7 +162,7 @@ func (m *Module) handleProjects(w http.ResponseWriter, r *http.Request) error {
 		if len(pods) == 0 && !pr.Can(ActCreate, "*") && !m.projectGranted(pr, p) {
 			continue
 		}
-		out = append(out, ProjectView{Project: p, Pods: pods})
+		out = append(out, ProjectView{Project: visibleProject(pr, p, pods), Pods: pods})
 	}
 	api.OK(w, map[string]any{"projects": out})
 	return nil
@@ -178,8 +178,58 @@ func (m *Module) handleProject(w http.ResponseWriter, r *http.Request) error {
 	if len(pods) == 0 && !pr.Can(ActCreate, "*") && !m.projectGranted(pr, p) {
 		return api.ErrNotFound
 	}
-	api.OK(w, map[string]any{"project": ProjectView{Project: p, Pods: pods}})
+	api.OK(w, map[string]any{"project": ProjectView{Project: visibleProject(pr, p, pods), Pods: pods}})
 	return nil
+}
+
+// visibleProject trims a project to the environments the caller may see,
+// with only their variables: a grant on one environment must not show the
+// variables (often secrets) of the others. Whoever has the whole project
+// sees it all.
+func visibleProject(pr *authz.Principal, p Project, pods []View) Project {
+	whole := authz.ProjectResource(p.ID, "")
+	if pr == nil {
+		return Project{ID: p.ID, Name: p.Name}
+	}
+	if pr.Can(ActView, whole) || pr.Can(ActManage, whole) {
+		return p
+	}
+	for _, g := range pr.Grants {
+		if g.Resource != "*" && g.Resource != "" && authz.MatchResource(g.Resource, whole) {
+			return p // some permission on the project itself
+		}
+	}
+	podIn := map[string]bool{}
+	for _, v := range pods {
+		podIn[v.Environment] = true
+	}
+	sees := func(env string) bool {
+		res := authz.ProjectResource(p.ID, env)
+		if podIn[env] || pr.Can(ActView, res) || CanCreate(pr, p.ID, env) {
+			return true
+		}
+		for _, g := range pr.Grants {
+			if g.Resource != "*" && g.Resource != "" && authz.MatchResource(g.Resource, res) {
+				return true
+			}
+		}
+		return false
+	}
+	out := p
+	out.Environments, out.Variables = []string{}, map[string]map[string]string{}
+	for _, e := range p.Environments {
+		if sees(e) {
+			out.Environments = append(out.Environments, e)
+			if v, ok := p.Variables[e]; ok {
+				out.Variables[e] = v
+			}
+		}
+	}
+	// Shared variables reach every environment's pods.
+	if v, ok := p.Variables["*"]; ok && len(out.Environments) > 0 {
+		out.Variables["*"] = v
+	}
+	return out
 }
 
 // projectGranted reports whether the caller holds any permission on the
