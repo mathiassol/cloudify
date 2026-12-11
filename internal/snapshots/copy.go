@@ -84,7 +84,11 @@ func (m *Module) CopyData(ctx context.Context, src, dst string) error {
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return err
 	}
-	if err := extract(m.path(src, s.ID), base); err != nil {
+	archive, err := m.path(src, s.ID)
+	if err != nil {
+		return err
+	}
+	if err := extract(archive, base); err != nil {
 		return fmt.Errorf("unpack: %w", err)
 	}
 	m.log.Info("pod data copied", "from", src, "to", dst, "bytes", s.Size)

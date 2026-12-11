@@ -117,7 +117,17 @@ func (m *Module) lock(pod string) *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
-func (m *Module) path(pod, id string) string { return filepath.Join(m.dir, pod, id+".tar.zst") }
+// path is where a snapshot archive is kept. Pod and id also arrive from
+// peers and from records, so both must be names (as every pod and snapshot
+// id is): nothing else may lead the path out of the snapshot folder.
+func (m *Module) path(pod, id string) (string, error) {
+	if !api.ValidName(pod) || !api.ValidName(id) {
+		return "", errBadSnapshot
+	}
+	return filepath.Join(m.dir, pod, id+".tar.zst"), nil
+}
+
+var errBadSnapshot = errors.New("invalid pod name or snapshot id")
 
 // List returns a pod's snapshots, newest first.
 func (m *Module) List(pod string) []Snapshot {
@@ -148,6 +158,9 @@ func (m *Module) TakeLocal(ctx context.Context, podName, reason string, pause bo
 }
 
 func (m *Module) take(ctx context.Context, podName, reason string, replicate, pause bool) (*Snapshot, error) {
+	if !api.ValidName(podName) {
+		return nil, api.ErrNotFound // no pod has such a name
+	}
 	p, ok := m.pods.Get(podName)
 	if !ok {
 		return nil, api.ErrNotFound
@@ -159,7 +172,10 @@ func (m *Module) take(ctx context.Context, podName, reason string, replicate, pa
 	lk.Lock()
 	defer lk.Unlock()
 	id := ids.Sortable()
-	dst := m.path(podName, id)
+	dst, err := m.path(podName, id)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return nil, err
 	}
@@ -368,7 +384,11 @@ func (m *Module) replicate(ctx context.Context, s *Snapshot, n int) {
 		if node.ID == m.c.NodeID || node.Removed || !m.cluster.Connected(node.ID) {
 			continue
 		}
-		f, err := os.Open(m.path(s.Pod, s.ID))
+		p, err := m.path(s.Pod, s.ID)
+		if err != nil {
+			return
+		}
+		f, err := os.Open(p)
 		if err != nil {
 			return
 		}
@@ -403,7 +423,9 @@ func (m *Module) prune(ctx context.Context, pod string, keep int) {
 func (m *Module) deleteSnapshot(ctx context.Context, s Snapshot) {
 	for _, loc := range s.Locations {
 		if loc == m.c.NodeID {
-			_ = os.Remove(m.path(s.Pod, s.ID))
+			if p, err := m.path(s.Pod, s.ID); err == nil {
+				_ = os.Remove(p)
+			}
 		} else if m.cluster != nil {
 			if resp, err := m.cluster.PeerDo(ctx, loc, http.MethodDelete, "/peer/snapshots/"+s.ID+"?pod="+s.Pod, nil); err == nil {
 				resp.Body.Close()
@@ -487,13 +509,26 @@ func (m *Module) Restore(ctx context.Context, snapID string) (*pods.Pod, error) 
 // stopping the pod first when it runs here (an in-place restore).
 func (m *Module) prepare(ctx context.Context, s Snapshot) (pods.Pod, error) {
 	var spec pods.Pod
+	// The record may come from the server a pod moves from: its names lead
+	// into this server's folders, so they must be names.
+	if !api.ValidName(s.Pod) || !api.ValidName(s.ID) {
+		return spec, errBadSnapshot
+	}
+	if err := json.Unmarshal(s.Spec, &spec); err != nil {
+		return spec, err
+	}
+	if spec.Name != s.Pod {
+		return spec, fmt.Errorf("snapshot %s holds the spec of %q, not of %s", s.ID, spec.Name, s.Pod)
+	}
+	for _, v := range spec.Volumes {
+		if v.From == "" && !api.ValidName(v.Name) {
+			return spec, fmt.Errorf("snapshot %s: invalid volume name %q", s.ID, v.Name)
+		}
+	}
 	lk := m.lock(s.Pod)
 	lk.Lock()
 	defer lk.Unlock()
 	if err := m.ensureLocal(ctx, &s); err != nil {
-		return spec, err
-	}
-	if err := json.Unmarshal(s.Spec, &spec); err != nil {
 		return spec, err
 	}
 	cur, exists := m.pods.Get(s.Pod)
@@ -505,14 +540,18 @@ func (m *Module) prepare(ctx context.Context, s Snapshot) (pods.Pod, error) {
 	}
 	base := filepath.Join(m.podDir, s.Pod)
 	for _, v := range spec.Volumes {
-		if v.From == "" {
+		if v.From == "" && api.ValidName(v.Name) { // checked above; kept next to the removal
 			_ = os.RemoveAll(filepath.Join(base, "volumes", v.Name))
 		}
 	}
 	if s.Isolation == rt.IsolationVM {
 		_ = os.Remove(filepath.Join(base, "vm", "disk.qcow2"))
 	}
-	if err := extract(m.path(s.Pod, s.ID), base); err != nil {
+	archive, err := m.path(s.Pod, s.ID)
+	if err != nil {
+		return spec, err
+	}
+	if err := extract(archive, base); err != nil {
 		return spec, fmt.Errorf("extract: %w", err)
 	}
 	for _, raw := range s.Secrets {
@@ -556,7 +595,10 @@ func (m *Module) pullHistory(ctx context.Context, pod, from string) {
 
 // ensureLocal fetches the archive from a peer if this node lacks a copy.
 func (m *Module) ensureLocal(ctx context.Context, s *Snapshot) error {
-	p := m.path(s.Pod, s.ID)
+	p, err := m.path(s.Pod, s.ID)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(p); err == nil {
 		return nil
 	}
@@ -838,12 +880,11 @@ func (m *Module) PeerRoutes(r chi.Router) {
 	m.replicaPeerRoutes(r)
 	m.failoverPeerRoutes(r)
 	r.Put("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		pod := r.URL.Query().Get("pod")
-		if !api.ValidName(pod) || !api.ValidName(chi.URLParam(r, "id")) {
+		p, err := m.path(r.URL.Query().Get("pod"), chi.URLParam(r, "id"))
+		if err != nil {
 			http.Error(w, "bad pod", 400)
 			return
 		}
-		p := m.path(pod, chi.URLParam(r, "id"))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -855,17 +896,17 @@ func (m *Module) PeerRoutes(r chi.Router) {
 		w.WriteHeader(http.StatusOK)
 	})
 	r.Get("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		pod := r.URL.Query().Get("pod")
-		if !api.ValidName(pod) || !api.ValidName(chi.URLParam(r, "id")) {
+		p, err := m.path(r.URL.Query().Get("pod"), chi.URLParam(r, "id"))
+		if err != nil {
 			http.Error(w, "bad pod", 400)
 			return
 		}
-		http.ServeFile(w, r, m.path(pod, chi.URLParam(r, "id")))
+		http.ServeFile(w, r, p)
 	})
 	r.Delete("/peer/snapshots/{id}", func(w http.ResponseWriter, r *http.Request) {
-		pod := r.URL.Query().Get("pod")
-		if api.ValidName(pod) {
-			_ = os.Remove(m.path(pod, chi.URLParam(r, "id")))
+		// Answers OK either way, as before: the caller only cleans up.
+		if p, err := m.path(r.URL.Query().Get("pod"), chi.URLParam(r, "id")); err == nil {
+			_ = os.Remove(p)
 		}
 		w.WriteHeader(http.StatusOK)
 	})
