@@ -71,7 +71,7 @@ type Module struct {
 	Builds *builds.Module
 }
 
-func New() *Module { return &Module{HTTP: &http.Client{Timeout: 60 * time.Second}} }
+func New() *Module { return &Module{HTTP: newHTTPClient(60 * time.Second)} }
 
 func (m *Module) Name() string { return "migrate" }
 
@@ -241,7 +241,7 @@ func (m *Module) fetch(ctx context.Context, url string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("%s answered %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("the address answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }

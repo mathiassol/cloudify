@@ -32,6 +32,9 @@ func (m *Module) syncAccess(ctx context.Context, ep *Endpoint) error {
 	if ep.Kind != KindHTTP {
 		return api.BadRequest("Cloudflare Access works for HTTP endpoints")
 	}
+	if ep.Mode == ModeDirect {
+		return errAccessDirect
+	}
 	if ep.ZoneID == "" || !m.Configured() {
 		return api.BadRequest("Cloudflare Access needs the endpoint to be served through Cloudflare")
 	}

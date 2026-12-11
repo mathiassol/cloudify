@@ -56,6 +56,7 @@ func TestNormalize(t *testing.T) {
 	ok := []Repo{
 		{ID: "web", URL: "https://github.com/me/web"},
 		{ID: "web", URL: "git@github.com:me/web.git", Auth: AuthSSH},
+		{ID: "web", URL: "ssh://git@git.example.com:2222/me/web.git", Auth: AuthSSH},
 		{ID: "web", URL: "https://gitlab.com/me/web", Auth: AuthToken, Branch: "release/1.2", Path: "deploy/Dockerfile"},
 	}
 	for _, r := range ok {
@@ -68,6 +69,12 @@ func TestNormalize(t *testing.T) {
 		{ID: "web", URL: "https://user:pw@github.com/me/web"},
 		{ID: "web", URL: "git@github.com:me/web.git"},
 		{ID: "web", URL: "ftp://x/y"},
+		// Not host:path, so go-git would clone a local folder.
+		{ID: "web", URL: "git@x/../../../../etc", Auth: AuthSSH},
+		{ID: "web", URL: "git@/etc", Auth: AuthSSH},
+		{ID: "web", URL: "ssh:///etc", Auth: AuthSSH},
+		{ID: "web", URL: "file:///etc", Auth: AuthSSH},
+		{ID: "web", URL: "https:///etc"},
 		{ID: "web", URL: "https://github.com/me/web", Path: "../etc/passwd"},
 		{ID: "web", URL: "https://github.com/me/web", Kind: "magic"},
 		{ID: "web", URL: "https://github.com/me/web", Branch: "a b"},

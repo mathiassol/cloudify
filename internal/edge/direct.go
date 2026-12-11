@@ -235,12 +235,16 @@ func (m *Module) stopDirect() {
 	}
 }
 
-// hostExact reports whether a hostname has an HTTP endpoint of its own.
+// hostExact reports whether a hostname has a direct HTTP endpoint of its own.
 func (m *Module) hostExact(host string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, ok := m.byHost[host]
-	return ok
+	for _, e := range m.byHost[host] {
+		if e.Mode == ModeDirect {
+			return true
+		}
+	}
+	return false
 }
 
 // hostServed reports whether a hostname belongs to an HTTP endpoint.
@@ -262,7 +266,9 @@ func (m *Module) serveDirect(w http.ResponseWriter, r *http.Request) {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	if ep, ok := m.route(host, r.URL.Path); ok {
+	// Only direct endpoints: tunnel ones may rely on Cloudflare (Access, the
+	// WAF) that a request here would skip. The console is not served here.
+	if ep, ok := m.routeMode(host, r.URL.Path, true); ok {
 		m.serveEndpoint(w, r, ep)
 		return
 	}

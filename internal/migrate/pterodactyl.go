@@ -58,7 +58,7 @@ func (p *pteroPanel) do(ctx context.Context, key, method, path string, body, out
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("panel %s %s answered %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(b[:min(len(b), 300)])))
+		return answerError("panel "+method+" "+path, resp.StatusCode, b)
 	}
 	if out != nil && len(b) > 0 {
 		return json.Unmarshal(b, out)
@@ -515,11 +515,15 @@ func (p *pteroPanel) copyFiles(ctx context.Context, ident, dir string) (string, 
 	if err := p.get(ctx, p.clientKey, "/api/client/servers/"+ident+"/files/download?file="+url.QueryEscape("/"+archive), &dl); err != nil {
 		return "", err
 	}
+	if u, err := url.Parse(dl.Attributes.URL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", fmt.Errorf("the panel gave no valid download address")
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", dl.Attributes.URL, nil)
 	if err != nil {
 		return "", err
 	}
-	big := &http.Client{Timeout: 6 * time.Hour, Transport: p.http.Transport}
+	big := *p.http // same address checks; a long timeout for big archives
+	big.Timeout = 6 * time.Hour
 	resp, err := big.Do(req)
 	if err != nil {
 		return "", err

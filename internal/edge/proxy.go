@@ -538,12 +538,24 @@ type pendingListener struct{}
 func (pendingListener) Close() error { return nil }
 
 // route finds the HTTP endpoint for a hostname and path: the longest path
-// prefix on the hostname, else on a wildcard covering it.
+// prefix on the hostname, else on a wildcard covering it. The console and
+// relay hostnames never go to an endpoint.
 func (m *Module) route(host, path string) (Endpoint, bool) {
+	return m.routeMode(host, path, false)
+}
+
+// routeMode is route; directOnly limits it to endpoints in direct mode.
+func (m *Module) routeMode(host, path string, directOnly bool) (Endpoint, bool) {
+	if m.reservedHost(host, m.Settings()) {
+		return Endpoint{}, false
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	pick := func(l []Endpoint) (Endpoint, bool) {
 		for _, e := range l {
+			if directOnly && e.Mode != ModeDirect {
+				continue
+			}
 			if matchPath(e.Path, path) {
 				return e, true
 			}

@@ -105,7 +105,7 @@ func (c *platformClient) do(ctx context.Context, method, path string, body, out 
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("%s %s answered %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(b[:min(len(b), 300)])))
+		return answerError(method+" "+path, resp.StatusCode, b)
 	}
 	if out != nil && len(b) > 0 {
 		return json.Unmarshal(b, out)

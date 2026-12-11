@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/store"
 )
@@ -60,7 +61,8 @@ func (e *env) get(t *testing.T, host, path string, mod func(*http.Request)) answ
 func TestEndpointOptions(t *testing.T) {
 	e := newEnv(t)
 	e.configure(t)
-	ctx := context.Background()
+	// The owner: several pods share a hostname below.
+	ctx := authz.With(context.Background(), &authz.Principal{UserID: "u", Owner: true})
 	web, api := e.app(t, "web"), e.app(t, "api")
 	mk := func(in CreateInput) *Endpoint {
 		t.Helper()
