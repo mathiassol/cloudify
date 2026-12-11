@@ -1,0 +1,64 @@
+name: platforms
+
+# Every published release, on every supported OS: installs the previous
+# release from GitHub, then updates it to the new one through the real,
+# signed update channel (test/e2e/platforms-e2e.sh, CHANNEL=github).
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      to:
+        description: "Release to verify (e.g. 0.1.28); default: the latest"
+        required: false
+      from:
+        description: "Release to start from; default: the one before"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            distros: "debian12 debian13 ubuntu2204 ubuntu2404"
+            timeout: 120
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            distros: "ubuntu2404 debian13"
+            timeout: 240
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: KVM
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          else
+            echo "no KVM on this runner: the VMs are emulated (slow)"
+          fi
+      - name: Versions
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TO: ${{ inputs.to || github.event.release.tag_name }}
+          FROM: ${{ inputs.from }}
+        run: |
+          all=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 200 --json tagName -q '.[].tagName' | sed 's/^v//' | sort -V)
+          to=${TO#v}; [ -n "$to" ] || to=$(echo "$all" | tail -1)
+          from=${FROM#v}; [ -n "$from" ] || from=$(echo "$all" | awk -v t="$to" '$0 == t {print prev; exit} {prev = $0}')
+          [ -n "$from" ] || { echo "no release before $to"; exit 1; }
+          echo "from=$from" >> "$GITHUB_OUTPUT"; echo "to=$to" >> "$GITHUB_OUTPUT"
+          echo "Verifying $from -> $to"
+      - name: Install, run, reboot and update on each OS
+        run: sudo env CHANNEL=github FROM=${{ steps.v.outputs.from }} TO=${{ steps.v.outputs.to }} ARCH=${{ matrix.arch }} DISTROS="${{ matrix.distros }}" bash test/e2e/platforms-e2e.sh "$PWD"
+      - name: Logs
+        if: always()
+        run: sudo sh -c 'cat /root/cfy-platforms-e2e/results.txt; tail -n 40 /root/cfy-platforms-e2e/install-*.log' || true

@@ -63,3 +63,24 @@ Previous versions stay in `/var/lib/cloudify/versions` (newest 4 + current + pre
 bash test/e2e/build-test-releases.sh   # local channel 0.1.0–0.1.3 (healthy, unhealthy, crashing), test key
 bash test/e2e/update-e2e.sh            # two fresh VMs: rolling update, auto-rollbacks, measured downtime
 ```
+
+## Before every release
+
+Run these in the lab (root on a Linux host with KVM, e.g. WSL2) on the commit you will tag:
+
+```sh
+bash test/e2e/build-test-releases.sh               # add CLOUDIFY_TEST_TARGETS=linux-amd64,linux-arm64 for arm64
+bash test/e2e/platforms-e2e.sh                     # Debian 12/13, Ubuntu 22.04/24.04: install, pods, reboot, update
+ARCH=arm64 DISTROS=ubuntu2404 bash test/e2e/platforms-e2e.sh   # arm64 (emulated on x86: slow)
+bash test/e2e/upgrade-e2e.sh                       # every published release -> this source, with its state
+```
+
+Before a release with big changes, also run the soak test (two hours by default):
+
+```sh
+bash test/e2e/soak-e2e.sh                          # DURATION=<seconds> to change it
+```
+
+After publishing, the `platforms` workflow installs the previous release on every
+supported OS (amd64 and arm64 runners) and updates it to the new one through the real
+signed channel. A failure there means: stop recommending the update and fix it.
