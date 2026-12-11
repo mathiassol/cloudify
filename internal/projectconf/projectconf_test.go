@@ -190,7 +190,7 @@ func TestApplyPermissions(t *testing.T) {
 		t.Fatal("project created without pods.create on everything")
 	}
 	// Pods outside the project are not taken over.
-	_, _ = pm.Create(pods.Spec{Name: "solo", Image: "busybox:1.36"}, "u")
+	_, _ = pm.Create(pods.Spec{Name: "solo", Image: "busybox:1.36"}, owner)
 	f4, _ := Parse([]byte("project: shop\npods:\n  - name: solo\n    image: busybox:1.36\n"))
 	if _, err := m.Apply(ctx, owner, f4, Options{DryRun: true}); err == nil || !strings.Contains(err.Error(), "outside project") {
 		t.Fatalf("pod outside the project: %v", err)

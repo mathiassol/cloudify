@@ -456,9 +456,9 @@ func (m *Module) Apply(ctx context.Context, principal *authz.Principal, f File, 
 	for _, st := range podSteps {
 		var err error
 		if st.create {
-			_, err = m.pods.Create(st.spec, o.By)
+			_, err = m.pods.Create(st.spec, principal)
 		} else {
-			_, _, err = m.pods.Update(st.spec)
+			_, _, err = m.pods.Update(st.spec, principal)
 		}
 		if err != nil {
 			return res, fmt.Errorf("pod %s: %w", st.spec.Name, err)

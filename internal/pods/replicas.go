@@ -2,17 +2,17 @@ package pods
 
 import (
 	"context"
-
 	"encoding/json"
 	"fmt"
-	"github.com/mathiassol/cloudify/internal/api"
-	"github.com/mathiassol/cloudify/internal/pods/rt"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mathiassol/cloudify/internal/api"
+	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/nodes"
+	"github.com/mathiassol/cloudify/internal/pods/rt"
 )
 
 // Replicas: a pod with Replicas > 1 runs extra copies, each a pod of its
@@ -380,14 +380,14 @@ func surgeable(p Pod) bool {
 // volumes keeps serving: a temporary copy with the old settings starts
 // first, the pod restarts with the new ones, the copy follows and goes
 // away. The replica manager drives it, so it survives restarts. Returns
-// whether the pod restarts.
-func (m *Module) UpdateRolling(spec Spec) (*Pod, bool, error) {
+// whether the pod restarts. by is checked as in Update.
+func (m *Module) UpdateRolling(spec Spec, by *authz.Principal) (*Pod, bool, error) {
 	cur, ok := m.Get(spec.Name)
 	if !ok {
 		return nil, false, api.ErrNotFound
 	}
 	if !surgeable(cur) || spec.Replicas > 1 {
-		return m.Update(spec)
+		return m.Update(spec, by)
 	}
 	check := spec
 	if check.Isolation == "" {
@@ -399,10 +399,15 @@ func (m *Module) UpdateRolling(spec Spec) (*Pod, bool, error) {
 	if err := m.checkProject(&check); err != nil {
 		return nil, false, err
 	}
+	inheritSecretScopes(&cur, &check)
+	// Checked now: the pending settings are applied later as Cloudify's own.
+	if err := m.checkSpec(by, &cur, &check); err != nil {
+		return nil, false, err
+	}
 	np := cur
 	check.apply(&np)
 	if !runtimeChanged(&cur, &np) || len(np.Volumes) > 0 {
-		return m.Update(spec)
+		return m.Update(spec, by)
 	}
 	if err := m.checkQuotas(np, &cur); err != nil {
 		return nil, false, err
@@ -433,7 +438,7 @@ func (m *Module) advanceSurge(orig Pod, copies []Pod, now time.Time) bool {
 		// Step 2: the pod takes its new settings (and restarts).
 		spec := *orig.Pending
 		spec.Replicas = 2
-		if _, _, err := m.Update(spec); err != nil {
+		if _, _, err := m.Update(spec, System); err != nil {
 			m.log.Warn("zero-downtime update", "pod", orig.Name, "err", err)
 		}
 		_, _ = m.pods.PatchLive(orig.Name, map[string]any{"pending": nil})

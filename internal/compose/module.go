@@ -356,7 +356,7 @@ func (m *Module) Apply(ctx context.Context, principal *authz.Principal, in Apply
 			spec.Node = "" // never move an existing pod
 			// Services without volumes update without downtime (a temporary
 			// copy serves while they restart); the others restart in place.
-			_, restart, err := m.pods.UpdateRolling(spec)
+			_, restart, err := m.pods.UpdateRolling(spec, principal)
 			if err != nil {
 				return nil, api.E(http.StatusBadRequest, "apply_failed", "updating %s: %s", spec.Name, err.Error())
 			}
@@ -368,7 +368,7 @@ func (m *Module) Apply(ctx context.Context, principal *authz.Principal, in Apply
 		}
 		start := len(pp.DependsOn) == 0
 		spec.Start = &start
-		if _, err := m.pods.Create(spec, principal.UserID); err != nil {
+		if _, err := m.pods.Create(spec, principal); err != nil {
 			return nil, api.E(http.StatusBadRequest, "apply_failed", "creating %s: %s (pods created so far stay; apply again after fixing)", spec.Name, err.Error())
 		}
 		created = append(created, spec.Name)

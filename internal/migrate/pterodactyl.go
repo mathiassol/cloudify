@@ -381,7 +381,7 @@ func (m *Module) handlePteroImport(w http.ResponseWriter, r *http.Request) error
 	}
 	pr := authz.From(r.Context())
 	job := m.newJob("pterodactyl", pr.UserID, names)
-	go m.runPteroImport(context.WithoutCancel(r.Context()), &job, p, chosen, in)
+	go m.runPteroImport(context.WithoutCancel(r.Context()), &job, p, chosen, in, pr)
 	m.c.Audit(r, "migrate.pterodactyl", in.URL, map[string]any{"servers": len(chosen)})
 	api.JSON(w, http.StatusAccepted, map[string]any{"job": job})
 	return nil
@@ -399,10 +399,10 @@ func (m *Module) nodeID(ref string) string {
 	return ref
 }
 
-func (m *Module) runPteroImport(ctx context.Context, j *Job, p *pteroPanel, plans []PteroPlan, in pteroInput) {
+func (m *Module) runPteroImport(ctx context.Context, j *Job, p *pteroPanel, plans []PteroPlan, in pteroInput, pr *authz.Principal) {
 	for i, pl := range plans {
 		m.step(j, i, "running", "creating the pod")
-		if err := m.pteroOne(ctx, j, i, p, pl, in); err != nil {
+		if err := m.pteroOne(ctx, j, i, p, pl, in, pr); err != nil {
 			m.step(j, i, "failed", err.Error())
 			continue
 		}
@@ -412,7 +412,7 @@ func (m *Module) runPteroImport(ctx context.Context, j *Job, p *pteroPanel, plan
 	m.finish(j, nil)
 }
 
-func (m *Module) pteroOne(ctx context.Context, j *Job, i int, p *pteroPanel, pl PteroPlan, in pteroInput) error {
+func (m *Module) pteroOne(ctx context.Context, j *Job, i int, p *pteroPanel, pl PteroPlan, in pteroInput, pr *authz.Principal) error {
 	if in.CopyFiles {
 		// The server's identifier (client API) from its panel id.
 		var res struct {
@@ -439,11 +439,12 @@ func (m *Module) pteroOne(ctx context.Context, j *Job, i int, p *pteroPanel, pl 
 			pl.Spec.User = owner
 		}
 		if pl.Spec.Install != nil {
-			_ = os.WriteFile(filepath.Join(dir, rt.InstalledMarker), []byte("imported "+time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+			// The copied files may hold a link by that name: not followed.
+			_ = rt.WriteInstalledMarker(dir, []byte("imported "+time.Now().UTC().Format(time.RFC3339)+"\n"))
 		}
 	}
 	pl.Spec.Start = &in.Start
-	if _, err := m.pods.Create(pl.Spec, j.CreatedBy); err != nil {
+	if _, err := m.pods.Create(pl.Spec, pr); err != nil {
 		return err
 	}
 	return nil

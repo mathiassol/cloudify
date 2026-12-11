@@ -231,7 +231,9 @@ func (m *Module) Generate(scope, target, name string, length int, by string) (st
 }
 
 // Resolve implements pods.SecretResolver: a name resolves pod > project
-// environment > project > machine > global.
+// environment > project > machine > global. A reference limited to the
+// project (pods.SecretScopeProject) never reaches machine or global secrets:
+// whoever added it may not read those.
 func (m *Module) Resolve(ctx context.Context, pod string, refs []pods.SecretRef) (map[string]string, map[string][]byte, error) {
 	env := map[string]string{}
 	files := map[string][]byte{}
@@ -254,15 +256,19 @@ func (m *Module) Resolve(ctx context.Context, pod string, refs []pods.SecretRef)
 				}
 			}
 		}
-		if found == nil {
+		shared := ref.Scope != pods.SecretScopeProject
+		if found == nil && shared {
 			if s, ok, _ := m.local.Get(ID(ScopeMachine, m.c.NodeID, ref.Name)); ok {
 				found = &s
 			}
 		}
-		if found == nil {
+		if found == nil && shared {
 			if s, ok, _ := m.global.Get(ID(ScopeGlobal, "", ref.Name)); ok {
 				found = &s
 			}
+		}
+		if found == nil && !shared {
+			return nil, nil, fmt.Errorf("secret %q not found among the pod's and its project's secrets (using a machine or global secret needs the %s permission when the reference is added)", ref.Name, ActReveal)
 		}
 		if found == nil {
 			return nil, nil, fmt.Errorf("secret %q not found (pod, project, machine or global scope)", ref.Name)

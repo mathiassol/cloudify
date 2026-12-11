@@ -535,7 +535,7 @@ func (m *Module) handleDeploy(w http.ResponseWriter, r *http.Request) error {
 	p := authz.From(r.Context())
 	start := len(t.Secrets) == 0
 	rd.Spec.Start = &start
-	pod, err := m.pods.Create(rd.Spec, p.UserID)
+	pod, err := m.pods.Create(rd.Spec, p)
 	if err != nil {
 		return err
 	}

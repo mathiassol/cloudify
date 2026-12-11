@@ -197,7 +197,7 @@ func (m *Module) ensurePostgresPITR(ctx context.Context, p pods.Pod) (bool, stri
 	if !hasVolume(p, walVolume) {
 		spec := pods.SpecOf(p)
 		spec.Volumes = append(spec.Volumes, rt.Volume{Name: walVolume, Path: walMount})
-		if _, _, err := m.pods.Update(spec); err != nil {
+		if _, _, err := m.pods.Update(spec, pods.System); err != nil {
 			return false, "", fmt.Errorf("adding the WAL volume: %w", err)
 		}
 		return false, "restarting with WAL archiving", nil // the update restarts it
@@ -237,7 +237,7 @@ func (m *Module) ensureMySQLPITR(ctx context.Context, p pods.Pod) (bool, string,
 	}
 	spec := pods.SpecOf(p)
 	spec.Args = append(append([]string(nil), spec.Args...), strings.Fields(myLogBinArgs)...)
-	if _, _, err := m.pods.Update(spec); err != nil {
+	if _, _, err := m.pods.Update(spec, pods.System); err != nil {
 		return false, "", fmt.Errorf("turning binary logging on: %w", err)
 	}
 	return false, "restarting with binary logging", nil

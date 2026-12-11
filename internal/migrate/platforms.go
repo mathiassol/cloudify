@@ -770,7 +770,7 @@ func (m *Module) importApp(ctx context.Context, pr *authz.Principal, a PlatformA
 		if err := m.ensureEnv(a.Project, a.Environment); err != nil {
 			return "", err
 		}
-		if _, err := m.pods.Create(s, pr.UserID); err != nil {
+		if _, err := m.pods.Create(s, pr); err != nil {
 			return "", err
 		}
 		if in.Domains {
