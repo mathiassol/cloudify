@@ -497,6 +497,10 @@ func (m *Module) fetch(ctx context.Context, r *Run, d Destination, snapshotID, p
 }
 
 func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target string) error {
+	// The API checks it; it becomes the pod's folder here.
+	if !api.ValidName(target) {
+		return fmt.Errorf("invalid pod name %q", target)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Hour)
 	defer cancel()
 	d, ok, _ := m.dests.Get(in.Destination)
@@ -528,6 +532,11 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 		return err
 	}
 	defer cleanup()
+	for _, v := range spec.Volumes {
+		if v.From == "" && !api.ValidName(v.Name) { // before anything is replaced
+			return fmt.Errorf("the backup names a volume %q", v.Name)
+		}
+	}
 	var logDir string
 	if !at.IsZero() {
 		if md.BaseFile == "" && md.BinlogFile == "" {
@@ -557,6 +566,9 @@ func (m *Module) restore(ctx context.Context, r *Run, in RestoreInput, target st
 	for _, v := range spec.Volumes {
 		if v.From != "" {
 			continue
+		}
+		if !api.ValidName(v.Name) { // the spec comes from the backup
+			return fmt.Errorf("the backup names a volume %q", v.Name)
 		}
 		dst := filepath.Join(dstBase, "volumes", v.Name)
 		if err := os.RemoveAll(dst); err != nil {

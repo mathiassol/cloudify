@@ -381,10 +381,14 @@ type receiveReq struct {
 // receive takes over moved pods on this (the new) server.
 func (m *Module) receive(ctx context.Context, in receiveReq) error {
 	specs := make([]pods.Pod, 0, len(in.Snapshots))
+	// Check every entry before acting on any: a failure below discards all
+	// of them, and the names lead into this server's folders.
 	for _, s := range in.Snapshots {
 		if !api.ValidName(s.Pod) || !api.ValidName(s.ID) {
 			return errors.New("bad snapshot")
 		}
+	}
+	for _, s := range in.Snapshots {
 		cur, ok := m.pods.Get(s.Pod)
 		if !ok || cur.Node != in.From {
 			return fmt.Errorf("%s is not on the sending server any more", s.Pod)
@@ -415,7 +419,9 @@ func (m *Module) receive(ctx context.Context, in receiveReq) error {
 		}
 	}
 	for _, s := range in.Snapshots {
-		_ = os.Remove(m.path(s.Pod, s.ID))
+		if p, err := m.path(s.Pod, s.ID); err == nil {
+			_ = os.Remove(p)
+		}
 	}
 	return nil
 }
@@ -424,7 +430,12 @@ func (m *Module) receive(ctx context.Context, in receiveReq) error {
 // sending server, whose cleanup does not reach this one).
 func (m *Module) discard(snaps []Snapshot) {
 	for _, s := range snaps {
-		_ = os.Remove(m.path(s.Pod, s.ID))
+		if !api.ValidName(s.Pod) || !api.ValidName(s.ID) {
+			continue // never unpacked; and the name could lead anywhere
+		}
+		if p, err := m.path(s.Pod, s.ID); err == nil {
+			_ = os.Remove(p)
+		}
 		if p, ok := m.pods.Get(s.Pod); !ok || p.Node != m.c.NodeID {
 			_ = os.RemoveAll(filepath.Join(m.podDir, s.Pod))
 		}

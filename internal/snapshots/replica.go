@@ -384,6 +384,9 @@ func decodePeer(resp *http.Response, out any) error {
 // Promote starts a pod from the copy this server holds (its server is gone).
 // With force it does so even when the pod's server still answers.
 func (m *Module) Promote(ctx context.Context, pod, reason string, force bool) (*pods.Pod, error) {
+	if !api.ValidName(pod) {
+		return nil, api.E(http.StatusConflict, "no_replica", "this server holds no copy of %s", pod)
+	}
 	lk := m.lock(pod)
 	lk.Lock()
 	defer lk.Unlock()

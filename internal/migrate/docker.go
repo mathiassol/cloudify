@@ -431,6 +431,7 @@ func (m *Module) handleDockerAdopt(w http.ResponseWriter, r *http.Request) error
 		if err := p.Spec.Normalize(); err != nil {
 			return api.BadRequest("%s: %v", p.Name, err)
 		}
+		p.Pod = p.Spec.Name // as normalized ("Web " is web): the files go where the pod is
 		if _, exists := m.pods.Get(p.Pod); exists {
 			return api.Conflict("a pod named %s exists already; give the container another name", p.Pod)
 		}
@@ -476,6 +477,10 @@ func (m *Module) adoptOne(ctx context.Context, j *Job, i int, d *docker, p Docke
 		}
 	}
 	for _, c := range p.Copies {
+		// Checked by the spec's validation already; they become folders here.
+		if !api.ValidName(p.Pod) || !api.ValidName(c.Volume) {
+			return fmt.Errorf("invalid pod or volume name %q/%q", p.Pod, c.Volume)
+		}
 		m.step(j, i, "running", "copying "+c.From)
 		dst := filepath.Join(m.pods.PodDir(p.Pod), "volumes", c.Volume)
 		if err := copyTree(c.From, dst); err != nil {

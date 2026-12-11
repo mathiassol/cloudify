@@ -373,6 +373,7 @@ func (m *Module) handlePteroImport(w http.ResponseWriter, r *http.Request) error
 		if err := pl.Spec.Normalize(); err != nil {
 			return api.BadRequest("%s: %v", pl.Name, err)
 		}
+		pl.Pod = pl.Spec.Name // as normalized ("Web " is web): the files go where the pod is
 		if _, exists := m.pods.Get(pl.Pod); exists {
 			return api.Conflict("a pod named %s exists already; give the server another name", pl.Pod)
 		}
@@ -429,6 +430,9 @@ func (m *Module) pteroOne(ctx context.Context, j *Job, i int, p *pteroPanel, pl 
 			}
 		}
 		m.step(j, i, "running", "copying its files")
+		if !api.ValidName(pl.Pod) { // checked by the spec's validation already
+			return fmt.Errorf("invalid pod name %q", pl.Pod)
+		}
 		dir := filepath.Join(m.pods.PodDir(pl.Pod), "volumes", "data")
 		owner, err := p.copyFiles(ctx, ident, dir)
 		if err != nil {

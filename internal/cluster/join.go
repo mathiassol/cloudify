@@ -530,6 +530,10 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if strings.Contains(name, "..") { // one file name; no release file has ".." in it
+		http.NotFound(w, r)
+		return
+	}
 	// Released builds: serve the running version's own files, everything else
 	// straight from the matching GitHub release so downloads always match the
 	// cluster version (also after updates).
