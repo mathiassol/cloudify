@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mathiassol/cloudify/internal/api"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/pods/rt"
 	"github.com/mathiassol/cloudify/internal/store"
@@ -100,12 +102,18 @@ func pgDataPath(p pods.Pod) string {
 }
 
 // hostPathOf maps a path inside a pod to the server's folder for it (the
-// pod's own volume holding it), or "".
+// pod's own volume holding it), or "". The path comes from the pod (its
+// environment, or what its database reports), so it is resolved as the pod
+// would ("a/../b" is "b"): the result never leaves the volume's folder.
 func hostPathOf(podDir string, p pods.Pod, inPod string) string {
+	if !path.IsAbs(inPod) {
+		return ""
+	}
+	inPod = path.Clean(inPod)
 	best := ""
 	var vol string
 	for _, v := range p.Volumes {
-		if v.From != "" {
+		if v.From != "" || !api.ValidName(v.Name) {
 			continue
 		}
 		if (inPod == v.Path || strings.HasPrefix(inPod, v.Path+"/")) && len(v.Path) > len(best) {
@@ -115,7 +123,11 @@ func hostPathOf(podDir string, p pods.Pod, inPod string) string {
 	if best == "" {
 		return ""
 	}
-	return filepath.Join(podDir, p.Name, "volumes", vol, filepath.FromSlash(strings.TrimPrefix(inPod, best)))
+	rest := filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(inPod, best), "/"))
+	if rest != "" && !filepath.IsLocal(rest) {
+		return ""
+	}
+	return filepath.Join(podDir, p.Name, "volumes", vol, rest)
 }
 
 const pgArchiveCommand = `gzip -c %p > ` + walMount + `/%f.gz.part && mv ` + walMount + `/%f.gz.part ` + walMount + `/%f.gz`
@@ -331,47 +343,79 @@ func (m *Module) collectBinlogs(ctx context.Context, p pods.Pod) (string, error)
 	if len(names) < 2 {
 		return "", errors.New("no closed binary log yet")
 	}
-	src := hostPathOf(m.podDir, p, filepath.ToSlash(filepath.Dir(base)))
+	// The names and the folder are what the pod's database reports, so the
+	// pod chooses them: each name must be a plain file name, and the files
+	// are read through a root of the pod's volumes, so neither a name nor a
+	// link in a volume can lead to (or write over) the server's own files.
+	vols := filepath.Join(m.podDir, p.Name, "volumes")
+	src := hostPathOf(m.podDir, p, path.Dir(base))
 	if src == "" {
 		return "", errors.New("the binary logs are not on one of the pod's volumes")
 	}
+	rel, err := filepath.Rel(vols, src)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("the binary logs are not on one of the pod's volumes")
+	}
+	from, err := os.OpenRoot(vols)
+	if err != nil {
+		return "", err
+	}
+	defer from.Close()
 	dst := filepath.Join(m.dir, "pitr", p.Name)
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return "", err
 	}
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return "", err
+	}
+	defer to.Close()
 	for _, n := range names[:len(names)-1] { // the last one is still being written
-		if _, err := os.Stat(filepath.Join(dst, n)); err == nil {
+		if !plainName(n) {
+			return "", fmt.Errorf("the database reports a binary log named %q", n)
+		}
+		if _, err := to.Lstat(n); err == nil {
 			continue
 		}
-		if err := copyFile(filepath.Join(src, n), filepath.Join(dst, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := copyFile(from, filepath.Join(rel, n), to, n); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
 	}
 	return dst, nil
 }
 
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+// plainName reports whether s names a file in a folder (no folder part,
+// not "." or "..", no separator of either system).
+func plainName(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`) && filepath.IsLocal(s)
+}
+
+// copyFile copies src (in root from) to dst (in root to), by way of
+// dst.part. Both sides may be a pod's folders: the roots keep a link there
+// from being followed out.
+func copyFile(from *os.Root, src string, to *os.Root, dst string) error {
+	in, err := from.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst + ".part")
+	part := dst + ".part"
+	out, err := to.OpenFile(part, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		os.Remove(dst + ".part")
+		_ = to.Remove(part)
 		return err
 	}
 	if err := out.Close(); err != nil {
 		return err
 	}
 	if fi, err := in.Stat(); err == nil {
-		_ = os.Chtimes(dst+".part", fi.ModTime(), fi.ModTime())
+		_ = to.Chtimes(part, fi.ModTime(), fi.ModTime())
 	}
-	return os.Rename(dst+".part", dst)
+	return to.Rename(part, dst)
 }
 
 // ---- backups ----
@@ -454,8 +498,14 @@ func (m *Module) fetchLog(ctx context.Context, d Destination, pod, dir string) (
 	if err := repo.restore(ctx, snaps[0].ID, dir, nil); err != nil {
 		return "", time.Time{}, explain(d, err)
 	}
-	root := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(snaps[0].Paths[0], "/")))
-	return root, snaps[0].Time, nil
+	if len(snaps[0].Paths) == 0 {
+		return "", time.Time{}, errors.New("the change log of " + pod + " is empty")
+	}
+	rel := filepath.FromSlash(strings.TrimPrefix(snaps[0].Paths[0], "/"))
+	if !filepath.IsLocal(rel) {
+		return "", time.Time{}, fmt.Errorf("the change log of %s was saved from %q", pod, snaps[0].Paths[0])
+	}
+	return filepath.Join(dir, rel), snaps[0].Time, nil
 }
 
 // preparePostgres lays down a base backup and the WAL to replay, and
@@ -494,16 +544,24 @@ func preparePostgres(spec pods.Pod, podDir, base, walDir string, target time.Tim
 	}
 	_ = data.Lchown(".", uid, gid)
 	_ = data.Chmod(".", 0o700)
-	restoreDir := filepath.Join(podDir, spec.Name, "volumes", walVolume, "restore")
-	_ = os.RemoveAll(restoreDir)
-	if err := os.MkdirAll(restoreDir, 0o755); err != nil {
+	// The WAL goes to <cfy-wal>/restore, also through the volumes' root.
+	restoreDir := filepath.Join(walVolume, "restore")
+	_ = vols.RemoveAll(restoreDir)
+	if err := vols.MkdirAll(restoreDir, 0o755); err != nil {
 		return err
 	}
-	_ = os.Chmod(filepath.Dir(restoreDir), 0o1777)
+	_ = vols.Chmod(walVolume, 0o1777)
 	ents, _ := os.ReadDir(walDir)
+	var wal *os.Root
+	if len(ents) > 0 {
+		if wal, err = os.OpenRoot(walDir); err != nil {
+			return err
+		}
+		defer wal.Close()
+	}
 	for _, e := range ents {
 		if strings.HasSuffix(e.Name(), ".gz") {
-			if err := copyFile(filepath.Join(walDir, e.Name()), filepath.Join(restoreDir, e.Name())); err != nil {
+			if err := copyFile(wal, e.Name(), vols, filepath.Join(restoreDir, e.Name())); err != nil {
 				return err
 			}
 		}
