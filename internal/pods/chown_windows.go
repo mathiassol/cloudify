@@ -1,3 +1,5 @@
 package pods
 
-func chownLike(string, string) {}
+import "os"
+
+func chownLike(*os.Root, string) {}

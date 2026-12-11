@@ -36,6 +36,10 @@ type Advanced struct {
 	ReadOnlyRootFS bool `json:"readOnlyRootFS,omitempty"`
 	// Init runs a small init as process 1 that reaps zombie processes.
 	Init bool `json:"init,omitempty"`
+	// SeccompUnconfined turns off the default seccomp profile (which blocks
+	// system calls containers do not need), like Docker's
+	// --security-opt seccomp=unconfined. Privileged pods have none either.
+	SeccompUnconfined bool `json:"seccompUnconfined,omitempty"`
 }
 
 // Ulimit is a soft and hard resource limit (-1 means unlimited).
@@ -47,7 +51,8 @@ type Ulimit struct {
 // IsZero reports whether no option is set.
 func (a *Advanced) IsZero() bool {
 	return a == nil || (!a.Privileged && !a.HostNetwork && len(a.CapAdd) == 0 && len(a.CapDrop) == 0 && len(a.Devices) == 0 &&
-		a.GPUs == "" && len(a.Sysctls) == 0 && len(a.Ulimits) == 0 && len(a.ExtraHosts) == 0 && !a.ReadOnlyRootFS && !a.Init)
+		a.GPUs == "" && len(a.Sysctls) == 0 && len(a.Ulimits) == 0 && len(a.ExtraHosts) == 0 && !a.ReadOnlyRootFS && !a.Init &&
+		!a.SeccompUnconfined)
 }
 
 // Summary lists the options in a few words, for warnings and the console.
@@ -72,6 +77,7 @@ func (a *Advanced) Summary() []string {
 	add(len(a.ExtraHosts) > 0, "extra hosts")
 	add(a.ReadOnlyRootFS, "read-only root")
 	add(a.Init, "init")
+	add(a.SeccompUnconfined, "no seccomp")
 	return out
 }
 

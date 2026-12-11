@@ -43,6 +43,44 @@ type SecretRef struct {
 	Name string `json:"name"`
 	Env  string `json:"env,omitempty"`
 	File string `json:"file,omitempty"`
+	// Scope "" finds Name among the pod's, its project's, the server's and
+	// the cluster's secrets; SecretScopeProject only among the pod's and its
+	// project's. References added by someone who may not reveal server-wide
+	// secrets get SecretScopeProject (see checkSpec).
+	Scope string `json:"scope,omitempty"`
+}
+
+// SecretScopeProject limits a secret reference to the pod's own and its
+// project's secrets.
+const SecretScopeProject = "project"
+
+// inheritSecretScopes keeps the scope of references that stay (same name)
+// when an edit leaves the scope out, so editing a pod does not widen them.
+func inheritSecretScopes(old *Pod, spec *Spec) {
+	if old == nil {
+		return
+	}
+	for i, r := range spec.Secrets {
+		if r.Scope != "" {
+			continue
+		}
+		for _, o := range old.Secrets {
+			if o.Name == r.Name {
+				spec.Secrets[i].Scope = o.Scope
+				break
+			}
+		}
+	}
+}
+
+// hasVolume reports whether vols has a volume named name.
+func hasVolume(vols []rt.Volume, name string) bool {
+	for _, v := range vols {
+		if v.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Status is written only by the owning node.
@@ -204,31 +242,6 @@ func (s *Spec) Normalize() error {
 	if err := s.Query.validate(); err != nil {
 		return api.BadRequest("%s", err.Error())
 	}
-	if s.Install != nil {
-		if s.Isolation == rt.IsolationVM {
-			return api.BadRequest("an install step needs a container pod")
-		}
-		if s.Install.Image == "" || strings.TrimSpace(s.Install.Script) == "" {
-			return api.BadRequest("an install step needs an image and a script")
-		}
-		if s.Install.Volume == "" && len(s.Volumes) > 0 {
-			s.Install.Volume = s.Volumes[0].Name
-		}
-		found := false
-		for _, v := range s.Volumes {
-			found = found || v.Name == s.Install.Volume
-		}
-		if !found {
-			return api.BadRequest("the install step needs a volume (%q is not one of the pod's volumes)", s.Install.Volume)
-		}
-	}
-	for _, cf := range s.ConfigFiles {
-		switch cf.Parser {
-		case "properties", "ini", "file", "json", "yaml", "yml", "xml":
-		default:
-			return api.BadRequest("config file %s: parser must be properties, ini, file, json or yaml", cf.File)
-		}
-	}
 	if len(s.StopCommand) > 200 || strings.ContainsAny(s.StopCommand, "\r\n") {
 		return api.BadRequest("the stop command is one short line")
 	}
@@ -291,6 +304,33 @@ func (s *Spec) Normalize() error {
 		seenVol[v.Name] = true
 		s.Volumes[i] = v
 	}
+	// The install step and config files name volumes after these got their
+	// names: the server writes there as root, so only the pod's own
+	// volumes will do (never a path).
+	if s.Install != nil {
+		if s.Isolation == rt.IsolationVM {
+			return api.BadRequest("an install step needs a container pod")
+		}
+		if s.Install.Image == "" || strings.TrimSpace(s.Install.Script) == "" {
+			return api.BadRequest("an install step needs an image and a script")
+		}
+		if s.Install.Volume == "" && len(s.Volumes) > 0 {
+			s.Install.Volume = s.Volumes[0].Name
+		}
+		if !hasVolume(s.Volumes, s.Install.Volume) {
+			return api.BadRequest("the install step needs a volume (%q is not one of the pod's volumes)", s.Install.Volume)
+		}
+	}
+	for _, cf := range s.ConfigFiles {
+		switch cf.Parser {
+		case "properties", "ini", "file", "json", "yaml", "yml", "xml":
+		default:
+			return api.BadRequest("config file %s: parser must be properties, ini, file, json or yaml", cf.File)
+		}
+		if cf.Volume != "" && !hasVolume(s.Volumes, cf.Volume) {
+			return api.BadRequest("config file %s: %q is not one of the pod's volumes", cf.File, cf.Volume)
+		}
+	}
 	for i, p := range s.Ports {
 		if p.Port < 1 || p.Port > 65535 {
 			return api.BadRequest("port %d out of range", p.Port)
@@ -311,6 +351,9 @@ func (s *Spec) Normalize() error {
 	for _, sr := range s.Secrets {
 		if sr.Name == "" || (sr.Env == "" && sr.File == "") {
 			return api.BadRequest("secret refs need a name and env and/or file")
+		}
+		if sr.Scope != "" && sr.Scope != SecretScopeProject {
+			return api.BadRequest("secret %s: scope must be empty or %q", sr.Name, SecretScopeProject)
 		}
 	}
 	total := 0

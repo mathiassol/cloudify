@@ -154,6 +154,10 @@ func (n *Network) writePeers() error {
 	return nil
 }
 
+// applyFirewall installs the pod network's rules. Pods may not reach
+// link-local addresses: a cloud's metadata service (169.254.169.254) hands
+// out the server's credentials and setup scripts. Nothing of Cloudify's
+// lives there (a pod's gateway and name service are in the pod subnet).
 func (n *Network) applyFirewall() error {
 	rules := fmt.Sprintf(`table inet cloudify
 delete table inet cloudify
@@ -169,6 +173,8 @@ table inet cloudify {
     iifname "%[3]s" oifname "%[3]s" drop
     iifname "%[3]s" oifname "cfymesh" drop
     iifname "cfymesh" oifname "%[3]s" drop
+    iifname "%[3]s" ip daddr 169.254.0.0/16 drop
+    iifname "%[3]s" ip6 daddr fe80::/10 drop
     iifname "%[3]s" accept
     oifname "%[3]s" ct state established,related accept
   }

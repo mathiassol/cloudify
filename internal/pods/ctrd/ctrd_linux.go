@@ -20,6 +20,7 @@ import (
 
 	runtimeoptions "github.com/containerd/containerd/api/types/runtimeoptions/v1"
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/contrib/seccomp"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -338,9 +339,32 @@ func resolvConf(in *rt.Instance) string {
 }
 
 func rotateLog(path string) {
-	if st, err := os.Stat(path); err == nil && st.Size() > 8<<20 {
+	if st, err := os.Lstat(path); err == nil && st.Size() > 8<<20 {
 		_ = os.Rename(path, path+".1")
 	}
+}
+
+// makeFifo makes sure path is a named pipe readable and writable by
+// everyone. The pod can write the pipe's folder, so whatever else it left
+// there (a link to a server file) is removed, never followed.
+func makeFifo(path string) error {
+	if fi, err := os.Lstat(path); err != nil || fi.Mode().Type() != os.ModeNamedPipe {
+		_ = os.Remove(path) // a link itself, not what it points at
+		if err := syscall.Mkfifo(path, 0o666); err != nil {
+			return err
+		}
+	}
+	// Opening without following a link, and changing that open file, cannot
+	// touch another file even if the name is swapped in between.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || fi.Mode().Type() != os.ModeNamedPipe {
+		return fmt.Errorf("%s is not a named pipe", path)
+	}
+	return f.Chmod(0o666) // workloads may run as non-root users
 }
 
 func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Instance) (containerd.Container, error) {
@@ -503,19 +527,20 @@ func (r *Runtime) create(ctx context.Context, c *containerd.Client, in *rt.Insta
 		}
 		opts = append(opts, more...)
 	}
+	if r.isolation == rt.IsolationContainer && (adv == nil || (!adv.Privileged && !adv.SeccompUnconfined)) {
+		// Like Docker: the default seccomp profile blocks the system calls
+		// containers do not need. After the capabilities, which it reads.
+		// gVisor filters system calls itself.
+		opts = append(opts, seccomp.WithDefaultProfile())
+	}
 	if s.Console {
 		dir := filepath.Dir(rt.ConsolePath(in.Dir))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, err
 		}
-		fifo := rt.ConsolePath(in.Dir)
-		if fi, err := os.Stat(fifo); err != nil || fi.Mode()&os.ModeNamedPipe == 0 {
-			_ = os.Remove(fifo)
-			if err := syscall.Mkfifo(fifo, 0o666); err != nil {
-				return nil, fmt.Errorf("console: %w", err)
-			}
+		if err := makeFifo(rt.ConsolePath(in.Dir)); err != nil {
+			return nil, fmt.Errorf("console: %w", err)
 		}
-		_ = os.Chmod(fifo, 0o666) // workloads may run as non-root users
 		opts = append(opts, consoleInit(dir))
 	}
 	if r.isolation == rt.IsolationSandbox {
