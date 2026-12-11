@@ -1,0 +1,30 @@
+{
+    "_comment": "Test fixture written for Cloudify in the Pterodactyl egg format",
+    "meta": {"version": "PTDL_v2", "update_url": null},
+    "exported_at": "2026-01-01T00:00:00+00:00",
+    "name": "Paper",
+    "author": "test@example.com",
+    "description": "High performance Minecraft server.\r\nSecond line.",
+    "features": ["eula", "java_version", "pid_limit"],
+    "docker_images": {"Java 21": "ghcr.io/pterodactyl/yolks:java_21", "Java 17": "ghcr.io/pterodactyl/yolks:java_17"},
+    "file_denylist": [],
+    "startup": "java -Xms128M -XX:MaxRAMPercentage=95.0 -jar {{SERVER_JARFILE}}",
+    "config": {
+        "files": "{\r\n    \"server.properties\": {\r\n        \"parser\": \"properties\",\r\n        \"find\": {\r\n            \"server-ip\": \"0.0.0.0\",\r\n            \"server-port\": \"{{server.build.default.port}}\",\r\n            \"query.port\": \"{{server.build.default.port}}\"\r\n        }\r\n    }\r\n}",
+        "startup": "{\r\n    \"done\": \")! For help, type \"\r\n}",
+        "logs": "{}",
+        "stop": "stop"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/ash\r\ncd /mnt/server\r\necho \"version ${MINECRAFT_VERSION}\" > ${SERVER_JARFILE}.txt\r\necho done {{nothing}}\r\n",
+            "container": "ghcr.io/pterodactyl/installers:alpine",
+            "entrypoint": "ash"
+        }
+    },
+    "variables": [
+        {"name": "Minecraft Version", "description": "The version to install.", "env_variable": "MINECRAFT_VERSION", "default_value": "latest", "user_viewable": true, "user_editable": true, "rules": "nullable|string|max:20", "field_type": "text"},
+        {"name": "Server Jar File", "description": "The jar to run.", "env_variable": "SERVER_JARFILE", "default_value": "server.jar", "user_viewable": true, "user_editable": true, "rules": "required|regex:/^([\\w\\d._-]+)(\\.jar)$/", "field_type": "text"},
+        {"name": "Build Number", "description": "", "env_variable": "BUILD_NUMBER", "default_value": "latest", "user_viewable": false, "user_editable": false, "rules": "required|string", "field_type": "text"}
+    ]
+}

@@ -548,7 +548,7 @@ func specOf(p Pod) Spec {
 		Entrypoint: p.Entrypoint, Args: p.Args, User: p.User, Files: p.Files, ShmMB: p.ShmMB, Advanced: p.Advanced,
 		Env: p.Env, CPU: p.CPU, MemoryMB: p.MemoryMB, DiskGB: p.DiskGB, Volumes: p.Volumes, Ports: p.Ports, Secrets: p.Secrets,
 		Restart: p.Restart, Labels: p.Labels, Project: p.Project, Environment: p.Environment, Aliases: append([]string(nil), p.Aliases...),
-		Snapshots: p.Snapshots, HealthCheck: p.HealthCheck, Template: p.Template, TemplateParams: p.TemplateParams, Replicas: p.Replicas, Placement: p.Placement, ClusterService: p.ClusterService, Console: p.Console, Query: p.Query, Start: &start}
+		Snapshots: p.Snapshots, HealthCheck: p.HealthCheck, Template: p.Template, TemplateParams: p.TemplateParams, Replicas: p.Replicas, Placement: p.Placement, ClusterService: p.ClusterService, Console: p.Console, Query: p.Query, Install: p.Install, ConfigFiles: p.ConfigFiles, StopCommand: p.StopCommand, Start: &start}
 }
 
 func (m *Module) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request) error {

@@ -104,6 +104,13 @@ type Pod struct {
 	Console bool `json:"console,omitempty"`
 	// Query asks a game server how many players are on.
 	Query *GameQuery `json:"query,omitempty"`
+	// Install runs once before the first start (game server eggs).
+	Install *rt.Install `json:"install,omitempty"`
+	// ConfigFiles are edited before every start (egg config.files).
+	ConfigFiles []ConfigFile `json:"configFiles,omitempty"`
+	// StopCommand is typed into the console to stop the server gracefully
+	// (e.g. "stop"), before the usual stop signal.
+	StopCommand string `json:"stopCommand,omitempty"`
 	// Players is what the game server said last (written by its server).
 	Players *Players `json:"players,omitempty"`
 	// Surge marks a zero-downtime update of a single-copy pod in progress:
@@ -171,6 +178,13 @@ type Spec struct {
 	Console bool `json:"console,omitempty"`
 	// Query: ask the game server for its players.
 	Query *GameQuery `json:"query,omitempty"`
+	// Install runs once before the first start (game server eggs).
+	Install *rt.Install `json:"install,omitempty"`
+	// ConfigFiles are edited before every start (egg config.files).
+	ConfigFiles []ConfigFile `json:"configFiles,omitempty"`
+	// StopCommand is typed into the console to stop the server gracefully
+	// (e.g. "stop"), before the usual stop signal.
+	StopCommand string `json:"stopCommand,omitempty"`
 	// Start defaults to true.
 	Start *bool `json:"start,omitempty"`
 }
@@ -189,6 +203,34 @@ func (s *Spec) Normalize() error {
 	}
 	if err := s.Query.validate(); err != nil {
 		return api.BadRequest("%s", err.Error())
+	}
+	if s.Install != nil {
+		if s.Isolation == rt.IsolationVM {
+			return api.BadRequest("an install step needs a container pod")
+		}
+		if s.Install.Image == "" || strings.TrimSpace(s.Install.Script) == "" {
+			return api.BadRequest("an install step needs an image and a script")
+		}
+		if s.Install.Volume == "" && len(s.Volumes) > 0 {
+			s.Install.Volume = s.Volumes[0].Name
+		}
+		found := false
+		for _, v := range s.Volumes {
+			found = found || v.Name == s.Install.Volume
+		}
+		if !found {
+			return api.BadRequest("the install step needs a volume (%q is not one of the pod's volumes)", s.Install.Volume)
+		}
+	}
+	for _, cf := range s.ConfigFiles {
+		switch cf.Parser {
+		case "properties", "ini", "file", "json", "yaml", "yml", "xml":
+		default:
+			return api.BadRequest("config file %s: parser must be properties, ini, file, json or yaml", cf.File)
+		}
+	}
+	if len(s.StopCommand) > 200 || strings.ContainsAny(s.StopCommand, "\r\n") {
+		return api.BadRequest("the stop command is one short line")
 	}
 	switch s.Isolation {
 	case rt.IsolationContainer, rt.IsolationSandbox, rt.IsolationVM:
@@ -389,6 +431,7 @@ func (s *Spec) apply(p *Pod) {
 	p.Restart, p.Labels, p.Snapshots = s.Restart, s.Labels, s.Snapshots
 	p.HealthCheck, p.Replicas, p.Placement = s.HealthCheck, s.Replicas, s.Placement
 	p.ClusterService, p.Console, p.Query = s.ClusterService, s.Console, s.Query
+	p.Install, p.ConfigFiles, p.StopCommand = s.Install, s.ConfigFiles, s.StopCommand
 	p.Project, p.Environment, p.Aliases = s.Project, s.Environment, s.Aliases
 	p.Template, p.TemplateParams = s.Template, s.TemplateParams
 }

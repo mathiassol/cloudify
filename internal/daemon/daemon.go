@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/logs"
 	"github.com/mathiassol/cloudify/internal/mesh"
 	"github.com/mathiassol/cloudify/internal/metrics"
+	"github.com/mathiassol/cloudify/internal/migrate"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/notify"
 	"github.com/mathiassol/cloudify/internal/pods"
@@ -75,6 +77,18 @@ func Build(cfg core.Config, log *slog.Logger) (*Node, error) {
 		pc.Secrets = sm.ProjectHas
 	}
 	c.Register(pc)
+	mig := migrate.New()
+	if em, ok := c.Module("edge").(*edge.Module); ok {
+		mig.Endpoints = func(ctx context.Context, host, pod string, p migrate.Publish, by string) error {
+			_, err := em.Create(ctx, edge.CreateInput{Host: host, Kind: p.Protocol, Pod: pod, Port: p.Port, PublicPort: p.Public}, by)
+			return err
+		}
+		mig.HTTPEndpoint = func(ctx context.Context, host, pod string, port int, by string) error {
+			_, err := em.Create(ctx, edge.CreateInput{Host: host, Kind: edge.KindHTTP, Pod: pod, Port: port}, by)
+			return err
+		}
+	}
+	c.Register(mig)
 	c.Register(console.New()) // last: catch-all route
 	return n, nil
 }

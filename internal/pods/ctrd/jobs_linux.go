@@ -48,17 +48,30 @@ func (r *Runtime) RunJob(ctx context.Context, j rt.Job) (int, error) {
 		}
 		mounts = append(mounts, specs.Mount{Destination: m.Dest, Type: "bind", Source: m.Source, Options: []string{"rbind", opt}})
 	}
+	netOpts := []oci.SpecOpts{oci.WithHostNamespace(specs.NetworkNamespace), oci.WithHostResolvconf, oci.WithHostHostsFile}
+	if j.NetNS != "" {
+		netOpts = []oci.SpecOpts{oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: j.NetNS})}
+		if j.ResolvConf != "" {
+			f, err := os.CreateTemp("", "cfy-job-resolv-")
+			if err != nil {
+				return -1, err
+			}
+			defer os.Remove(f.Name())
+			_, _ = f.WriteString(j.ResolvConf)
+			f.Close()
+			_ = os.Chmod(f.Name(), 0o644)
+			mounts = append(mounts, specs.Mount{Destination: "/etc/resolv.conf", Type: "bind", Source: f.Name(), Options: []string{"rbind", "ro"}})
+		}
+	}
 	opts := []oci.SpecOpts{
 		oci.WithImageConfig(img),
 		oci.WithoutRunMount,
-		oci.WithHostNamespace(specs.NetworkNamespace),
-		oci.WithHostResolvconf,
-		oci.WithHostHostsFile,
 		oci.WithMounts(mounts),
 		oci.WithProcessArgs(j.Args...),
 		oci.WithEnv(j.Env),
 		withNoFile(1 << 20),
 	}
+	opts = append(opts, netOpts...)
 	if j.Privileged {
 		// Like Docker's privileged mode: BuildKit runs its own containers, so
 		// it needs a writable cgroup filesystem in its own cgroup namespace.

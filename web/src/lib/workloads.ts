@@ -141,6 +141,12 @@ export interface Pod {
   console?: boolean
   /** How to ask the game server for its players. */
   query?: GameQuery
+  /** Runs once before the first start (game server eggs). */
+  install?: { image: string; entrypoint?: string[]; script: string; volume: string }
+  /** Edited before every start (egg config files). */
+  configFiles?: { file: string; parser: string; volume?: string; find: Record<string, string> }[]
+  /** Typed into the console to stop gracefully. */
+  stopCommand?: string
   health?: HealthState
   /** What the game server said last. */
   players?: Players
@@ -196,6 +202,12 @@ export interface PodSpec {
   console?: boolean
   /** How to ask the game server for its players. */
   query?: GameQuery
+  /** Runs once before the first start (game server eggs). */
+  install?: { image: string; entrypoint?: string[]; script: string; volume: string }
+  /** Edited before every start (egg config files). */
+  configFiles?: { file: string; parser: string; volume?: string; find: Record<string, string> }[]
+  /** Typed into the console to stop gracefully. */
+  stopCommand?: string
   project?: string
   environment?: string
   aliases?: string[]

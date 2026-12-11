@@ -307,6 +307,9 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 			if fenced {
 				grace = 5 * time.Second // another server may start it any moment
 			}
+			if !fenced {
+				m.stopCommand(ctx, r, p)
+			}
 			if err := r.Stop(ctx, p.Name, grace); err != nil {
 				m.setStatus(p, Status{Phase: PhaseFailed, Message: "stop: " + err.Error()})
 				return
@@ -355,6 +358,9 @@ func (m *Module) reconcile(ctx context.Context, p *Pod, pl *podLock) {
 		if m.netErr != nil {
 			m.setStatus(p, Status{Phase: PhaseFailed, Message: "pod network unavailable: " + m.netErr.Error()})
 			return
+		}
+		if st.Phase == rt.PhaseRunning && !upToDate {
+			m.stopCommand(ctx, r, p) // a restart: let the game save first
 		}
 		// ExitCode carries the code of the run that just ended (shown and alerted on).
 		m.setStatus(p, Status{Phase: PhaseStarting, Message: "preparing " + p.Image, IP: p.Status.IP, Restarts: restarts, ExitCode: lastExit,
@@ -432,6 +438,15 @@ func (m *Module) start(ctx context.Context, p *Pod, r rt.Runtime) (string, error
 			return ip.String(), fmt.Errorf("secrets: %w", err)
 		}
 		in.SecretEnv, in.SecretFiles = env, files
+	}
+	if p.Isolation != rt.IsolationVM {
+		in.Install = p.Install
+		if len(p.ConfigFiles) > 0 {
+			in.BeforeStart = func(context.Context) error { return m.applyConfigFiles(p, in.Spec.Env) }
+		}
+	}
+	in.Status = func(msg string) {
+		m.setStatus(p, Status{Phase: PhaseStarting, Message: msg, IP: ip.String(), Restarts: p.Status.Restarts, ObservedGeneration: p.Status.ObservedGeneration})
 	}
 	sctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()

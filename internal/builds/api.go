@@ -133,67 +133,82 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 	if err := api.Decode(r, &in); err != nil {
 		return err
 	}
-	repo := in.Repo
-	repo.ID = strings.ToLower(strings.TrimSpace(repo.ID))
-	if err := repo.normalize(); err != nil {
-		return err
-	}
-	if _, ok, _ := m.repos.Get(repo.ID); ok {
-		return api.Conflict("a repository named %q is already connected", repo.ID)
-	}
-	// A project file names its own project, which may well exist already.
-	if _, ok := m.pm.GetProject(repo.ID); ok && repo.Kind != KindConfig {
-		return api.Conflict("a project named %q exists already; choose another name", repo.ID)
-	}
-	node, err := m.resolveNode(repo.Node)
+	out, err := m.Connect(in, authz.From(r.Context()).UserID)
 	if err != nil {
 		return err
 	}
-	pr := authz.From(r.Context())
+	m.c.Audit(r, "repo.create", out.Repo.ID, map[string]any{"url": out.Repo.URL, "kind": out.Repo.Kind})
+	api.JSON(w, http.StatusCreated, map[string]any{"repo": out.Repo, "deploy": out.Deploy})
+	return nil
+}
+
+// Connected is a newly connected repository and its first deploy (if any).
+type Connected struct {
+	Repo   RepoView `json:"repo"`
+	Deploy *Deploy   `json:"deploy"`
+}
+
+// Connect connects a repository on behalf of user by (and deploys it unless
+// in.Deploy is false). Imports from other platforms use it too.
+func (m *Module) Connect(in Input, by string) (*Connected, error) {
+	repo := in.Repo
+	repo.ID = strings.ToLower(strings.TrimSpace(repo.ID))
+	if err := repo.normalize(); err != nil {
+		return nil, err
+	}
+	if _, ok, _ := m.repos.Get(repo.ID); ok {
+		return nil, api.Conflict("a repository named %q is already connected", repo.ID)
+	}
+	// A project file names its own project, which may well exist already.
+	if _, ok := m.pm.GetProject(repo.ID); ok && repo.Kind != KindConfig {
+		return nil, api.Conflict("a project named %q exists already; choose another name", repo.ID)
+	}
+	node, err := m.resolveNode(repo.Node)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
-	repo.Node, repo.CreatedAt, repo.UpdatedAt, repo.CreatedBy = node, now, now, pr.UserID
+	repo.Node, repo.CreatedAt, repo.UpdatedAt, repo.CreatedBy = node, now, now, by
 	repo.Sealed, repo.PublicKey, repo.HostKey, repo.Last = "", "", "", nil
 	switch repo.Auth {
 	case AuthToken:
 		if in.Secret == "" {
-			return api.BadRequest("an access token is required for token auth")
+			return nil, api.BadRequest("an access token is required for token auth")
 		}
 		if err := m.seal(&repo, in.Secret); err != nil {
-			return err
+			return nil, err
 		}
 	case AuthSSH:
 		priv, pub := in.Secret, ""
 		if priv == "" {
 			if priv, pub, err = newDeployKey("cloudify-" + repo.ID); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		repo.PublicKey = pub
 		if err := m.seal(&repo, priv); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	repo.HookSealed, repo.Provider, repo.StatusSealed = "", "", ""
 	if repo.AutoDeploy {
 		if err := m.newHookSecret(&repo); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := m.repos.Put(repo.ID, repo); err != nil {
-		return err
+		return nil, err
 	}
-	m.c.Audit(r, "repo.create", repo.ID, map[string]any{"url": repo.URL, "kind": repo.Kind})
-	out := map[string]any{"repo": view(repo)}
+	out := &Connected{Repo: view(repo)}
 	// With a new deploy key, the first deploy waits until the key is added.
 	if (in.Deploy == nil || *in.Deploy) && !(repo.Auth == AuthSSH && repo.PublicKey != "") {
-		d, err := m.newDeploy(repo, "", "manual", pr.UserID)
+		d, err := m.newDeploy(repo, "", "manual", by)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		out["deploy"] = d
+		out.Deploy = &d
 	}
-	api.JSON(w, http.StatusCreated, out)
-	return nil
+	return out, nil
 }
 
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {

@@ -95,7 +95,27 @@ type Instance struct {
 	AuthorizedKey string
 	// Registries supplies logins for pulling the image (nil: anonymous).
 	Registries RegistryAuth
+	// Install runs once, after the instance is created and before its
+	// first start (game server eggs).
+	Install *Install
+	// BeforeStart runs before every start, after Install (config files).
+	BeforeStart func(ctx context.Context) error
+	// Status reports progress (e.g. "installing").
+	Status func(msg string)
 }
+
+// Install is a one-time setup step: Script runs in Image (as root) with the
+// volume Volume mounted at /mnt/server, in the pod's network.
+type Install struct {
+	Image      string   `json:"image"`
+	Entrypoint []string `json:"entrypoint,omitempty"` // default: sh
+	Script     string   `json:"script"`
+	Volume     string   `json:"volume"`
+}
+
+// InstalledMarker is written into the volume once the install ran; delete
+// it to install again.
+const InstalledMarker = ".cloudify-installed"
 
 // Phase of a runtime instance.
 type Phase string
@@ -218,6 +238,10 @@ type Job struct {
 	Privileged bool
 	LogPath    string // stdout and stderr
 	Registries RegistryAuth
+	// NetNS runs the job in this network namespace instead of the host's;
+	// ResolvConf is then its /etc/resolv.conf.
+	NetNS      string
+	ResolvConf string
 }
 
 // Jobs is implemented by runtimes that can run jobs and move images

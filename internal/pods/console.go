@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -104,6 +105,7 @@ func (m *Module) handleConsole(w http.ResponseWriter, r *http.Request) error {
 
 func (m *Module) consoleRoutes(r chi.Router) {
 	r.With(authz.Require(ActConsole, podRes)).Post("/console", api.Handler(m.handleConsole))
+	r.With(authz.Require(ActManage, podRes)).Post("/reinstall", api.Handler(m.handleReinstall))
 }
 
 // playersLoop asks this server's running game pods for their players.
@@ -147,4 +149,75 @@ func (m *Module) playersLoop(ctx context.Context) {
 func samePlayers(a, b Players) bool {
 	return a.Online == b.Online && a.Max == b.Max && a.Version == b.Version && a.Name == b.Name && a.Error == b.Error &&
 		strings.Join(a.Names, ",") == strings.Join(b.Names, ",")
+}
+
+// stopCommand types the pod's stop command into its console and waits up
+// to a minute for the program to exit by itself (game servers save then).
+func (m *Module) stopCommand(ctx context.Context, r rt.Runtime, p *Pod) {
+	if !p.Console || p.StopCommand == "" || p.StopCommand == "^C" {
+		return
+	}
+	if err := m.ConsoleLocal(p.Name, p.StopCommand); err != nil {
+		return
+	}
+	deadline := time.Now().Add(time.Minute)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+		if st, err := r.State(ctx, p.Name); err != nil || st.Phase != rt.PhaseRunning {
+			return
+		}
+	}
+}
+
+// applyConfigFiles edits the pod's config files in its volumes before a start.
+func (m *Module) applyConfigFiles(p *Pod, env map[string]string) error {
+	for _, cf := range p.ConfigFiles {
+		vol := cf.Volume
+		if vol == "" && p.Install != nil {
+			vol = p.Install.Volume
+		}
+		if vol == "" && len(p.Volumes) > 0 {
+			vol = p.Volumes[0].Name
+		}
+		if vol == "" {
+			continue
+		}
+		if err := applyConfigFile(filepath.Join(m.PodDir(p.Name), "volumes", vol), cf, env); err != nil {
+			m.log.Warn("config file not updated", "pod", p.Name, "file", cf.File, "err", err)
+		}
+	}
+	return nil
+}
+
+// Reinstall makes a pod run its install step again at the next start.
+func (m *Module) reinstallLocal(p *Pod) error {
+	if p.Install == nil {
+		return api.BadRequest("%s has no install step", p.Name)
+	}
+	_ = os.Remove(filepath.Join(m.PodDir(p.Name), "volumes", p.Install.Volume, rt.InstalledMarker))
+	return m.Act(p.Name, "restart")
+}
+
+func (m *Module) handleReinstall(w http.ResponseWriter, r *http.Request) error {
+	p, err := m.getPod(r)
+	if err != nil {
+		return err
+	}
+	if p.Node != m.c.NodeID {
+		if m.Forwarder == nil {
+			return api.E(http.StatusServiceUnavailable, "node_unreachable", "pod runs on another node that is not reachable")
+		}
+		m.Forwarder.Forward(w, r, p.Node)
+		return nil
+	}
+	if err := m.reinstallLocal(p); err != nil {
+		return err
+	}
+	m.c.Audit(r, "pod.reinstall", p.Resource(), nil)
+	api.OK(w, map[string]any{"ok": true})
+	return nil
 }

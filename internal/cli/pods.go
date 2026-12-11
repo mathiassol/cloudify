@@ -46,7 +46,7 @@ type podView struct {
 // one setting send the whole spec back, so every field must be listed here.
 var specKeys = []string{"name", "description", "isolation", "image", "command", "workingDir", "env", "cpu", "memoryMB", "diskGB",
 	"volumes", "ports", "secrets", "restart", "labels", "template", "templateParams", "snapshots", "healthCheck",
-	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced", "replicas", "placement", "clusterService", "console", "query"}
+	"project", "environment", "aliases", "entrypoint", "args", "user", "shmMB", "files", "advanced", "replicas", "placement", "clusterService", "console", "query", "install", "configFiles", "stopCommand"}
 
 func podsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "pods", Aliases: []string{"pod", "p"}, Short: "Manage pods"}

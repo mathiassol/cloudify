@@ -440,18 +440,27 @@ func (m *Module) handleAdd(w http.ResponseWriter, r *http.Request) error {
 	if err := api.Decode(r, &in); err != nil {
 		return err
 	}
-	t, err := Parse([]byte(in.YAML))
+	t, err := m.SaveCustom(in.YAML, authz.From(r.Context()).UserID)
 	if err != nil {
-		return api.BadRequest("%v", err)
-	}
-	if _, ok := m.builtin[t.ID]; ok {
-		return api.Conflict("%q is a built-in template id", t.ID)
-	}
-	if err := m.custom.Put(t.ID, custom{ID: t.ID, YAML: in.YAML, CreatedBy: authz.From(r.Context()).UserID, CreatedAt: time.Now().UTC()}); err != nil {
 		return err
 	}
 	api.JSON(w, http.StatusCreated, map[string]any{"template": t})
 	return nil
+}
+
+// SaveCustom stores (or replaces) a custom template from its YAML.
+func (m *Module) SaveCustom(src, by string) (*Template, error) {
+	t, err := Parse([]byte(src))
+	if err != nil {
+		return nil, api.BadRequest("%v", err)
+	}
+	if _, ok := m.builtin[t.ID]; ok {
+		return nil, api.Conflict("%q is a built-in template id", t.ID)
+	}
+	if err := m.custom.Put(t.ID, custom{ID: t.ID, YAML: src, CreatedBy: by, CreatedAt: time.Now().UTC()}); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {

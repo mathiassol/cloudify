@@ -281,6 +281,9 @@ export function podToSpec(p: Pod): PodSpec {
     clusterService: p.clusterService,
     console: p.console,
     query: p.query,
+    install: p.install,
+    configFiles: p.configFiles,
+    stopCommand: p.stopCommand,
   }
 }
 

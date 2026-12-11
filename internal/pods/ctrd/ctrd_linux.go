@@ -223,6 +223,14 @@ func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
 	} else if !errdefs.IsNotFound(err) {
 		return err
 	}
+	if err := r.runInstall(ctx, in); err != nil {
+		return err
+	}
+	if in.BeforeStart != nil {
+		if err := in.BeforeStart(ctx); err != nil {
+			return err
+		}
+	}
 	creator, err := r.newIO(name)
 	if err != nil {
 		return err
