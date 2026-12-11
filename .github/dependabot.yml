@@ -8,6 +8,11 @@ updates:
     schedule: {interval: weekly, day: monday}
     open-pull-requests-limit: 5
     commit-message: {prefix: "deps(go)"}
+    ignore:
+      # These follow containerd itself (its go.mod sets them); bumped alone
+      # they break the build.
+      - dependency-name: github.com/containerd/containerd/api
+      - dependency-name: github.com/containerd/platforms
     groups:
       go-security:
         applies-to: security-updates
@@ -22,6 +27,10 @@ updates:
     schedule: {interval: weekly, day: monday}
     open-pull-requests-limit: 5
     commit-message: {prefix: "deps(npm)"}
+    ignore:
+      # Types follow the Node version the project builds with (22).
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
     groups:
       npm-security:
         applies-to: security-updates
