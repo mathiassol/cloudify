@@ -11,8 +11,8 @@ import (
 
 // GVisorPin is the last gVisor release whose containerd shim works with
 // containerd 1.x. From 20261005 on the shim is built on containerd 2's shim
-// library (shim protocol 3), which containerd 1.6 and 1.7 (Debian 12/13,
-// Ubuntu 22.04/24.04) cannot start: every sandbox pod fails.
+// library (shim protocol 3), which containerd 1.6 and 1.7 (Debian 12 and 13;
+// Ubuntu ships containerd 2) cannot start: every sandbox pod fails.
 const GVisorPin = "20260928"
 
 // sandboxMismatch returns why gVisor cannot run here, or "".
