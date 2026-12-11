@@ -314,16 +314,11 @@ func (p *PKI) ServerTLS() *tls.Config {
 func (p *PKI) ClientTLS() *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{p.NodeTLS}, InsecureSkipVerify: true,
 		NextProtos: []string{"http/1.1"},
-		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-			var certs []*x509.Certificate
-			for _, r := range raw {
-				c, err := x509.ParseCertificate(r)
-				if err != nil {
-					return err
-				}
-				certs = append(certs, c)
-			}
-			_, err := p.verifyChain(certs)
+		// Peers are dialled by address, so Go's hostname check cannot apply;
+		// VerifyConnection checks the chain against the cluster CA instead, and
+		// unlike VerifyPeerCertificate it also runs on resumed sessions.
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			_, err := p.verifyChain(cs.PeerCertificates)
 			return err
 		}}
 }

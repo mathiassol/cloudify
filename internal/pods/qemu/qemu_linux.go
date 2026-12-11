@@ -183,6 +183,7 @@ func (r *Runtime) Ensure(ctx context.Context, in *rt.Instance) error {
 		if out, err := exec.CommandContext(ctx, "qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", base, disk, size).CombinedOutput(); err != nil {
 			return fmt.Errorf("qemu-img: %v: %s", err, out)
 		}
+		_ = os.Remove(r.hostKeyFile(name)) // a fresh disk makes new host keys
 	} else if in.Spec.DiskGB > 0 {
 		// Grow (never shrink) when the requested size increased.
 		_ = exec.CommandContext(ctx, "qemu-img", "resize", disk, strconv.Itoa(in.Spec.DiskGB)+"G").Run()
@@ -391,7 +392,7 @@ func (r *Runtime) Dial(ctx context.Context, name string) (*ssh.Client, error) {
 		return nil, fmt.Errorf("VM is still booting (ssh not reachable yet): %w", err)
 	}
 	cfg := &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(r.signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // guest lives on our isolated bridge; key changes on reinstall
+		HostKeyCallback: r.pinnedHostKey(name),
 		Timeout:         10 * time.Second}
 	c, chans, reqs, err := ssh.NewClientConn(conn, ip, cfg)
 	if err != nil {
@@ -537,4 +538,26 @@ func launch(ctx context.Context, unit, bin string, args []string) ([]byte, error
 		}
 	}
 	return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+}
+
+// hostKeyFile holds the VM's SSH host key, recorded at the first login.
+func (r *Runtime) hostKeyFile(name string) string {
+	return filepath.Join(r.vmDir(name), "ssh_host_key")
+}
+
+// pinnedHostKey trusts the guest's host key the first time (it is created
+// inside the fresh VM) and refuses a different key afterwards, so another
+// machine on the pod network cannot pose as the VM. A new disk resets it.
+func (r *Runtime) pinnedHostKey(name string) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		path := r.hostKeyFile(name)
+		got := key.Marshal()
+		if want, err := os.ReadFile(path); err == nil {
+			if string(want) != string(got) {
+				return errors.New("the VM's SSH host key changed: refusing to connect (reinstall the VM if this was expected)")
+			}
+			return nil
+		}
+		return os.WriteFile(path, got, 0o600)
+	}
 }

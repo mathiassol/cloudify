@@ -109,7 +109,7 @@ func queryMinecraft(ctx context.Context, addr string) (Players, error) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	host, portS, _ := net.SplitHostPort(addr)
-	port, _ := strconv.Atoi(portS)
+	port, _ := strconv.ParseUint(portS, 10, 16)
 	var hs bytes.Buffer
 	writeVarInt(&hs, 0x00) // handshake
 	writeVarInt(&hs, 767)  // protocol version (any works for a status request)

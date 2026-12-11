@@ -67,7 +67,16 @@ jobs:
           echo "from=$from" >> "$GITHUB_OUTPUT"; echo "to=$to" >> "$GITHUB_OUTPUT"
           echo "Verifying $from -> $to"
       - name: Install, run, reboot and update on each OS
-        run: sudo env CHANNEL=github FROM=${{ steps.v.outputs.from }} TO=${{ steps.v.outputs.to }} ARCH=${{ matrix.arch }} DISTROS="${{ inputs.distros || matrix.distros }}" bash test/e2e/platforms-e2e.sh "$PWD"
+        # Values go through the environment, never pasted into the script.
+        env:
+          FROM: ${{ steps.v.outputs.from }}
+          TO: ${{ steps.v.outputs.to }}
+          ARCH: ${{ matrix.arch }}
+          DISTROS: ${{ inputs.distros || matrix.distros }}
+        run: |
+          for v in "$FROM" "$TO"; do [[ "$v" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "bad version $v"; exit 1; }; done
+          [[ "$DISTROS" =~ ^[a-z0-9 ]+$ ]] || { echo "bad distros"; exit 1; }
+          sudo env CHANNEL=github FROM="$FROM" TO="$TO" ARCH="$ARCH" DISTROS="$DISTROS" bash test/e2e/platforms-e2e.sh "$PWD"
       - name: Logs
         if: always()
         run: sudo sh -c 'cat /root/cfy-platforms-e2e/results.txt; tail -n 40 /root/cfy-platforms-e2e/install-*.log' || true
