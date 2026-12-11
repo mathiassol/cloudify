@@ -101,7 +101,7 @@ else
 fi
 chmod +x "$CLI"
 [ -f "$WORK/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -f "$WORK/id_ed25519"
-SSH="ssh -i $WORK/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=6"
+SSH="ssh -i $WORK/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=$((5 * T)) -o ServerAliveInterval=5 -o ServerAliveCountMax=$((6 * T))"
 VM=$NET.11
 BASE="http://$VM:7080"
 export CLOUDIFY_CONFIG="$WORK/cli.json"
