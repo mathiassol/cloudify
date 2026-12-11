@@ -48,6 +48,9 @@ type Module struct {
 	audit    store.Collection[AuditEntry]
 
 	throttle *throttle
+	// userThrottle limits failed sign-ins per account from all addresses
+	// together, so guessing from many addresses is slowed down too.
+	userThrottle *throttle
 	// Insecure disables the Secure cookie flag (dev over http).
 	Insecure bool
 	// now is replaceable in tests.
@@ -60,7 +63,7 @@ type Module struct {
 
 // New returns the module.
 func New() *Module {
-	return &Module{throttle: newThrottle(5, 15*time.Minute), now: time.Now, lastSeen: map[string]time.Time{}}
+	return &Module{throttle: newThrottle(5, 15*time.Minute), userThrottle: newThrottle(20, 15*time.Minute), now: time.Now, lastSeen: map[string]time.Time{}}
 }
 
 func (m *Module) Name() string { return "auth" }
@@ -293,16 +296,7 @@ func (m *Module) Audit(r *http.Request, action, target string, details map[strin
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
-		return ip
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return strings.Trim(host, "[]")
-}
+func clientIP(r *http.Request) string { return api.ClientIP(r) }
 
 // janitor purges expired sessions, device codes and invites hourly.
 func (m *Module) janitor(ctx context.Context) {

@@ -277,16 +277,9 @@ func (m *Module) approvalGate(r *http.Request, jt *JoinToken, req JoinRequest) e
 	}
 }
 
-func requestIP(r *http.Request) string {
-	if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
-		return ip
-	}
-	host := r.RemoteAddr
-	if i := strings.LastIndexByte(host, ':'); i > 0 {
-		host = host[:i]
-	}
-	return strings.Trim(host, "[]")
-}
+// requestIP is shown when approving a join: it must not be what the joining
+// machine claims in a header.
+func requestIP(r *http.Request) string { return api.ClientIP(r) }
 
 // ProvisionScript is the provider setup script: a POSIX sh script that
 // installs a one-shot first-boot service which waits for the network,

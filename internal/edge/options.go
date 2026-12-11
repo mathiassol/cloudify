@@ -194,19 +194,7 @@ func applyOptions(ep *Endpoint, o Options) error {
 // clientIP is the visitor's address: what Cloudflare reports for requests
 // through the tunnel (which arrive from this server itself), otherwise the
 // connection's address.
-func clientIP(r *http.Request) net.IP {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	ip := net.ParseIP(host)
-	if ip != nil && ip.IsLoopback() {
-		if v := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); v != nil {
-			return v
-		}
-	}
-	return ip
-}
+func clientIP(r *http.Request) net.IP { return net.ParseIP(api.ClientIP(r)) }
 
 // viaHTTPS reports whether the visitor used HTTPS.
 func viaHTTPS(r *http.Request) bool {

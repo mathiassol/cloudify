@@ -183,7 +183,8 @@ func (m *Module) requirePeer(next http.Handler) http.Handler {
 			http.Error(w, "node removed from cluster", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerCtxKey{}, id)))
+		ctx := api.WithTrustedProxy(context.WithValue(r.Context(), peerCtxKey{}, id))
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

@@ -320,6 +320,41 @@ func TestLoginThrottle(t *testing.T) {
 	}
 }
 
+// Guessing one account's password from many addresses is limited too, and
+// a CF-Connecting-IP header from a client does not give a new address.
+func TestLoginThrottlePerAccount(t *testing.T) {
+	e := newEnv(t)
+	e.m.CreateUser(CreateUserInput{Username: "uu", Password: "0123456789ab"})
+	try := func(ip, pw string) int {
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"uu","password":"`+pw+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("CF-Connecting-IP", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// The test server is on loopback, so the header counts there: each
+	// address gets its own per-address limit, the account's limit still hits.
+	for i := 0; i < 20; i++ {
+		if st := try(fmt.Sprintf("198.51.100.%d", i), "wrong-password"); st != 401 {
+			t.Fatalf("attempt %d: %d", i, st)
+		}
+	}
+	if st := try("198.51.100.200", "0123456789ab"); st != 429 {
+		t.Fatalf("per-account limit: %d", st)
+	}
+	// From elsewhere than this machine, the header is ignored.
+	r := httptest.NewRequest("POST", "/", nil)
+	r.RemoteAddr = "203.0.113.5:1234"
+	r.Header.Set("CF-Connecting-IP", "1.1.1.1")
+	if ip := clientIP(r); ip != "203.0.113.5" {
+		t.Fatalf("spoofed address believed: %s", ip)
+	}
+}
+
 func TestSessionRevocationAcrossNodes(t *testing.T) {
 	// A session minted on node A is accepted on node B within the grace window
 	// before replication, and rejected on B once the revocation replicates.
