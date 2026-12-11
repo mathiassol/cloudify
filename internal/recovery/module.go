@@ -29,11 +29,21 @@ func (m *Module) Routes(r chi.Router) {
 	r.With(authz.Authenticated).Post("/recovery/file", api.Handler(m.handleFile))
 }
 
+// OwnerOnly refuses callers that are not an owner. Everything that exposes
+// the cluster's keys goes through it: the recovery file itself, and anything
+// that writes a copy of it somewhere or reveals the key a copy is sealed with.
+func OwnerOnly(r *http.Request, what string) error {
+	if p := authz.From(r.Context()); p == nil || !p.Owner {
+		return api.E(http.StatusForbidden, "owner_only", "only an owner can %s: it gives access to the cluster's keys", what)
+	}
+	return nil
+}
+
 // handleFile returns the encrypted recovery file. It holds the cluster's
 // keys, so only owners may download it, and every download is audited.
 func (m *Module) handleFile(w http.ResponseWriter, r *http.Request) error {
-	if !authz.From(r.Context()).Owner {
-		return api.E(http.StatusForbidden, "owner_only", "only an owner can download the recovery file: it holds the cluster's keys")
+	if err := OwnerOnly(r, "download the recovery file"); err != nil {
+		return err
 	}
 	var in struct {
 		Passphrase string `json:"passphrase"`
