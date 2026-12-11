@@ -182,7 +182,7 @@ function NodesPanel() {
                   <div className="list__main">
                     <div className="list__title truncate">{n.name}</div>
                     {hw.memoryMB > 0 ? (
-                      <Meter value={(hw.memoryMB - hw.memFreeMB) / hw.memoryMB} detail={`${formatMB(hw.memoryMB - hw.memFreeMB)} of ${formatMB(hw.memoryMB)} memory`} className="meter--inline" />
+                      <Meter ariaLabel="Memory in use" value={(hw.memoryMB - hw.memFreeMB) / hw.memoryMB} detail={`${formatMB(hw.memoryMB - hw.memFreeMB)} of ${formatMB(hw.memoryMB)} memory`} className="meter--inline" />
                     ) : (
                       <div className="list__meta">{[hw.os, hw.arch].filter(Boolean).join(', ')}</div>
                     )}

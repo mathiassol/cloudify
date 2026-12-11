@@ -33,7 +33,8 @@ export interface TableProps<T> {
 export function Table<T>({ columns, rows, rowKey, onRowClick, loading, empty, caption, className }: TableProps<T>) {
   if (!loading && rows && rows.length === 0 && empty) return <>{empty}</>
   return (
-    <div className="table-wrap">
+    // Focusable so keyboard users can scroll a wide table sideways.
+    <div className="table-wrap" tabIndex={0} role="region" aria-label={caption ?? 'Table'}>
       <table className={cx('table', 'table--stack', className)}>
         {caption && <caption className="sr-only">{caption}</caption>}
         <thead>

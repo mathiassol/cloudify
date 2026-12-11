@@ -19,11 +19,11 @@
   height: 44px;
   border-radius: var(--radius);
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
 }
 .update-status__mark.is-available {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .update-status__mark.is-neutral {
   background: var(--inset);
@@ -31,7 +31,7 @@
 }
 .update-status__mark.is-strong {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .update-status__title {
   display: flex;
@@ -102,7 +102,7 @@
   max-width: 34ch;
 }
 .downtime--zero .downtime__head .icon {
-  color: var(--success);
+  color: var(--success-ink);
 }
 .downtime__lines {
   list-style: none;
@@ -326,19 +326,19 @@
 }
 .ustep--success .ustep__marker {
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
 }
 .ustep--accent .ustep__marker {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .ustep--warning .ustep__marker {
   background: var(--warning-soft);
-  color: var(--warning);
+  color: var(--warning-ink);
 }
 .ustep--danger .ustep__marker {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .ustep.is-active .ustep__marker {
   box-shadow: 0 0 0 4px var(--accent-soft);
@@ -386,15 +386,15 @@
 
 .history-icon--success {
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
 }
 .history-icon--rolled-back {
   background: var(--warning-soft);
-  color: var(--warning);
+  color: var(--warning-ink);
 }
 .history-icon--failed {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .rollback-list {
@@ -473,7 +473,7 @@
   min-height: 48px;
 }
 .update-banner__inner > .icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .update-banner__text {
   flex: 1;
@@ -491,7 +491,7 @@
   border-bottom-color: color-mix(in srgb, var(--danger) 22%, transparent);
 }
 .update-banner--strong .update-banner__inner > .icon {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .update-banner__cta {
   flex: none;
@@ -523,7 +523,7 @@
   padding: 0 12px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 12.5px;
   font-weight: 550;
   text-decoration: none;

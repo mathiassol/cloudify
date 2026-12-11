@@ -133,7 +133,7 @@
   padding: 0 10px 0 9px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--phase) 12%, transparent);
-  color: color-mix(in srgb, var(--phase) 82%, var(--text));
+  color: var(--phase-ink, color-mix(in srgb, var(--phase) 82%, var(--text)));
   font-size: 12.5px;
   font-weight: 550;
   white-space: nowrap;
@@ -145,15 +145,19 @@
 }
 .phase--success {
   --phase: var(--success);
+  --phase-ink: var(--success-ink);
 }
 .phase--accent {
   --phase: var(--accent);
+  --phase-ink: var(--accent-ink);
 }
 .phase--warning {
   --phase: var(--warning);
+  --phase-ink: var(--warning-ink);
 }
 .phase--danger {
   --phase: var(--danger);
+  --phase-ink: var(--danger-ink);
 }
 .phase__dot {
   width: 7px;
@@ -553,10 +557,10 @@
   color: var(--muted);
 }
 .exec__meta .ok {
-  color: var(--success);
+  color: var(--success-ink);
 }
 .exec__meta .bad {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .code-block--err {
   background: var(--danger-soft);
@@ -611,7 +615,7 @@
   font-size: 13px;
 }
 .files__notice .icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .files__body {
   min-height: 320px;
@@ -705,7 +709,7 @@
   color: var(--subtle);
 }
 .files__icon.is-dir {
-  color: var(--accent);
+  color: var(--accent-ink);
   opacity: 0.85;
 }
 .files__size,
@@ -747,7 +751,7 @@
   border: 2px dashed var(--accent);
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-  color: var(--accent);
+  color: var(--accent-ink);
   pointer-events: none;
   animation: fade-in 120ms var(--ease);
 }
@@ -811,7 +815,7 @@
   background: var(--hover);
 }
 .uploads__toggle .icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .uploads__bar {
   height: 3px;
@@ -847,7 +851,7 @@
   color: var(--muted);
 }
 .uploads__list li.is-error .uploads__state {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .uploads__list li.is-canceled {
   color: var(--subtle);
@@ -872,7 +876,7 @@
   color: var(--subtle);
 }
 .uploads__x:hover {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
 }
 
@@ -1335,13 +1339,13 @@
   line-height: 1.2;
 }
 .count__n--success {
-  color: var(--success);
+  color: var(--success-ink);
 }
 .count__n--accent {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .count__n--danger {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .count__label {
   font-size: 12.5px;
@@ -1461,5 +1465,5 @@
 .console-input__error {
   flex-basis: 100%;
   font-size: 12.5px;
-  color: var(--danger);
+  color: var(--danger-ink);
 }

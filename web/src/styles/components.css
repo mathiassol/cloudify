@@ -47,7 +47,7 @@
 .btn--danger {
   --btn-bg: var(--danger-soft);
   --btn-bg-hover: color-mix(in srgb, var(--danger) 18%, transparent);
-  --btn-fg: var(--danger);
+  --btn-fg: var(--danger-ink);
 }
 .btn--sm {
   height: var(--control-h-sm);
@@ -61,6 +61,7 @@
 .btn--icon {
   width: var(--control-h);
   padding: 0;
+  flex-shrink: 0;
 }
 .btn--icon.btn--sm {
   width: var(--control-h-sm);
@@ -130,7 +131,7 @@
 }
 .field__error {
   font-size: 12.5px;
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 /* ---------- Inputs ---------- */
@@ -470,19 +471,19 @@
 }
 .badge--accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .badge--success {
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
 }
 .badge--warning {
   background: var(--warning-soft);
-  color: var(--warning);
+  color: var(--warning-ink);
 }
 .badge--danger {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .badge--mono {
   font-family: var(--font-mono);
@@ -727,13 +728,13 @@
 }
 .menu__item--danger,
 .menu__item--danger .icon {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .menu__item[aria-checked='true'] {
   font-weight: 550;
 }
 .menu__item[aria-checked='true'] .icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .menu__sep {
   height: 1px;
@@ -784,12 +785,17 @@
 /* Segmented control */
 .segmented {
   display: inline-flex;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   padding: 3px;
   gap: 2px;
   border-radius: var(--radius-sm);
   background: var(--inset);
 }
 .segmented button {
+  flex-shrink: 0;
+  white-space: nowrap;
   height: 30px;
   padding: 0 12px;
   border: 0;
@@ -851,13 +857,13 @@
   margin-top: 1px;
 }
 .toast--success .toast__icon {
-  color: var(--success);
+  color: var(--success-ink);
 }
 .toast--danger .toast__icon {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .toast--warning .toast__icon {
-  color: var(--warning);
+  color: var(--warning-ink);
 }
 .toast__title {
   font-weight: 550;
@@ -1079,25 +1085,25 @@
   background: var(--danger-soft);
 }
 .callout--danger .icon {
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .callout--warning {
   background: var(--warning-soft);
 }
 .callout--warning .icon {
-  color: var(--warning);
+  color: var(--warning-ink);
 }
 .callout--success {
   background: var(--success-soft);
 }
 .callout--success .icon {
-  color: var(--success);
+  color: var(--success-ink);
 }
 .callout--accent {
   background: var(--accent-soft);
 }
 .callout--accent .icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .callout__title {
   font-weight: 600;
@@ -1240,7 +1246,7 @@
   padding: 0;
 }
 .chip button:hover {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
 }
 .chip--static {
@@ -1270,3 +1276,20 @@
 .tchart__tiprow { display: flex; align-items: center; gap: 6px; }
 .tchart__table { max-height: 220px; overflow: auto; font-size: 12.5px; }
 .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px 24px; }
+
+/* Touch screens: controls at least 40px (icon buttons) or 32px (text links) high, WCAG 2.5.8. */
+@media (pointer: coarse) {
+  .btn--icon,
+  .btn--icon.btn--sm {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .link-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+  }
+  .segmented button {
+    height: 36px;
+  }
+}

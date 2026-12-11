@@ -105,7 +105,7 @@
   margin-bottom: 20px;
   border-radius: 16px;
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
 }
 
 /* TOTP setup: QR tile + numbered steps */

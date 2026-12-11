@@ -13,8 +13,8 @@
   --hairline: #dedee2;
   --hairline-strong: #d2d2d8;
   --text: #1b1b20;
-  --muted: #6b6b75;
-  --subtle: #92929c;
+  --muted: #5f5f69;
+  --subtle: #64646e;
   --hover: rgb(27 27 32 / 0.045);
   --press: rgb(27 27 32 / 0.08);
 
@@ -26,6 +26,11 @@
   --danger: #d1453b;
   --success: #2f9e6b;
   --warning: #c98a1a;
+  /* Text in status colours: darker than the fills, for 4.5:1 contrast on tinted backgrounds. */
+  --accent-ink: #4245bf;
+  --danger-ink: #a8302a;
+  --success-ink: #1a6b45;
+  --warning-ink: #7a5106;
 
   --overlay-bg: #f7f7f8;
   --scrim: rgb(27 27 32 / 0.26);
@@ -46,8 +51,8 @@
     --hairline: #36363d;
     --hairline-strong: #414149;
     --text: #e7e7eb;
-    --muted: #9a9aa4;
-    --subtle: #74747e;
+    --muted: #a6a6b0;
+    --subtle: #9797a1;
     --hover: rgb(231 231 235 / 0.045);
     --press: rgb(231 231 235 / 0.08);
 
@@ -61,6 +66,10 @@
     --danger: #e0645a;
     --success: #4cb787;
     --warning: #d9a03c;
+    --accent-ink: #a0a2f5;
+    --danger-ink: #f08a81;
+    --success-ink: #55c290;
+    --warning-ink: #e0ac4e;
 
     --overlay-bg: #2a2a30;
     --raised: #3a3a41;
@@ -79,8 +88,8 @@
   --hairline: #36363d;
   --hairline-strong: #414149;
   --text: #e7e7eb;
-  --muted: #9a9aa4;
-  --subtle: #74747e;
+  --muted: #a6a6b0;
+  --subtle: #9797a1;
   --hover: rgb(231 231 235 / 0.045);
   --press: rgb(231 231 235 / 0.08);
 
@@ -90,6 +99,10 @@
   --danger: #e0645a;
   --success: #4cb787;
   --warning: #d9a03c;
+  --accent-ink: #a0a2f5;
+  --danger-ink: #f08a81;
+  --success-ink: #55c290;
+  --warning-ink: #e0ac4e;
 
   --overlay-bg: #2a2a30;
   --raised: #3a3a41;

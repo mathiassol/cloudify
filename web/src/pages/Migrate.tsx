@@ -78,10 +78,10 @@ function JobProgress({ id }: { id: string }) {
   )
 }
 
-function NodeSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function NodeSelect({ id, value, onChange }: { id?: string; value: string; onChange: (v: string) => void }) {
   const nodes = useNodes()
   return (
-    <Select value={value} onChange={(e) => onChange(e.target.value)}>
+    <Select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">This server</option>
       {(nodes.data ?? []).map((n) => (
         <option key={n.id} value={n.id}>

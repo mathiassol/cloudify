@@ -82,7 +82,7 @@
   color: var(--text);
 }
 .nav-link.active .icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .nav-link.active::before {
   content: '';
