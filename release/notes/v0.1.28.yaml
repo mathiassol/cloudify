@@ -1,0 +1,49 @@
+priority: high
+security: true
+summary: Security release - fixes from a full security review (pods writing host files, permission gaps, endpoint hijacking, patched dependencies), plus documentation, accessibility and new release tests.
+notes: |
+  **Security.** A review of the whole of Cloudify found problems that let a pod, or a person with
+  narrow permissions, reach further than they should. All are fixed; update soon. Most need a
+  user account or a pod first; none lets someone without either take over a server.
+
+  - Pods can no longer make Cloudify write or read files on the server through links in their own
+    files (config files of game servers, the console, sandbox logs, restores, snapshots, imports).
+  - Pods get Docker's default system call filter (seccomp), and cannot reach the cloud provider's
+    metadata address, where provider setup scripts keep their join token. Apps that need the filter
+    off: the new "No seccomp filter" advanced option.
+  - Permissions: using another pod's volume needs permission on that pod; machine and global secrets
+    can only be given to a pod by someone allowed to read every secret; moving a pod into a project
+    needs permission there; template deploys check the advanced-options permission; resetting
+    another person's password or 2FA needs all of their permissions.
+  - Endpoints cannot take over the console's name, the servers' relay names, or paths on a name
+    another person's pod publishes; public TCP/UDP ports only catch traffic meant for the server.
+  - Recovery keys and the cluster recovery file in backups are for the owner only. Changing a single
+    sign-on provider's address unlinks its accounts. Access tokens cannot add passkeys or change
+    sign-in settings. Sign-in limits no longer trust addresses sent by the client.
+  - A removed server is refused by the others. The installer checks each binary against its own
+    entry in the signed release.
+  - Dependencies with known vulnerabilities updated (containerd, go-git, gRPC and others) and built
+    with Go 1.27.5.
+
+  **Also new**
+  - Documentation site: getting started, every feature, provider guides and a CLI reference.
+  - The console passes an accessibility audit: better contrast, labels, keyboard access and larger
+    touch targets on phones.
+  - `cloudify sso set --role` takes role names. `cloudify templates rm`. Platform imports list
+    domains they could not publish.
+  - The installer explains how to turn on the memory controller on Raspberry Pi OS.
+  - Every release is now tested on Debian 12/13 and Ubuntu 22.04/24.04 (amd64 and arm64), and
+    updated from every earlier release.
+
+  **Changes you might notice**
+  - Admins who are not the owner add backup destinations without the recovery file.
+  - A wildcard over your whole domain (`*.example.com`) needs permission for all endpoints.
+  - Ports 53, 67 and 51820 cannot be public endpoint ports.
+  - Absolute or `..` paths in a compose file's `env_file`, `include` or `extends` are refused.
+  - Importing from a panel on the server itself (localhost) is refused.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
+  extraDowntimeSeconds: 0
+  notes: "Pods keep running. The seccomp filter applies to each container pod the next time it starts."

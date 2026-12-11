@@ -331,6 +331,33 @@ Still open from Phase 7 (placed here so they are not lost):
 | 8.4 | Upgrade tests from every earlier release, plus long-running soak tests across sites | M |
 | 8.5 | Accessibility and mobile pass on the console | S |
 
+Progress:
+- 8.1: a documentation site in `site/` (VitePress, published by the `docs` workflow to GitHub Pages): getting started, a page per feature, provider guides (Hetzner, netcup, Scaleway, OVHcloud, home servers and Raspberry Pi), the security model, ports and paths, and a CLI reference generated from the CLI. CI fails when the reference is stale or a page links nowhere. Checking the pages against the code found four bugs (fixed).
+- 8.2: `test/e2e/platforms-e2e.sh` installs, runs container and gVisor pods behind an endpoint, reboots and updates on Debian 12/13 and Ubuntu 22.04/24.04, amd64 or arm64. The `platforms` workflow runs it for every published release (previous release → new one through the real signed channel) on amd64 and arm64 runners. The installer now checks for the cgroup memory controller that Raspberry Pi OS leaves off, and warns about 16K-page kernels.
+- 8.3:
+  - `SECURITY.md`: private reporting through GitHub advisories, the latest release gets fixes.
+  - Dependencies: govulncheck found 31 reachable vulnerabilities (go-git, containerd, grpc, x/net, the Go standard library and more), all fixed by updates and a pinned Go 1.27.5. govulncheck and npm audit run on every push and weekly (`security` workflow).
+  - An internal review of four attack surfaces (accounts and permissions, cluster trust and updates, pod isolation, the edge and server-side requests), done the way an outside firm would, found and fixed: host file writes as root through config files, the console pipe, sandbox logs and archive restores (PITR, Pterodactyl, snapshots); borrowing another pod's volume, global secrets and other projects' data through pod edits; template deploys skipping the advanced-options check; endpoint hijacking of the console and other tenants' hostnames; settings admins reaching the cluster keys through backups; SSO issuer swaps signing in as other users; access tokens turning into full sessions via passkeys; local repositories cloned through Git addresses; removed servers still trusted by the others; spoofable client addresses for sign-in limits; pods reaching cloud metadata (where setup-script join tokens live). Pods also get Docker's default seccomp filter now.
+- 8.4: `test/e2e/upgrade-e2e.sh` starts from every published release (its own installer, CLI and signature from GitHub), seeds state, updates through that release's own updater to the current source and checks everything survived. `test/e2e/soak-e2e.sh` runs three servers with WAN latency and loss through hours of churn (pods, moves, restarts, a server cut off) and checks convergence, data, availability and resource growth. `docs/RELEASING.md` lists them as release checks.
+- 8.5: an axe-core audit (WCAG 2.2 AA) of every console page in light and dark, desktop and phone width: contrast, names for meters and selects, keyboard access to wide tables, phone overflow and touch-target sizes. Now clean.
+
+Still open from Phase 8 (placed here so they are not lost):
+- An external security review by an independent firm (needs the owner to commission one); the internal review above is the stand-in.
+- Turn on GitHub private vulnerability reporting and GitHub Pages (Settings → Pages → GitHub Actions) for the repository; both are repository settings for the owner.
+- Run Cloudify on a real Raspberry Pi and other arm64 boards (verified only in emulation and on arm64 CI runners), and the soak test across real sites.
+- Security follow-ups found in the review, not yet done:
+  - Rotate the cluster CA and master key after removing a server (today the removed server is refused, but still holds the keys).
+  - Pin peer certificates when dialing out too (today only incoming connections check the pin); servers on older versions have no pin until they update.
+  - Join over plain HTTP in LAN mode can be intercepted: encrypt the bundle to a key derived from the join token, and stop offering plain-HTTP join commands.
+  - Single-use join tokens can be used once per server before replication catches up.
+  - Provider setup scripts: consider approval on by default (their tokens are reusable and live in cloud metadata).
+  - Tunnel endpoints with Cloudflare Access are reachable by sending their Host header straight to a public console port; check the `Cf-Access-Jwt-Assertion` header.
+  - A specific hostname under someone else's wildcard can still take paths from it; other servers' custom mesh ports are not reserved as public ports.
+  - Filter terminal escape sequences in `cloudify logs` output; run QEMU with `-sandbox on` and without root; check whether BuildKit `RUN` steps can reach the server's localhost; narrow the console's CSP `connect-src`.
+  - Project file dry runs do not yet report volume-borrowing or secret-scope refusals; they show up when applied.
+  - During a rolling update older servers still trust client address headers, and an older server saving a pod drops its secret-scope pin.
+  - Grants and snapshots of a deleted pod may apply to a new pod with the same name (unconfirmed).
+
 ---
 
 ## Order and reasoning
