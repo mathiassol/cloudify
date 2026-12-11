@@ -23,7 +23,9 @@ import (
 
 // Grant actions.
 const (
-	ActNodesView   = "nodes.view"
+	ActNodesView = "nodes.view"
+	// ActNodesManage adds servers, which receive the cluster keys: it is
+	// equivalent to full control of the cluster.
 	ActNodesManage = "nodes.manage"
 	// ActNodesSSH: the user's SSH keys are installed on every server (root).
 	ActNodesSSH = "nodes.ssh"
@@ -130,7 +132,7 @@ func (m *Module) Init(c *core.Core) error {
 func (m *Module) Grants() []authz.Def {
 	return []authz.Def{
 		{Action: ActNodesView, Group: "Nodes", Label: "View nodes", Description: "See servers and their hardware"},
-		{Action: ActNodesManage, Group: "Nodes", Label: "Manage nodes", Description: "Add, cordon and remove servers"},
+		{Action: ActNodesManage, Group: "Nodes", Label: "Manage nodes", Description: "Add, cordon and remove servers. A server added this way gets the cluster's keys, so this equals full control of the cluster: give it only to people you would make an owner"},
 		{Action: ActNodesSSH, Group: "Nodes", Label: "Server login (SSH)", Description: "Their SSH keys are installed on every server and can log in as root"},
 	}
 }
