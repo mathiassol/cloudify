@@ -17,6 +17,9 @@ on:
       from:
         description: "Release to start from; default: the one before"
         required: false
+      distros:
+        description: "Only these systems (e.g. ubuntu2204 ubuntu2404); default: all for the architecture"
+        required: false
 
 permissions:
   contents: read
@@ -62,7 +65,7 @@ jobs:
           echo "from=$from" >> "$GITHUB_OUTPUT"; echo "to=$to" >> "$GITHUB_OUTPUT"
           echo "Verifying $from -> $to"
       - name: Install, run, reboot and update on each OS
-        run: sudo env CHANNEL=github FROM=${{ steps.v.outputs.from }} TO=${{ steps.v.outputs.to }} ARCH=${{ matrix.arch }} DISTROS="${{ matrix.distros }}" bash test/e2e/platforms-e2e.sh "$PWD"
+        run: sudo env CHANNEL=github FROM=${{ steps.v.outputs.from }} TO=${{ steps.v.outputs.to }} ARCH=${{ matrix.arch }} DISTROS="${{ inputs.distros || matrix.distros }}" bash test/e2e/platforms-e2e.sh "$PWD"
       - name: Logs
         if: always()
         run: sudo sh -c 'cat /root/cfy-platforms-e2e/results.txt; tail -n 40 /root/cfy-platforms-e2e/install-*.log' || true

@@ -24,6 +24,7 @@ NET=192.168.94
 DISTROS="${DISTROS:-debian12 debian13 ubuntu2204 ubuntu2404}"
 ARCH="${ARCH:-amd64}"
 CHANNEL="${CHANNEL:-local}"
+MIRROR=""
 mkdir -p "$WORK/www/dl" "$WORK/images"
 log() { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mFAIL: %s\033[0m\n' "$*"; exit 1; }
@@ -86,6 +87,17 @@ else
   curl -fsSL -o "$CLI" "https://github.com/mathiassol/cloudify/releases/download/v$TO/cloudify-linux-$HCLI" || die "download the CLI"
   INSTALL="set -o pipefail; curl -fsSL https://github.com/mathiassol/cloudify/releases/download/v$FROM/install.sh | CLOUDIFY_NO_SETUP=1 bash"
   SETUP_ENV=""
+  # The server updates from a local mirror of TO's real, signed release files:
+  # GitHub's API allows 60 requests an hour per address, which CI runners
+  # share, and releases before 0.1.28 have no fallback. The signature is still
+  # checked against the official key.
+  mkdir -p "$WORK/www/releases/$TO"
+  for f in manifest.json manifest.json.sig "cloudifyd-linux-$ARCH" "cloudify-linux-$ARCH"; do
+    curl -fsSL -o "$WORK/www/releases/$TO/$f" "https://github.com/mathiassol/cloudify/releases/download/v$TO/$f" || die "download $f of $TO"
+  done
+  echo "{\"releases\":[\"$TO\"]}" > "$WORK/www/releases/index.json"
+  (cd "$WORK/www" && setsid python3 -m http.server 8000 --bind $NET.1 >/dev/null 2>&1 & echo $! > "$WORK/http.pid")
+  MIRROR="http://$NET.1:8000/releases"
 fi
 chmod +x "$CLI"
 [ -f "$WORK/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -f "$WORK/id_ed25519"
@@ -175,6 +187,10 @@ check_distro() { # runs the checks; returns non-zero at the first failure (print
   rm -f "$CLOUDIFY_CONFIG"
   for i in $(seq 1 $((30 * T))); do "$CLI" login "$BASE" --token "$tok" --name plat >/dev/null 2>&1 && break; sleep 2; done
   "$CLI" nodes ls >/dev/null 2>&1 || bad "login" || return 1
+  if [ -n "${MIRROR:-}" ]; then
+    $SSH root@$VM "python3 -c 'import json; p=\"/etc/cloudify/cloudifyd.json\"; c=json.load(open(p)); c[\"updateUrl\"]=\"$MIRROR\"; json.dump(c, open(p, \"w\"), indent=2)' && systemctl restart cloudifyd" || bad "point updates at the mirror" || return 1
+    for i in $(seq 1 $((30 * T))); do "$CLI" nodes ls >/dev/null 2>&1 && break; sleep 2; done
+  fi
 
   step "container pod with a volume and an endpoint"
   "$CLI" pods create web --image nginx:1.27-alpine -p 80 -v site:/usr/share/nginx/html >/dev/null || { bad "create"; return 1; }
