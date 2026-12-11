@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/url"
@@ -139,12 +140,24 @@ anyone the provider lets through gets an account; limit that with --domain or --
 			}
 			body["clientSecret"] = secret
 			rm := map[string][]string{}
+			var roleIDs map[string]string // name or id -> id
 			for _, kv := range roleMap {
 				g, r, ok := strings.Cut(kv, "=")
 				if !ok || g == "" || r == "" {
 					return fmt.Errorf("--role takes GROUP=ROLE, got %q", kv)
 				}
-				rm[g] = append(rm[g], strings.Split(r, ",")...)
+				if roleIDs == nil {
+					if roleIDs, err = roleIndex(cmd.Context(), c); err != nil {
+						return err
+					}
+				}
+				for _, name := range strings.Split(r, ",") {
+					id, ok := roleIDs[strings.ToLower(strings.TrimSpace(name))]
+					if !ok {
+						return fmt.Errorf("--role %s: no role named %q (see cloudify roles ls)", kv, name)
+					}
+					rm[g] = append(rm[g], id)
+				}
 			}
 			body["roleMap"] = rm
 			var res struct {
@@ -184,4 +197,24 @@ anyone the provider lets through gets an account; limit that with --domain or --
 		},
 	})
 	return cmd
+}
+
+// roleIndex maps role names and ids (lower case) to ids: the server stores
+// ids, people type names.
+func roleIndex(ctx context.Context, c *Client) (map[string]string, error) {
+	var res struct {
+		Roles []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"roles"`
+	}
+	if err := c.Do(ctx, "GET", "/roles", nil, &res); err != nil {
+		return nil, err
+	}
+	m := map[string]string{}
+	for _, r := range res.Roles {
+		m[strings.ToLower(r.Name)] = r.ID
+		m[strings.ToLower(r.ID)] = r.ID
+	}
+	return m, nil
 }

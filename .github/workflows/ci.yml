@@ -21,3 +21,7 @@ jobs:
       - run: cd web && npm ci && npm run build
       - run: go vet ./...
       - run: go test ./...
+      - name: CLI reference is up to date
+        run: go run ./tools/clidocs site/reference && git diff --exit-code -- site/reference
+      - name: Docs site builds (fails on dead links)
+        run: cd site && npm ci && npm run build

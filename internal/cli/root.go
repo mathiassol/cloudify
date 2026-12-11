@@ -196,3 +196,6 @@ func outputCustom(v any, human func()) error {
 	human()
 	return nil
 }
+
+// Root returns the command tree (used to generate the CLI reference).
+func Root() *cobra.Command { return newRoot() }

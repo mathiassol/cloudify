@@ -750,14 +750,15 @@ func (m *Module) importApp(ctx context.Context, pr *authz.Principal, a PlatformA
 		if err != nil {
 			return "", err
 		}
+		var failed []string
 		if in.Domains {
 			for _, d := range a.Domains {
 				if pod := composePod(res, d.Pod); pod != "" {
-					_ = m.publish(ctx, d.Host, pod, d.Port, pr.UserID)
+					failed = m.publishNoted(ctx, failed, d.Host, pod, d.Port, pr.UserID)
 				}
 			}
 		}
-		return fmt.Sprintf("compose stack %s/%s with %d pods", a.Project, a.Environment, len(res.Created)+len(res.Updated)), nil
+		return fmt.Sprintf("compose stack %s/%s with %d pods", a.Project, a.Environment, len(res.Created)+len(res.Updated)) + notPublished(failed), nil
 	case "image", "database":
 		if err := m.ensureProject(a.Project, pr.UserID); err != nil {
 			return "", err
@@ -773,12 +774,13 @@ func (m *Module) importApp(ctx context.Context, pr *authz.Principal, a PlatformA
 		if _, err := m.pods.Create(s, pr); err != nil {
 			return "", err
 		}
+		var failed []string
 		if in.Domains {
 			for _, d := range a.Domains {
-				_ = m.publish(ctx, d.Host, s.Name, d.Port, pr.UserID)
+				failed = m.publishNoted(ctx, failed, d.Host, s.Name, d.Port, pr.UserID)
 			}
 		}
-		return "pod " + s.Name, nil
+		return "pod " + s.Name + notPublished(failed), nil
 	case "git":
 		if m.Builds == nil {
 			return "", fmt.Errorf("Git deploys are not available")
@@ -924,4 +926,20 @@ func decodeMaybeB64(s string) string {
 		}
 	}
 	return s
+}
+
+// publishNoted publishes a domain and adds it to failed (with why) if that
+// fails, e.g. because the name already has DNS records in Cloudflare.
+func (m *Module) publishNoted(ctx context.Context, failed []string, host, pod string, port int, by string) []string {
+	if err := m.publish(ctx, host, pod, port, by); err != nil {
+		return append(failed, host+" ("+err.Error()+")")
+	}
+	return failed
+}
+
+func notPublished(failed []string) string {
+	if len(failed) == 0 {
+		return ""
+	}
+	return "; not published: " + strings.Join(failed, ", ") + ". Add them with cloudify endpoints add"
 }

@@ -98,7 +98,7 @@ Tailscale or port forwarding:
    `/etc/cloudify/cloudifyd.json` at your own HTTPS reverse proxy instead.
 
 The mesh switches paths automatically and upgrades back to direct when it can.
-`cloudify nodes ls` (LINK column) and the console's Nodes page show the current path and
+The console's Nodes page shows the current path and
 latency; `GET /api/v1/mesh` has the details. Pods cannot reach the mesh.
 
 ## Notifications

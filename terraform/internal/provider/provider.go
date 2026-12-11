@@ -41,7 +41,7 @@ func (p *cloudifyProvider) Schema(_ context.Context, _ provider.SchemaRequest, r
 			"token": schema.StringAttribute{
 				Optional:    true,
 				Sensitive:   true,
-				Description: "An access token (cloudify tokens create, or Account → Access tokens). Default: CLOUDIFY_TOKEN.",
+				Description: "An access token (Account → Access tokens in the console). Default: CLOUDIFY_TOKEN.",
 			},
 		},
 	}
