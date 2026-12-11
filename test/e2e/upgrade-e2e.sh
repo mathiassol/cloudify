@@ -120,7 +120,11 @@ upgrade_from() {
   ssh_ 'cloud-init status --wait >/dev/null 2>&1 || true'
 
   echo "install $V"
-  ssh_ "curl -fsSL https://github.com/mathiassol/cloudify/releases/download/v$V/install.sh | CLOUDIFY_NO_SETUP=1 bash" > "$WORK/runs/$V-install.log" 2>&1 \
+  # Each release's own installer; 0.1.0 had none as a release file, so it is
+  # installed by the next release's installer, pinned to 0.1.0.
+  local rel=https://github.com/mathiassol/cloudify/releases/download
+  ssh_ "set -e; curl -fsSL -o /root/install.sh $rel/v$V/install.sh || curl -fsSL -o /root/install.sh $rel/v0.1.1/install.sh
+    CLOUDIFY_VERSION=$V CLOUDIFY_NO_SETUP=1 bash /root/install.sh" > "$WORK/runs/$V-install.log" 2>&1 \
     || { tail -5 "$WORK/runs/$V-install.log"; result FAIL "install of $V"; return; }
   ssh_ "cloudifyd setup --owner admin:upgrade-pass-1 --listen 0.0.0.0:7080 --token-file /root/token" > "$WORK/runs/$V-setup.log" 2>&1 \
     || { tail -5 "$WORK/runs/$V-setup.log"; result FAIL "setup of $V"; return; }
@@ -148,6 +152,10 @@ systemctl restart cloudifyd" || { result FAIL "configure the update channel"; re
   try project old projects create shop
   try schedule old schedules add web --name nightly --cron "0 4 * * *" --restart
   try snapshot old snapshots take web
+  # Snapshots finish in the background: wait until the old version lists it,
+  # so a missing one afterwards is the update's fault.
+  for i in $(seq 1 40); do old snapshots ls web 2>/dev/null | grep -q ' ago' && break; sleep 3; done
+  old snapshots ls web > "$WORK/runs/$V-snapshots-before.txt" 2>&1
   echo "seeded: ${seeded[*]:-none}; not available in $V: ${missing[*]:-none}"
 
   echo "update $V -> $NEXT"
@@ -177,7 +185,7 @@ systemctl restart cloudifyd" || { result FAIL "configure the update channel"; re
   if has user; then curl -fsS -H 'X-Cloudify: 1' -H 'Content-Type: application/json' -X POST "$base/api/v1/auth/login" -d '{"username":"ann","password":"upgrade-pass-ann-1"}' 2>/dev/null | grep -q '"ok"' || bad+=("user sign-in"); fi
   if has project; then new projects ls 2>/dev/null | grep -q shop || bad+=("project"); fi
   if has schedule; then new schedules ls 2>/dev/null | grep -q nightly || bad+=("schedule"); fi
-  if has snapshot; then new snapshots ls web 2>/dev/null | grep -Eq '[0-9]' || bad+=("snapshot"); fi
+  if has snapshot; then new snapshots ls web > "$WORK/runs/$V-snapshots-after.txt" 2>&1; grep -q ' ago' "$WORK/runs/$V-snapshots-after.txt" || bad+=("snapshot"); fi
   new pods create fresh --image busybox:1.36 --command "sleep 3600" >/dev/null 2>&1 || bad+=("create a pod")
   for i in $(seq 1 60); do new pods ls 2>/dev/null | grep -E '^fresh +running' >/dev/null && break; sleep 3; done
   new pods ls 2>/dev/null | grep -E '^fresh +running' >/dev/null || bad+=("new pod running")

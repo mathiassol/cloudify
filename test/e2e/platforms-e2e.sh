@@ -76,7 +76,7 @@ if [ "$CHANNEL" = local ]; then
   CLI="$CH/dl/cloudify-linux-$HCLI"
   TESTPUB=$(cat "$CH/test-key.pub")
   (cd "$WORK/www" && setsid python3 -m http.server 8000 --bind $NET.1 >/dev/null 2>&1 & echo $! > "$WORK/http.pid")
-  INSTALL="curl -fsSL http://$NET.1:8000/install.sh | CLOUDIFY_URL=http://$NET.1:8000 CLOUDIFY_EXTRA_KEYS=$TESTPUB CLOUDIFY_NO_SETUP=1 bash"
+  INSTALL="set -o pipefail; curl -fsSL http://$NET.1:8000/install.sh | CLOUDIFY_URL=http://$NET.1:8000 CLOUDIFY_EXTRA_KEYS=$TESTPUB CLOUDIFY_NO_SETUP=1 bash"
   SETUP_ENV="CLOUDIFY_EXTRA_KEYS=$TESTPUB"
   FROM=0.1.0; TO=0.1.1
 else
@@ -84,7 +84,7 @@ else
   FROM=${FROM#v}; TO=${TO#v}
   CLI="$WORK/cloudify"
   curl -fsSL -o "$CLI" "https://github.com/mathiassol/cloudify/releases/download/v$TO/cloudify-linux-$HCLI" || die "download the CLI"
-  INSTALL="curl -fsSL https://github.com/mathiassol/cloudify/releases/download/v$FROM/install.sh | CLOUDIFY_NO_SETUP=1 bash"
+  INSTALL="set -o pipefail; curl -fsSL https://github.com/mathiassol/cloudify/releases/download/v$FROM/install.sh | CLOUDIFY_NO_SETUP=1 bash"
   SETUP_ENV=""
 fi
 chmod +x "$CLI"
