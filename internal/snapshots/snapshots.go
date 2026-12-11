@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -254,22 +255,48 @@ func policy(p pods.Pod) pods.SnapshotPolicy {
 	return pol
 }
 
+// addTree adds a volume to the archive. The pod may change its volume while
+// it is read (swap a folder for a link to / mid-walk), so the walk and every
+// open go through an os.Root of the volume: nothing outside it is read.
 func addTree(tw *tar.Writer, dir, prefix string) error {
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(dir, p)
+		rel := filepath.FromSlash(p)
 		name := prefix
-		if rel != "." {
-			name = prefix + "/" + filepath.ToSlash(rel)
+		if p != "." {
+			name = prefix + "/" + p
+		}
+		fi, err := root.Lstat(rel)
+		if err != nil {
+			return err
+		}
+		var f *os.File
+		if fi.Mode().IsRegular() {
+			if f, err = root.Open(rel); err != nil {
+				return err
+			}
+			defer f.Close()
+			// Describe what was opened (it may have changed since the walk).
+			if fi, err = f.Stat(); err != nil {
+				return err
+			}
+			if !fi.Mode().IsRegular() {
+				return nil
+			}
 		}
 		link := ""
 		if fi.Mode()&os.ModeSymlink != 0 {
-			link, _ = os.Readlink(p)
+			link, _ = root.Readlink(rel)
 		}
 		hdr, err := tar.FileInfoHeader(fi, link)
 		if err != nil {
@@ -283,17 +310,24 @@ func addTree(tw *tar.Writer, dir, prefix string) error {
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
-		if fi.Mode().IsRegular() {
-			f, err := os.Open(p)
-			if err != nil {
-				return err
+		if f != nil {
+			// Exactly the size in the header, even if the file grows meanwhile.
+			n, err := io.CopyN(tw, f, hdr.Size)
+			if errors.Is(err, io.EOF) {
+				_, err = io.CopyN(tw, zeros{}, hdr.Size-n) // it shrank: pad
 			}
-			_, err = io.Copy(tw, f)
-			f.Close()
 			return err
 		}
 		return nil
 	})
+}
+
+// zeros reads as an endless run of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	clear(b)
+	return len(b), nil
 }
 
 func addFile(tw *tar.Writer, src, name string) error {
@@ -591,10 +625,16 @@ func extract(archive, base string) error {
 	}
 	defer zr.Close()
 	tr := tar.NewReader(zr)
-	root, err := filepath.Abs(base)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	// The archive holds the pod's links: writes go through a root so no
+	// entry can be written through one of them to outside the pod's folder.
+	root, err := os.OpenRoot(base)
 	if err != nil {
 		return err
 	}
+	defer root.Close()
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -606,20 +646,23 @@ func extract(archive, base string) error {
 		if hdr.Name == "manifest.json" {
 			continue
 		}
-		target := filepath.Join(root, filepath.FromSlash(hdr.Name))
-		if !strings.HasPrefix(target, root+string(os.PathSeparator)) {
+		name := filepath.FromSlash(strings.TrimSuffix(hdr.Name, "/"))
+		if !filepath.IsLocal(name) {
 			return fmt.Errorf("unsafe path in archive: %s", hdr.Name)
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)&0o7777|0o700); err != nil {
+			if err := root.MkdirAll(name, os.FileMode(hdr.Mode)&0o7777|0o700); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o7777)
+			if fi, err := root.Lstat(name); err == nil && !fi.IsDir() {
+				_ = root.Remove(name) // replace, never write through a link
+			}
+			out, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o7777)
 			if err != nil {
 				return err
 			}
@@ -629,12 +672,12 @@ func extract(archive, base string) error {
 			}
 			out.Close()
 		case tar.TypeSymlink:
-			_ = os.MkdirAll(filepath.Dir(target), 0o755)
-			_ = os.Symlink(hdr.Linkname, target)
+			_ = root.MkdirAll(filepath.Dir(name), 0o755)
+			_ = root.Symlink(hdr.Linkname, name)
 		default:
 			continue
 		}
-		chown(target, hdr)
+		lchown(root, name, hdr.Uid, hdr.Gid)
 	}
 }
 

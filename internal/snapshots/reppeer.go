@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -75,45 +76,51 @@ func (m *Module) beginReplica(pod string, gen int64) (fresh bool, err error) {
 	if gen == 0 || gen != m.heldGen(pod) {
 		return true, nil
 	}
-	vols := filepath.Join(dir, "current", "volumes")
-	if _, err := os.Stat(vols); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "current", "volumes")); err != nil {
 		return false, nil // a copy of a pod whose volumes were empty
 	}
-	return false, linkTree(vols, filepath.Join(next, "volumes"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	return false, linkTree(root, filepath.Join("current", "volumes"), filepath.Join("next", "volumes"))
 }
 
-// linkTree clones src into dst with hard links (directories and symlinks
-// are recreated).
-func linkTree(src, dst string) error {
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+// linkTree clones src into dst (both inside root) with hard links
+// (directories and symlinks are recreated). The copy holds the pod's links:
+// working through root means none of them is ever followed out.
+func linkTree(root *os.Root, src, dst string) error {
+	return fs.WalkDir(root.FS(), filepath.ToSlash(src), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, p)
+		from := filepath.FromSlash(p)
+		rel, _ := filepath.Rel(src, from)
 		t := filepath.Join(dst, rel)
-		fi, err := os.Lstat(p)
+		fi, err := root.Lstat(from)
 		if err != nil {
 			return err
 		}
 		uid, gid, _ := fileIDs(fi)
 		switch {
 		case fi.IsDir():
-			if err := os.MkdirAll(t, 0o700); err != nil {
+			if err := root.MkdirAll(t, 0o700); err != nil {
 				return err
 			}
-			_ = os.Chmod(t, fi.Mode().Perm()|fi.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
-			lchown(t, uid, gid)
+			_ = root.Chmod(t, fi.Mode().Perm()|fi.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
+			lchown(root, t, uid, gid)
 		case fi.Mode()&fs.ModeSymlink != 0:
-			l, err := os.Readlink(p)
+			l, err := root.Readlink(from)
 			if err != nil {
 				return err
 			}
-			if err := os.Symlink(l, t); err != nil {
+			if err := root.Symlink(l, t); err != nil {
 				return err
 			}
-			lchown(t, uid, gid)
+			lchown(root, t, uid, gid)
 		case fi.Mode().IsRegular():
-			return os.Link(p, t)
+			return root.Link(from, t)
 		}
 		return nil
 	})
@@ -125,6 +132,13 @@ func (m *Module) applyReplica(pod string, body io.Reader) error {
 	if _, err := os.Stat(next); err != nil {
 		return errors.New("no replication cycle in progress")
 	}
+	// The stream mirrors the pod's files, links included: every write goes
+	// through a root so no later entry can be written through a link.
+	root, err := os.OpenRoot(next)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	zr, err := zstd.NewReader(body)
 	if err != nil {
 		return err
@@ -175,32 +189,32 @@ func (m *Module) applyReplica(pod string, body io.Reader) error {
 		if err != nil {
 			return err
 		}
-		t := filepath.Join(next, filepath.FromSlash(rel))
+		t := filepath.FromSlash(rel)
 		switch h.Op {
 		case "dir":
-			if fi, err := os.Lstat(t); err == nil && !fi.IsDir() {
-				_ = os.Remove(t)
+			if fi, err := root.Lstat(t); err == nil && !fi.IsDir() {
+				_ = root.Remove(t)
 			}
-			if err := os.MkdirAll(t, 0o700); err != nil {
+			if err := root.MkdirAll(t, 0o700); err != nil {
 				return err
 			}
-			_ = os.Chmod(t, fs.FileMode(h.Mode).Perm()|fs.FileMode(h.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
-			lchown(t, h.UID, h.GID)
+			_ = root.Chmod(t, fs.FileMode(h.Mode).Perm()|fs.FileMode(h.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
+			lchown(root, t, h.UID, h.GID)
 		case "link":
-			_ = os.RemoveAll(t)
-			if err := os.MkdirAll(filepath.Dir(t), 0o700); err != nil {
+			_ = root.RemoveAll(t)
+			if err := root.MkdirAll(filepath.Dir(t), 0o700); err != nil {
 				return err
 			}
-			if err := os.Symlink(h.Link, t); err != nil {
+			if err := root.Symlink(h.Link, t); err != nil {
 				return err
 			}
-			lchown(t, h.UID, h.GID)
+			lchown(root, t, h.UID, h.GID)
 		case "del":
-			if err := os.RemoveAll(t); err != nil {
+			if err := root.RemoveAll(t); err != nil {
 				return err
 			}
 		case "file":
-			if cur, err = newFileBuild(t, h); err != nil {
+			if cur, err = newFileBuild(root, t, h); err != nil {
 				return err
 			}
 		default:
@@ -212,35 +226,42 @@ func (m *Module) applyReplica(pod string, body io.Reader) error {
 // fileBuild writes a new version of a file: changed chunks from the stream,
 // the rest from the previous version.
 type fileBuild struct {
-	path string
-	h    frameHeader
-	tmp  *os.File
-	base *os.File // previous version (may be nil)
-	next int      // next chunk index to write
-	buf  []byte
+	root    *os.Root
+	path    string // inside root
+	tmpName string // inside root
+	h       frameHeader
+	tmp     *os.File
+	base    *os.File // previous version (may be nil)
+	next    int      // next chunk index to write
+	buf     []byte
 }
 
-func newFileBuild(t string, h frameHeader) (*fileBuild, error) {
-	if err := os.MkdirAll(filepath.Dir(t), 0o700); err != nil {
+func newFileBuild(root *os.Root, t string, h frameHeader) (*fileBuild, error) {
+	if err := root.MkdirAll(filepath.Dir(t), 0o700); err != nil {
 		return nil, err
 	}
-	fb := &fileBuild{path: t, h: h, buf: make([]byte, chunkSize)}
-	if fi, err := os.Lstat(t); err == nil {
+	fb := &fileBuild{root: root, path: t, h: h, buf: make([]byte, chunkSize)}
+	if fi, err := root.Lstat(t); err == nil {
 		if fi.Mode().IsRegular() {
-			if fb.base, err = os.Open(t); err != nil {
+			if fb.base, err = root.Open(t); err != nil {
 				return nil, err
 			}
-		} else if err := os.RemoveAll(t); err != nil {
+		} else if err := root.RemoveAll(t); err != nil {
 			return nil, err
 		}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(t), ".cfy-rep-*")
-	if err != nil {
-		fb.abort()
-		return nil, err
+	for i := 0; ; i++ {
+		fb.tmpName = filepath.Join(filepath.Dir(t), ".cfy-rep-"+strconv.FormatUint(rand.Uint64(), 36))
+		tmp, err := root.OpenFile(fb.tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			fb.tmp = tmp
+			return fb, nil
+		}
+		if !errors.Is(err, fs.ErrExist) || i == 9 {
+			fb.abort()
+			return nil, err
+		}
 	}
-	fb.tmp = tmp
-	return fb, nil
 }
 
 // copyBase copies unchanged chunks [fb.next, upto) from the previous version.
@@ -299,18 +320,18 @@ func (fb *fileBuild) finish(size int64) error {
 	if fb.base != nil {
 		fb.base.Close()
 	}
-	name := fb.tmp.Name()
-	_ = os.Chmod(name, fs.FileMode(fb.h.Mode).Perm()|fs.FileMode(fb.h.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
-	lchown(name, fb.h.UID, fb.h.GID)
+	name := fb.tmpName
+	_ = fb.root.Chmod(name, fs.FileMode(fb.h.Mode).Perm()|fs.FileMode(fb.h.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
+	lchown(fb.root, name, fb.h.UID, fb.h.GID)
 	mt := time.Unix(0, fb.h.MTime)
-	_ = os.Chtimes(name, mt, mt)
-	return os.Rename(name, fb.path)
+	_ = fb.root.Chtimes(name, mt, mt)
+	return fb.root.Rename(name, fb.path)
 }
 
 func (fb *fileBuild) abort() {
 	if fb.tmp != nil {
 		fb.tmp.Close()
-		_ = os.Remove(fb.tmp.Name())
+		_ = fb.root.Remove(fb.tmpName)
 	}
 	if fb.base != nil {
 		fb.base.Close()

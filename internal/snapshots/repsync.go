@@ -180,29 +180,34 @@ func readFrame(r io.Reader, buf []byte) (frameHeader, []byte, error) {
 }
 
 // diffPass walks the given roots under base and writes every difference
-// from man to fw, updating man to match what was sent.
+// from man to fw, updating man to match what was sent. Each root (a volume)
+// is walked and read through an os.Root: the pod may swap a folder for a
+// link to / mid-walk, and nothing outside its volume may be sent.
 func diffPass(base string, roots []string, man *repManifest, fw *frameWriter) error {
 	start := time.Now()
 	seen := map[string]bool{}
 	buf := make([]byte, chunkSize)
 	for _, root := range roots {
-		dir := filepath.Join(base, filepath.FromSlash(root))
-		if _, err := os.Lstat(dir); err != nil {
+		if _, err := os.Lstat(filepath.Join(base, filepath.FromSlash(root))); err != nil {
 			continue
 		}
-		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		vol, err := os.OpenRoot(filepath.Join(base, filepath.FromSlash(root)))
+		if err != nil {
+			return err
+		}
+		err = fs.WalkDir(vol.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if errors.Is(err, fs.ErrNotExist) {
 					return nil // removed while walking: picked up next time
 				}
 				return err
 			}
-			rel, err := filepath.Rel(base, p)
-			if err != nil {
-				return err
+			name := filepath.FromSlash(p)
+			rel := root
+			if p != "." {
+				rel = root + "/" + p
 			}
-			rel = filepath.ToSlash(rel)
-			fi, err := os.Lstat(p)
+			fi, err := vol.Lstat(name)
 			if err != nil {
 				if errors.Is(err, fs.ErrNotExist) {
 					return nil
@@ -226,7 +231,7 @@ func diffPass(base string, roots []string, man *repManifest, fw *frameWriter) er
 				man.Files[rel] = &repEntry{Kind: 'd', Mode: mode, UID: uid, GID: gid}
 				return fw.frame(frameHeader{Op: "dir", Path: rel, Mode: mode, UID: uid, GID: gid}, nil)
 			case fi.Mode()&fs.ModeSymlink != 0:
-				target, err := os.Readlink(p)
+				target, err := vol.Readlink(name)
 				if err != nil {
 					return nil
 				}
@@ -255,7 +260,7 @@ func diffPass(base string, roots []string, man *repManifest, fw *frameWriter) er
 				if old != nil && old.Kind != 'f' {
 					old = nil
 				}
-				e, err := sendFile(p, rel, fi, mode, uid, gid, ino, old, buf, fw)
+				e, err := sendFile(vol, name, rel, fi, mode, uid, gid, ino, old, buf, fw)
 				if err != nil {
 					if errors.Is(err, fs.ErrNotExist) {
 						return nil
@@ -269,6 +274,7 @@ func diffPass(base string, roots []string, man *repManifest, fw *frameWriter) er
 				return nil // sockets, devices and pipes are not copied
 			}
 		})
+		vol.Close()
 		if err != nil {
 			return err
 		}
@@ -318,8 +324,8 @@ func deleteUnder(man *repManifest, rel string, fw *frameWriter) error {
 // sendFile streams the chunks of a file that differ from what the peer has
 // (old, nil for a new file). A file whose content and attributes turn out
 // unchanged sends nothing (a "racy" file is often re-read for nothing).
-func sendFile(p, rel string, fi os.FileInfo, mode uint32, uid, gid int, ino uint64, old *repEntry, buf []byte, fw *frameWriter) (*repEntry, error) {
-	f, err := os.Open(p)
+func sendFile(vol *os.Root, name, rel string, fi os.FileInfo, mode uint32, uid, gid int, ino uint64, old *repEntry, buf []byte, fw *frameWriter) (*repEntry, error) {
+	f, err := vol.Open(name)
 	if err != nil {
 		return nil, err
 	}
