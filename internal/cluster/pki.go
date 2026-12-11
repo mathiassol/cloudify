@@ -51,6 +51,31 @@ func Fingerprint(der []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+// KeyPin is the pin of a certificate's public key (hex SHA-256 of its
+// SubjectPublicKeyInfo), recorded in the node's record (nodes.Node.CertKey).
+func KeyPin(c *x509.Certificate) string { return Fingerprint(c.RawSubjectPublicKeyInfo) }
+
+// publicKeyPin is KeyPin for a bare public key.
+func publicKeyPin(pub crypto.PublicKey) string {
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return ""
+	}
+	return Fingerprint(spki)
+}
+
+// OwnKeyPin is the pin of this server's certificate.
+func (p *PKI) OwnKeyPin() string {
+	if len(p.NodeTLS.Certificate) == 0 {
+		return ""
+	}
+	c, err := x509.ParseCertificate(p.NodeTLS.Certificate[0])
+	if err != nil {
+		return ""
+	}
+	return KeyPin(c)
+}
+
 func serial() *big.Int {
 	n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	return n
@@ -265,7 +290,9 @@ func (p *PKI) CAKeyPEM() []byte {
 // CAFingerprint pins the CA in join commands.
 func (p *PKI) CAFingerprint() string { return Fingerprint(p.CACert.Raw) }
 
-// verifyChain checks a peer certificate chains to our CA and returns its node id.
+// verifyChain checks a peer certificate chains to our CA and returns its node
+// id. Every server holds the CA key, so this alone does not prove the peer
+// is still a member: requirePeer also checks the node record (peerAllowed).
 func (p *PKI) verifyChain(certs []*x509.Certificate) (string, error) {
 	if len(certs) == 0 {
 		return "", errors.New("no peer certificate")

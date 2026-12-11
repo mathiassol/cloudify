@@ -231,7 +231,9 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 	subnet := m.nodes.FreeSubnet()
 	n := nodes.Node{ID: req.NodeID, Name: strings.TrimSpace(req.Name), Hardware: req.Hardware, SubnetIndex: subnet,
 		Addresses: req.Addresses, Version: "", JoinedAt: now, LastSeen: now,
-		WGPublicKey: req.WGPublicKey, MeshEndpoints: req.MeshEndpoints}
+		WGPublicKey: req.WGPublicKey, MeshEndpoints: req.MeshEndpoints,
+		// Pinned from the start: the certificate below is for this key.
+		CertKey: publicKeyPin(ed25519.PublicKey(pubRaw))}
 	if n.Name == "" {
 		n.Name = req.NodeID
 	}

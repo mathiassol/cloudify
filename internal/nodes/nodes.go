@@ -61,6 +61,10 @@ type Node struct {
 	RelayHost     string   `json:"relayHost,omitempty"`     // Cloudflare relay hostname
 	Cordoned      bool     `json:"cordoned,omitempty"`
 	Removed       bool     `json:"removed,omitempty"`
+	// CertKey pins the public key of the node's peer certificate (hex
+	// SHA-256 of its SubjectPublicKeyInfo): peers refuse a certificate for
+	// this node with another key. Empty on servers older than the pin.
+	CertKey string `json:"certKey,omitempty"`
 }
 
 // Features of this version (see Node.Features).
@@ -114,6 +118,8 @@ type Module struct {
 	MeshStatus func(id string) (path string, rtt time.Duration)
 	// PeerStatus reports peer link state (set by the cluster module).
 	PeerStatus func(id string) (bool, time.Time)
+	// CertKey returns this server's certificate key pin (cluster module).
+	CertKey func() string
 }
 
 // New returns the module.
@@ -180,6 +186,11 @@ func (m *Module) register(ctx context.Context) error {
 	}
 	n.LastSeen = time.Now().UTC()
 	n.Removed = false
+	if m.CertKey != nil {
+		if k := m.CertKey(); k != "" {
+			n.CertKey = k
+		}
+	}
 	if m.c.Cfg.SubnetIndex > 0 {
 		n.SubnetIndex = m.c.Cfg.SubnetIndex
 	}
