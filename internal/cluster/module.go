@@ -92,6 +92,9 @@ func (m *Module) Init(c *core.Core) error {
 		m.edge.PeerAlive = m.PeerAlive
 	}
 	m.nodes.PeerStatus = m.PeerStatus
+	// Each server pins its own certificate key in its record (peerAllowed).
+	pin := pki.OwnKeyPin()
+	m.nodes.CertKey = func() string { return pin }
 	return nil
 }
 
@@ -179,13 +182,56 @@ func (m *Module) requirePeer(next http.Handler) http.Handler {
 			http.Error(w, "peer certificate required", http.StatusForbidden)
 			return
 		}
-		if n, ok := m.nodes.Get(id); ok && n.Removed {
-			http.Error(w, "node removed from cluster", http.StatusForbidden)
+		n, known := m.nodes.Get(id)
+		if err := peerAllowed(id, KeyPin(r.TLS.PeerCertificates[0]), n, known, !known && m.bootstrapping()); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		ctx := api.WithTrustedProxy(context.WithValue(r.Context(), peerCtxKey{}, id))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// peerAllowed decides whether a peer with a certificate from the cluster CA
+// for node id (whose public key has the given pin) may connect. Every
+// server holds the CA key, including removed ones, so the certificate alone
+// is not enough: the node must be a known member that was not removed, and
+// its key must match the pin in its record (records of servers older than
+// the pin have none and are accepted, so mixed-version clusters keep
+// working). bootstrapping (this server knows no other node yet: it has just
+// joined and nothing has replicated) accepts unknown nodes, or a freshly
+// joined server could never receive its first sync. A joined server that
+// connects to a peer before its record replicated there is refused and
+// retries (the link loop dials again every few seconds).
+func peerAllowed(id, pin string, n nodes.Node, known, bootstrapping bool) error {
+	if !known {
+		if bootstrapping {
+			return nil
+		}
+		return errors.New("unknown node " + id)
+	}
+	if n.Removed {
+		return errors.New("node removed from cluster")
+	}
+	if n.CertKey != "" && n.CertKey != pin {
+		return errors.New("certificate key does not match the node's record")
+	}
+	return nil
+}
+
+// bootstrapping reports whether this server knows no other node at all
+// (removed ones count: a cluster that removed a server is past bootstrap).
+func (m *Module) bootstrapping() bool {
+	all, err := m.nodes.Collection().List()
+	if err != nil {
+		return false
+	}
+	for _, n := range all {
+		if n.ID != m.c.NodeID {
+			return false
+		}
+	}
+	return true
 }
 
 // PeerStatus reports link state for the nodes API.

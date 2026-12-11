@@ -181,6 +181,23 @@ fetch() { # fetch <name> <dest>
   elif [ -n "${CLOUDIFY_URL:-}" ]; then curl -fsSL "$CLOUDIFY_URL/dl/$1" -o "$2"
   else curl -fsSL "https://github.com/$REPO/releases/download/v$VERSION_WANTED/$1" -o "$2"; fi
 }
+# Values from the signed manifest (JSON as written by tools/release:
+# "version":"x.y.z" and "assets":{"<name>":{"sha256":"<hex>","size":n}}).
+# Whitespace is dropped first, so the layout of the file does not matter;
+# quotes inside JSON strings are escaped, so text cannot pose as a key.
+manifest_compact() { awk '{ gsub(/[ \t\r]/, ""); printf "%s", $0 }' "$1"; }
+manifest_sha() { # manifest_sha <manifest> <asset>
+  manifest_compact "$1" | awk -v k="\"$2\":{" '{
+    i = index($0, k); if (!i) exit
+    o = substr($0, i + length(k)); o = substr(o, 1, index(o, "}") - 1)
+    j = index(o, "\"sha256\":\""); if (!j) exit
+    s = substr(o, j + 10); print substr(s, 1, index(s, "\"") - 1) }'
+}
+manifest_version() { # manifest_version <manifest>
+  manifest_compact "$1" | awk -v k='"version":"' '{
+    i = index($0, k); if (!i) exit
+    s = substr($0, i + length(k)); print substr(s, 1, index(s, "\"") - 1) }'
+}
 fetch "cloudifyd-linux-$ARCH" "$TMP/cloudifyd" 2>>"$LOG" || fail "could not download cloudifyd${VERSION_WANTED:+ $VERSION_WANTED}"
 fetch "cloudify-linux-$ARCH" "$TMP/cloudify" 2>>"$LOG" || warn "CLI download failed (install it later with 'cloudify self-update')"
 chmod 0755 "$TMP/cloudifyd" "$TMP/cloudify" 2>/dev/null || true
@@ -205,11 +222,20 @@ MCowBQYDK2VwAyEA%s
     if openssl pkeyutl -verify -pubin -inkey "$pem" -rawin -in "$TMP/manifest.json" -sigfile "$TMP/sig.bin" 2>&1 | grep -q "Signature Verified Successfully"; then SIGOK=1; break; fi
   done
   if [ -n "$SIGOK" ]; then
+    # Each binary must match the manifest's entry for exactly that asset
+    # (not any hash in it: another platform's binary, or the one of an old
+    # signed release, would otherwise pass), and the manifest must be the
+    # requested version.
     for f in cloudifyd cloudify; do
       [ -s "$TMP/$f" ] || continue
       SUM=$(sha256sum "$TMP/$f" | awk '{print $1}')
-      grep -q "\"$SUM\"" "$TMP/manifest.json" || fail "checksum of $f does not match the signed release (download corrupted or tampered)"
+      WANT=$(manifest_sha "$TMP/manifest.json" "$f-linux-$ARCH")
+      [ -n "$WANT" ] && [ "$SUM" = "$WANT" ] || fail "checksum of $f does not match $f-linux-$ARCH in the signed release (download corrupted or tampered)"
     done
+    if [ -n "$VERSION_WANTED" ]; then
+      MVER=$(manifest_version "$TMP/manifest.json")
+      [ "$MVER" = "$VERSION_WANTED" ] || fail "the signed release is version ${MVER:-unknown}, not the requested $VERSION_WANTED"
+    fi
     VERIFIED=1
     ok "signature and checksums verified"
   else

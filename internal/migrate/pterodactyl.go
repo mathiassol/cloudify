@@ -538,7 +538,9 @@ func (p *pteroPanel) copyFiles(ctx context.Context, ident, dir string) (string, 
 
 // untarGz unpacks a .tar.gz into dir, refusing paths outside it, keeping
 // owners; it skips the entry named skip (the archive itself) and returns
-// the most common owner as "uid:gid".
+// the most common owner as "uid:gid". All writes go through an os.Root: the
+// archive is made by the panel from files its users control, and a chain of
+// links (each harmless on its own) must not let a later entry escape.
 func untarGz(r io.Reader, dir, skip string) (string, error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
@@ -546,10 +548,15 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 	}
 	tr := tar.NewReader(gz)
 	owners := map[string]int{}
-	root, _ := filepath.Abs(dir)
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	abs, _ := filepath.Abs(dir)
+	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return "", err
 	}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -562,25 +569,28 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 		if strings.TrimPrefix(filepath.ToSlash(name), "/") == skip {
 			continue
 		}
-		target := filepath.Join(root, name)
-		if target != root && !strings.HasPrefix(target, root+string(filepath.Separator)) {
+		rel := strings.TrimLeft(name, string(filepath.Separator))
+		if rel == "" {
+			rel = "."
+		}
+		if !filepath.IsLocal(rel) {
 			return "", fmt.Errorf("unsafe path %q in the archive", h.Name)
 		}
 		owners[fmt.Sprintf("%d:%d", h.Uid, h.Gid)]++
 		mode := os.FileMode(h.Mode).Perm()
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := mkParents(root, filepath.Dir(target), h.Uid, h.Gid); err != nil {
+			if err := mkParents(root, filepath.Dir(rel), h.Uid, h.Gid); err != nil {
 				return "", err
 			}
-			if err := os.MkdirAll(target, mode|0o700); err != nil {
+			if err := root.MkdirAll(rel, mode|0o700); err != nil {
 				return "", err
 			}
 		case tar.TypeReg:
-			if err := mkParents(root, filepath.Dir(target), h.Uid, h.Gid); err != nil {
+			if err := mkParents(root, filepath.Dir(rel), h.Uid, h.Gid); err != nil {
 				return "", err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				return "", err
 			}
@@ -590,25 +600,26 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 				return "", err
 			}
 		case tar.TypeSymlink:
-			// Only links that stay inside the folder.
+			// Only links that point inside the folder (a first filter; the
+			// root is what stops chains of links from leading out).
 			dest := h.Linkname
 			if !filepath.IsAbs(dest) {
-				dest = filepath.Join(filepath.Dir(target), dest)
+				dest = filepath.Join(abs, filepath.Dir(rel), dest)
 			} else {
-				dest = filepath.Join(root, dest)
+				dest = filepath.Join(abs, dest)
 			}
-			if dest != root && !strings.HasPrefix(dest, root+string(filepath.Separator)) {
+			if dest != abs && !strings.HasPrefix(dest, abs+string(filepath.Separator)) {
 				continue
 			}
-			_ = mkParents(root, filepath.Dir(target), h.Uid, h.Gid)
-			_ = os.Remove(target)
-			if err := os.Symlink(h.Linkname, target); err != nil {
+			_ = mkParents(root, filepath.Dir(rel), h.Uid, h.Gid)
+			_ = root.Remove(rel)
+			if err := root.Symlink(h.Linkname, rel); err != nil {
 				return "", err
 			}
 		default:
 			continue
 		}
-		lchown(target, h.Uid, h.Gid)
+		_ = root.Lchown(rel, h.Uid, h.Gid)
 	}
 	best, n := "", 0
 	for o, c := range owners {
@@ -619,7 +630,7 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 	if best != "" {
 		var uid, gid int
 		fmt.Sscanf(best, "%d:%d", &uid, &gid)
-		lchown(root, uid, gid)
+		_ = root.Lchown(".", uid, gid)
 		if uid == 0 && gid == 0 {
 			return "", nil
 		}
@@ -627,21 +638,21 @@ func untarGz(r io.Reader, dir, skip string) (string, error) {
 	return best, nil
 }
 
-// mkParents creates the missing folders between root and dir, owned like the
-// entry that needs them (archives often leave folder entries out).
-func mkParents(root, dir string, uid, gid int) error {
+// mkParents creates the missing folders of dir (relative to root), owned
+// like the entry that needs them (archives often leave folder entries out).
+func mkParents(root *os.Root, dir string, uid, gid int) error {
 	var missing []string
-	for d := dir; d != root && len(d) > len(root); d = filepath.Dir(d) {
-		if _, err := os.Lstat(d); err == nil {
+	for d := dir; d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
+		if _, err := root.Lstat(d); err == nil {
 			break
 		}
 		missing = append(missing, d)
 	}
 	for i := len(missing) - 1; i >= 0; i-- {
-		if err := os.Mkdir(missing[i], 0o755); err != nil && !os.IsExist(err) {
+		if err := root.Mkdir(missing[i], 0o755); err != nil && !os.IsExist(err) {
 			return err
 		}
-		lchown(missing[i], uid, gid)
+		_ = root.Lchown(missing[i], uid, gid)
 	}
 	return nil
 }
