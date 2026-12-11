@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,66 @@ func TestUntarStaysInside(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "escape.txt")); err != nil {
 		t.Fatal("the cleaned path should land inside")
+	}
+}
+
+// TestUntarLinkChain: links that each look like they stay inside, but lead
+// out when followed one after another, must not let an entry escape.
+func TestUntarLinkChain(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "p", "vol")
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	_ = tw.WriteHeader(&tar.Header{Name: "x/y/", Mode: 0o755, Typeflag: tar.TypeDir})
+	_ = tw.WriteHeader(&tar.Header{Name: "x/y/b", Linkname: "../..", Typeflag: tar.TypeSymlink})
+	_ = tw.WriteHeader(&tar.Header{Name: "e", Linkname: "x/y/b/../../..", Typeflag: tar.TypeSymlink})
+	_ = tw.WriteHeader(&tar.Header{Name: "e/etc/cron.d/evil", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg})
+	_, _ = tw.Write([]byte("x"))
+	tw.Close()
+	gz.Close()
+	// On Linux the write fails; Windows resolves ".." in link targets by
+	// name, so there the chain simply stays inside. Either way nothing may
+	// land outside the volume.
+	_, err := untarGz(&buf, dir, "")
+	if _, serr := os.Stat(filepath.Join(parent, "etc", "cron.d", "evil")); serr == nil {
+		t.Fatal("a file escaped the volume through a chain of links")
+	}
+	if err == nil && runtime.GOOS != "windows" {
+		t.Fatal("writing through a link out of the volume should fail")
+	}
+}
+
+// TestCopyTreeLinks: links in a container's volume are copied as links,
+// never followed, and a link already in the destination is not written
+// through.
+func TestCopyTreeLinks(t *testing.T) {
+	tmp := t.TempDir()
+	src, dst, secret, outside := filepath.Join(tmp, "src"), filepath.Join(tmp, "dst"), filepath.Join(tmp, "secret"), filepath.Join(tmp, "outside")
+	for _, d := range []string{filepath.Join(src, "d"), dst, secret, outside} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	_ = os.WriteFile(filepath.Join(secret, "key"), []byte("host"), 0o600)
+	_ = os.WriteFile(filepath.Join(src, "d", "f"), []byte("data"), 0o644)
+	if err := os.Symlink(secret, filepath.Join(src, "esc")); err != nil {
+		t.Skip("symlinks are not available here:", err)
+	}
+	if err := copyTree(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(filepath.Join(dst, "esc")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the link was not copied as a link: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "d", "f")); string(b) != "data" {
+		t.Fatal("file not copied")
+	}
+	// A destination whose folder is a link out must not be written through.
+	dst2 := filepath.Join(tmp, "dst2")
+	_ = os.MkdirAll(dst2, 0o755)
+	_ = os.Symlink(outside, filepath.Join(dst2, "d"))
+	_ = copyTree(src, dst2)
+	if _, err := os.Stat(filepath.Join(outside, "f")); err == nil {
+		t.Fatal("a file was written outside the destination")
 	}
 }
 

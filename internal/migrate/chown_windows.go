@@ -1,5 +1,5 @@
 package migrate
 
-func lchown(string, int, int) {}
+import "os"
 
-func chownAs(string, any) {}
+func chownAs(*os.Root, string, any) {}

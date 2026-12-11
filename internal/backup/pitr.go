@@ -465,18 +465,35 @@ func preparePostgres(spec pods.Pod, podDir, base, walDir string, target time.Tim
 	if pgdata == "" {
 		return errors.New("the database folder is not on one of the pod's volumes")
 	}
-	if err := os.RemoveAll(pgdata); err != nil {
+	// The volumes and the base backup come from the pod: all work on the
+	// data folder goes through roots so a symlink the pod planted (in the
+	// volume or in the tar) cannot lead outside its volumes.
+	vols, err := os.OpenRoot(filepath.Join(podDir, spec.Name, "volumes"))
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(pgdata, 0o700); err != nil {
+	defer vols.Close()
+	rel, err := filepath.Rel(vols.Name(), pgdata)
+	if err != nil {
 		return err
 	}
-	uid, gid, err := untar(base, pgdata)
+	if err := vols.RemoveAll(rel); err != nil {
+		return err
+	}
+	if err := vols.MkdirAll(rel, 0o700); err != nil {
+		return err
+	}
+	data, err := vols.OpenRoot(rel)
+	if err != nil {
+		return err
+	}
+	defer data.Close()
+	uid, gid, err := untar(base, data)
 	if err != nil {
 		return fmt.Errorf("unpacking the base backup: %w", err)
 	}
-	lchown(pgdata, uid, gid)
-	_ = os.Chmod(pgdata, 0o700)
+	_ = data.Lchown(".", uid, gid)
+	_ = data.Chmod(".", 0o700)
 	restoreDir := filepath.Join(podDir, spec.Name, "volumes", walVolume, "restore")
 	_ = os.RemoveAll(restoreDir)
 	if err := os.MkdirAll(restoreDir, 0o755); err != nil {
@@ -493,7 +510,7 @@ func preparePostgres(spec pods.Pod, podDir, base, walDir string, target time.Tim
 	}
 	conf := fmt.Sprintf("\n# Cloudify point-in-time restore (removed once done)\nrestore_command = 'gunzip -c %s/restore/%%f.gz > %%p'\nrecovery_target_time = '%s'\nrecovery_target_action = 'promote'\n",
 		walMount, target.UTC().Format("2006-01-02 15:04:05")+"+00")
-	f, err := os.OpenFile(filepath.Join(pgdata, "postgresql.auto.conf"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := data.OpenFile("postgresql.auto.conf", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -502,16 +519,18 @@ func preparePostgres(spec pods.Pod, podDir, base, walDir string, target time.Tim
 		return err
 	}
 	f.Close()
-	lchown(filepath.Join(pgdata, "postgresql.auto.conf"), uid, gid)
-	if err := os.WriteFile(filepath.Join(pgdata, "recovery.signal"), nil, 0o600); err != nil {
+	_ = data.Lchown("postgresql.auto.conf", uid, gid)
+	if err := data.WriteFile("recovery.signal", nil, 0o600); err != nil {
 		return err
 	}
-	lchown(filepath.Join(pgdata, "recovery.signal"), uid, gid)
+	_ = data.Lchown("recovery.signal", uid, gid)
 	return nil
 }
 
-// untar unpacks a tar file into dir and returns the owner of its entries.
-func untar(file, dir string) (uid, gid int, err error) {
+// untar unpacks a tar file into root and returns the owner of its entries.
+// Everything goes through root: the tar comes from the pod, and a symlink in
+// it must not let a later entry be written outside the folder.
+func untar(file string, root *os.Root) (uid, gid int, err error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return 0, 0, err
@@ -526,26 +545,31 @@ func untar(file, dir string) (uid, gid int, err error) {
 		if err != nil {
 			return uid, gid, err
 		}
-		name := filepath.Clean(hdr.Name)
-		if name == "." || strings.HasPrefix(name, "..") || filepath.IsAbs(name) {
+		name := filepath.Clean(filepath.FromSlash(hdr.Name))
+		if name == "." || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) || filepath.IsAbs(name) {
 			continue
 		}
-		target := filepath.Join(dir, name)
 		if uid == 0 && hdr.Uid != 0 {
 			uid, gid = hdr.Uid, hdr.Gid
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, fs.FileMode(hdr.Mode).Perm()|0o700); err != nil {
+			if err := root.MkdirAll(name, fs.FileMode(hdr.Mode).Perm()|0o700); err != nil {
 				return uid, gid, err
 			}
 		case tar.TypeSymlink:
-			_ = os.Symlink(hdr.Linkname, target)
+			// The link itself may point anywhere (PostgreSQL's tablespace
+			// links do); root never follows it out when writing later entries.
+			_ = root.Symlink(hdr.Linkname, name)
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
 				return uid, gid, err
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fs.FileMode(hdr.Mode).Perm())
+			// Replace, never write through, whatever is already at name.
+			if fi, err := root.Lstat(name); err == nil && !fi.IsDir() {
+				_ = root.Remove(name)
+			}
+			out, err := root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, fs.FileMode(hdr.Mode).Perm())
 			if err != nil {
 				return uid, gid, err
 			}
@@ -557,7 +581,7 @@ func untar(file, dir string) (uid, gid int, err error) {
 		default:
 			continue
 		}
-		lchown(target, hdr.Uid, hdr.Gid)
+		_ = root.Lchown(name, hdr.Uid, hdr.Gid)
 	}
 }
 

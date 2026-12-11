@@ -532,53 +532,72 @@ func (m *Module) copyImage(ctx context.Context, d *docker, ref string) error {
 	return err
 }
 
-// copyTree copies a folder with owners, modes and links (cp -a).
+// copyTree copies a folder with owners, modes and links (cp -a). Both sides
+// go through an os.Root: the source is a running container's volume, and a
+// link in it (or a folder swapped for one mid-copy) must neither pull host
+// files into the copy nor make a write land outside dst. Links are copied
+// as links, never followed.
 func copyTree(src, dst string) error {
-	src = filepath.Clean(src)
-	return filepath.WalkDir(src, func(p string, de fs.DirEntry, err error) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	from, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	to, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	return fs.WalkDir(from.FS(), ".", func(p string, de fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, p)
-		target := filepath.Join(dst, rel)
-		info, err := os.Lstat(p)
+		rel := filepath.FromSlash(p)
+		info, err := from.Lstat(rel)
 		if err != nil {
 			return err
 		}
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
-			link, err := os.Readlink(p)
+			link, err := from.Readlink(rel)
 			if err != nil {
 				return err
 			}
-			_ = os.Remove(target)
-			if err := os.Symlink(link, target); err != nil {
+			_ = to.Remove(rel)
+			if err := to.Symlink(link, rel); err != nil {
 				return err
 			}
 		case info.IsDir():
-			if err := os.MkdirAll(target, info.Mode().Perm()|0o700); err != nil {
+			if err := to.MkdirAll(rel, info.Mode().Perm()|0o700); err != nil {
 				return err
 			}
-			_ = os.Chmod(target, info.Mode().Perm())
+			_ = to.Chmod(rel, info.Mode().Perm())
 		case info.Mode().IsRegular():
-			if err := copyFile(p, target, info.Mode().Perm()); err != nil {
+			if err := copyFile(from, to, rel, info.Mode().Perm()); err != nil {
 				return err
 			}
 		default:
 			return nil // sockets, pipes, devices
 		}
-		chownAs(target, info)
+		chownAs(to, rel, info)
 		return nil
 	})
 }
 
-func copyFile(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
+// copyFile copies name from one root to the other.
+func copyFile(from, to *os.Root, name string, mode os.FileMode) error {
+	in, err := from.Open(name)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if fi, err := in.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil // swapped for something else since the walk saw it
+	}
+	out, err := to.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
