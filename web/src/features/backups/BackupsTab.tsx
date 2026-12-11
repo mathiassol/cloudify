@@ -40,6 +40,8 @@ import { RecoveryPanel } from './RecoveryPanel'
 
 /** Settings → Backups: destinations, every pod's plan, and recent activity. */
 export function BackupsTab() {
+  // Recovery keys and recovery files carry the cluster keys: owner only.
+  const owner = useAuthz().owner
   const qc = useQueryClient()
   const toast = useToast()
   const [confirm, confirmNode] = useConfirm()
@@ -150,8 +152,10 @@ export function BackupsTab() {
           <Menu
             trigger={(t) => <Button {...t} variant="ghost" size="sm" iconOnly icon={IconMore} aria-label={`Actions for ${d.name}`} />}
             items={[
-              { label: 'Recovery key…', icon: IconKeySquare, onSelect: () => setKeyFor(d) },
-              ...(d.clusterState !== false
+              ...(owner ? [{ label: 'Recovery key…', icon: IconKeySquare, onSelect: () => setKeyFor(d) }] : []),
+              ...(!owner
+                ? []
+                : d.clusterState !== false
                 ? [
                     { label: 'Store recovery file now', icon: IconCloud, onSelect: () => storeState.mutate(d) },
                     { label: 'Stop storing recovery files here', icon: IconCloud, onSelect: () => toggleState.mutate(d) },
@@ -299,11 +303,11 @@ export function BackupsTab() {
             setAdding(false)
             refresh()
             if (!d.ready) setPending(d)
-            else setKeyFor(d)
+            else if (owner) setKeyFor(d)
           }}
         />
       )}
-      {pending && <ConnectDialog dest={pending} onClose={() => setPending(null)} onConnected={(d) => (setPending(null), refresh(), setKeyFor(d))} />}
+      {pending && <ConnectDialog dest={pending} onClose={() => setPending(null)} onConnected={(d) => (setPending(null), refresh(), owner && setKeyFor(d))} />}
       {keyFor && <RecoveryKeyDialog dest={keyFor} onClose={() => setKeyFor(null)} />}
       {restoreFrom && <RestoreAnyDialog dest={restoreFrom} onClose={() => setRestoreFrom(null)} />}
       {confirmNode}
@@ -312,6 +316,7 @@ export function BackupsTab() {
 }
 
 function DestinationDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (d: Destination) => void }) {
+  const owner = useAuthz().owner
   const [type, setType] = useState<DestinationType>('s3')
   const [f, setF] = useState<Record<string, string>>({})
   const [existing, setExisting] = useState(false)
@@ -320,7 +325,7 @@ function DestinationDialog({ onClose, onCreated }: { onClose: () => void; onCrea
     mutationFn: () =>
       api<{ destination: Destination; ready: boolean; error?: string }>('/backups/destinations', {
         method: 'POST',
-        body: { ...f, name: (f.name ?? '').trim(), type, port: f.port ? Number(f.port) : 0, password: existing ? f.password : '' },
+        body: { ...f, name: (f.name ?? '').trim(), type, port: f.port ? Number(f.port) : 0, password: existing ? f.password : '', clusterState: owner },
       }),
     onSuccess: (r) => onCreated(r.destination),
   })
@@ -419,10 +424,12 @@ function DestinationDialog({ onClose, onCreated }: { onClose: () => void; onCrea
             <Input mono value={f.path ?? ''} onChange={(e) => set('path', e.target.value)} placeholder="/mnt/backups/cloudify" required />
           </Field>
         )}
+        {owner && (
         <label className="row" style={{ ['--gap' as string]: '8px', fontSize: 13.5 }}>
           <input type="checkbox" checked={existing} onChange={(e) => setExisting(e.target.checked)} />
           This location already holds Cloudify backups (reconnect with a recovery key)
         </label>
+        )}
         {existing && (
           <Field label="Recovery key" hint="Shown when the destination was first added (Recovery key…). Without it the old backups cannot be read.">
             <PasswordInput value={f.password ?? ''} onChange={(e) => set('password', e.target.value)} autoComplete="off" required />
