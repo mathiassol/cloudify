@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-git/go-git/v5/plumbing/transport"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/mathiassol/cloudify/internal/api"
@@ -168,6 +169,12 @@ func (r *Repo) normalize() error {
 		return api.BadRequest("name must be lowercase letters, digits and '-' (it becomes the project name)")
 	}
 	r.URL = strings.TrimSpace(r.URL)
+	// Parse the address the way the clone will: go-git reads anything that
+	// is neither a URL nor host:path as a local folder (git@x/../../etc).
+	if ep, err := transport.NewEndpoint(r.URL); err != nil || ep.Host == "" || strings.HasPrefix(ep.Host, "-") ||
+		(ep.Protocol != "https" && ep.Protocol != "http" && ep.Protocol != "ssh") {
+		return api.BadRequest("use the repository's https:// address, or git@host:owner/repo.git with a deploy key")
+	}
 	switch {
 	case strings.HasPrefix(r.URL, "https://") || strings.HasPrefix(r.URL, "http://"):
 		u, err := url.Parse(r.URL)
