@@ -19,6 +19,7 @@ fail() {
 }
 
 log "host prep"
+. "$REPO/test/e2e/lab.sh"; lab_begin
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 [ -e /dev/kvm ] || fail "/dev/kvm missing"

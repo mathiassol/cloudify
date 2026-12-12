@@ -30,6 +30,7 @@ log() { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mFAIL: %s\033[0m\n' "$*"; exit 1; }
 
 log "host prep"
+. "$REPO/test/e2e/lab.sh"; lab_begin
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 need=""

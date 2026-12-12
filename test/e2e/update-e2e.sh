@@ -17,6 +17,7 @@ fail() { printf '\n\033[1;31mFAIL: %s\033[0m\n' "$*"; exit 1; }
 [ -f "$CH/releases/index.json" ] || fail "run test/e2e/build-test-releases.sh first"
 
 log "host prep"
+. "$REPO/test/e2e/lab.sh"; lab_begin
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 ip link show brupd >/dev/null 2>&1 || ip link add brupd type bridge
@@ -108,7 +109,7 @@ rm -f "$WORK"/probe-*.log
 PPOD=$!
 ( while true; do if curl -fsS -m 2 "http://$NET.12:7080/api/v1/healthz" >/dev/null 2>&1 || curl -fsS -m 2 "http://$NET.11:7080/api/v1/healthz" >/dev/null 2>&1; then echo "$(date +%s.%N) ok"; else echo "$(date +%s.%N) FAIL"; fi; sleep 0.2; done ) > "$WORK/probe-api.log" 2>&1 &
 PAPI=$!
-trap 'kill $PPOD $PAPI 2>/dev/null || true' EXIT
+lab_on_exit 'kill $PPOD $PAPI 2>/dev/null || true'
 
 log "check: what does Cloudify tell the user?"
 $CLI system check

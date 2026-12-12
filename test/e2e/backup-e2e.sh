@@ -17,6 +17,7 @@ log() { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31mFAIL: %s\033[0m\n' "$*"; $CLI backups history 2>/dev/null || true; $SSH root@$NET.11 'journalctl -u cloudifyd --no-pager -n 40 | grep -i backup' 2>/dev/null || true; exit 1; }
 
 log "host prep"
+. "$REPO/test/e2e/lab.sh"; lab_begin
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 [ -e /dev/kvm ] || fail "/dev/kvm missing"

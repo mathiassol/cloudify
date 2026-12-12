@@ -84,3 +84,12 @@ bash test/e2e/soak-e2e.sh                          # DURATION=<seconds> to chang
 After publishing, the `platforms` workflow installs the previous release on every
 supported OS (amd64 and arm64 runners) and updates it to the new one through the real
 signed channel. A failure there means: stop recommending the update and fix it.
+
+### Lab disk space
+
+Every e2e script cleans up after itself: on success its VM disks are deleted
+(`KEEP=1` keeps them), and at start `test/e2e/lab-clean.sh` removes labs that are
+idle, stores each VM base image once (hard links in `/root/cfy-cache`), drops old
+source copies and caps Go's caches at 5 GB. A failed run keeps its VMs for
+debugging until nothing in its lab changed for a day. Run
+`bash test/e2e/lab-clean.sh --all` to stop and clean every lab at once.

@@ -21,6 +21,7 @@ fail() {
 }
 
 log "host prep"
+. "$REPO/test/e2e/lab.sh"; lab_begin
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 [ -e /dev/kvm ] || fail "/dev/kvm missing"
@@ -213,7 +214,7 @@ $CLI logs mc -n 80 | grep -q 'Stopping server' || { $CLI logs mc -n 30; fail "th
 
 log "a panel server with its files (stand-in panel)"
 python3 "$REPO/test/e2e/fake_panel.py" $NET.1 9100 & PANEL=$!
-trap 'kill $PANEL 2>/dev/null' EXIT
+lab_on_exit 'kill $PANEL 2>/dev/null'
 sleep 1
 $CLI migrate pterodactyl scan --url "http://$NET.1:9100" --app-key ptla_e2e || fail "panel scan"
 $CLI migrate pterodactyl import --url "http://$NET.1:9100" --app-key ptla_e2e --client-key ptlc_e2e --server 5=oldworld --node $N2 --stop-source --start --follow || fail "panel import"

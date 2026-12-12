@@ -28,6 +28,7 @@ fail() {
 }
 
 log "host prep"
+. "$REPO/test/e2e/lab.sh"; lab_begin
 modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true
 modprobe tun || true
 modprobe sch_netem 2>/dev/null || true
@@ -124,7 +125,7 @@ while :; do
 done >> "$WORK/client.log"
 EOF
 : > "$WORK/client.log"; setsid bash "$WORK/client.sh" >/dev/null 2>&1 & CLIENT=$!
-trap 'kill $CLIENT 2>/dev/null' EXIT
+lab_on_exit 'kill $CLIENT 2>/dev/null'
 
 sample() { # sample <label>: one CSV line per server
   for n in 1 2 3; do
