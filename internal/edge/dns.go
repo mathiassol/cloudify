@@ -40,6 +40,7 @@ type DNSRecordView struct {
 	Proxied  bool           `json:"proxied"`
 	TTL      int            `json:"ttl,omitempty"`
 	Comment  string         `json:"comment,omitempty"`
+	Priority *int           `json:"priority,omitempty"`
 	Owner    string         `json:"owner"`
 	OwnerRef string         `json:"ownerRef,omitempty"` // endpoint id / node id
 	Label    string         `json:"label,omitempty"`    // human description of the owner
@@ -69,7 +70,7 @@ func (m *Module) owners() owners {
 }
 
 func (o owners) classify(r cloudflare.DNSRecord) DNSRecordView {
-	v := DNSRecordView{ID: r.ID, Type: r.Type, Name: r.Name, Content: r.Content, Data: r.Data, TTL: r.TTL, Comment: r.Comment}
+	v := DNSRecordView{ID: r.ID, Type: r.Type, Name: r.Name, Content: r.Content, Data: r.Data, TTL: r.TTL, Comment: r.Comment, Priority: r.Priority}
 	if r.Proxied != nil {
 		v.Proxied = *r.Proxied
 	}
@@ -133,6 +134,7 @@ func (m *Module) dnsRoutes(r chi.Router) {
 		r.Use(authz.Authenticated, authz.Require(ActDNS, authz.Any))
 		r.Get("/", api.Handler(m.handleDNSZones))
 		r.Get("/{zone}", api.Handler(m.handleDNSRecords))
+		r.Post("/{zone}/records", api.Handler(m.handleDNSCreate))
 		r.Delete("/{zone}/records/{id}", api.Handler(m.handleDNSDelete))
 		r.Post("/{zone}/cleanup", api.Handler(m.handleDNSCleanup))
 	})

@@ -356,7 +356,7 @@ func minecraftStatus(c net.Conn, host string, port int) (string, error) {
 // ---- cloudify dns ----
 
 func dnsCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "dns", Short: "See and clean up DNS records in your Cloudflare zones"}
+	cmd := &cobra.Command{Use: "dns", Short: "See, add and clean up DNS records in your Cloudflare zones"}
 	ls := &cobra.Command{
 		Use:   "ls [zone]",
 		Short: "List zones, or the records of one zone and who owns them",
@@ -445,7 +445,60 @@ func dnsCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.AddCommand(ls, rm, cleanup)
+	var priority, ttl int
+	var proxied bool
+	add := &cobra.Command{
+		Use:   "add <zone> <TXT|MX|CNAME|A|AAAA> <name> <value>",
+		Short: "Add a record (mail, domain verification, …): not proxied unless --proxied",
+		Long: `Adds a record to one of your Cloudflare zones. The name is "@" for the zone itself,
+a label such as "_dmarc" or "sel._domainkey", or a full name. Adding a record that
+already exists changes nothing. Records you add are yours: Cloudify never changes
+them, and "cloudify dns rm" deletes them.`,
+		Example: `  cloudify dns add example.com TXT @ "v=spf1 include:_spf.tem.scaleway.com -all"
+  cloudify dns add example.com TXT _dmarc "v=DMARC1; p=none"
+  cloudify dns add example.com TXT sel._domainkey "v=DKIM1; k=rsa; p=MIIB…"
+  cloudify dns add example.com MX @ mx.example.net --priority 10
+  cloudify dns add example.com CNAME www example.github.io`,
+		Args: cobra.ExactArgs(4),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := client()
+			if err != nil {
+				return err
+			}
+			body := map[string]any{"type": args[1], "name": args[2], "content": args[3], "ttl": ttl, "proxied": proxied}
+			if cmd.Flags().Changed("priority") {
+				body["priority"] = priority
+			}
+			var res struct {
+				Record struct {
+					ID       string `json:"id"`
+					Type     string `json:"type"`
+					Name     string `json:"name"`
+					Content  string `json:"content"`
+					Priority *int   `json:"priority"`
+				} `json:"record"`
+				Existed bool `json:"existed"`
+			}
+			if err := c.Do(cmd.Context(), "POST", "/dns/"+args[0]+"/records", body, &res); err != nil {
+				return err
+			}
+			return output(res, func() {
+				verb := "Added"
+				if res.Existed {
+					verb = "Already there:"
+				}
+				p := ""
+				if res.Record.Priority != nil {
+					p = fmt.Sprintf(" (priority %d)", *res.Record.Priority)
+				}
+				fmt.Printf("%s %s %s → %s%s\n", verb, res.Record.Type, res.Record.Name, res.Record.Content, p)
+			})
+		},
+	}
+	add.Flags().IntVar(&priority, "priority", 10, "MX priority (lower is preferred)")
+	add.Flags().IntVar(&ttl, "ttl", 0, "time to live in seconds (default: automatic)")
+	add.Flags().BoolVar(&proxied, "proxied", false, "send traffic through Cloudflare (A, AAAA and CNAME only)")
+	cmd.AddCommand(ls, add, rm, cleanup)
 	return cmd
 }
 

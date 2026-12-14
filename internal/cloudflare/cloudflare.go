@@ -182,6 +182,8 @@ type DNSRecord struct {
 	TTL     int            `json:"ttl,omitempty"`
 	Comment string         `json:"comment,omitempty"`
 	Data    map[string]any `json:"data,omitempty"`
+	// Priority is for MX records (lower is preferred).
+	Priority *int `json:"priority,omitempty"`
 }
 
 // ListDNS returns records with an exact name (and optional type).

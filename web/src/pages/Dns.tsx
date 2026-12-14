@@ -6,7 +6,9 @@ import {
   Button,
   Callout,
   CopyButton,
+  Dialog,
   EmptyState,
+  Field,
   Input,
   Menu,
   PageHeader,
@@ -20,7 +22,7 @@ import {
   type Tone,
 } from '../components'
 import { dnsValue } from '../features/endpoints/EndpointsPanel'
-import { IconCloud, IconDNS, IconMore, IconSearch, IconTrash, IconWarning } from '../icons'
+import { IconAdd, IconCloud, IconDNS, IconMore, IconSearch, IconTrash, IconWarning } from '../icons'
 import { api, errorMessage } from '../lib/api'
 import type { DNSOwner, DNSRecordView } from '../lib/workloads'
 
@@ -51,6 +53,7 @@ export function Dns() {
   const [zone, setZone] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
+  const [adding, setAdding] = useState(false)
 
   useEffect(() => {
     const z = zones.data?.zones
@@ -139,6 +142,7 @@ export function Dns() {
         <div className="row" style={{ ['--gap' as string]: '6px', flexWrap: 'nowrap', minWidth: 0 }}>
           <span className="mono truncate" style={{ fontSize: 12.5 }} title={dnsValue(r)}>
             {dnsValue(r)}
+            {r.type === 'MX' && r.priority !== undefined && <span className="muted"> · priority {r.priority}</span>}
           </span>
           {r.proxied && <Badge tone="accent">Proxied</Badge>}
         </div>
@@ -214,6 +218,9 @@ export function Dns() {
             <IconSearch size={16} className="muted" />
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search names and values" aria-label="Search records" />
           </div>
+          <Button size="sm" icon={IconAdd} onClick={() => setAdding(true)} disabled={!zone}>
+            Add record
+          </Button>
           <Segmented<Filter>
             label="Show"
             value={filter}
@@ -239,8 +246,88 @@ export function Dns() {
           />
         )}
       </Panel>
+      {adding && (
+        <AddRecordDialog
+          zone={zone}
+          zoneName={zones.data?.zones.find((z) => z.id === zone)?.name ?? ''}
+          onClose={() => setAdding(false)}
+          onAdded={(r) => (setAdding(false), refresh(), toast.success('Record added', `${r.type} ${r.name}`))}
+        />
+      )}
       {confirmNode}
     </div>
+  )
+}
+
+const ADDABLE = ['TXT', 'MX', 'CNAME', 'A', 'AAAA'] as const
+
+/** Adds a record by hand (mail, domain verification, …). DNS only unless proxied. */
+function AddRecordDialog({ zone, zoneName, onClose, onAdded }: { zone: string; zoneName: string; onClose: () => void; onAdded: (r: DNSRecordView) => void }) {
+  const [type, setType] = useState<(typeof ADDABLE)[number]>('TXT')
+  const [name, setName] = useState('@')
+  const [content, setContent] = useState('')
+  const [priority, setPriority] = useState('10')
+  const [proxied, setProxied] = useState(false)
+  const save = useMutation({
+    mutationFn: () =>
+      api<{ record: DNSRecordView }>(`/dns/${encodeURIComponent(zone)}/records`, {
+        method: 'POST',
+        body: { type, name: name.trim(), content: content.trim(), proxied: type === 'TXT' || type === 'MX' ? false : proxied, ...(type === 'MX' ? { priority: Number(priority) } : {}) },
+      }),
+    onSuccess: (r) => onAdded(r.record),
+  })
+  return (
+    <Dialog
+      open
+      wide
+      title={`Add a record to ${zoneName}`}
+      description="For mail (SPF, DKIM, DMARC, MX), domain verification and the like. Records you add are yours: Cloudify does not change them."
+      onClose={() => !save.isPending && onClose()}
+      dismissible={!save.isPending}
+      onSubmit={() => save.mutate()}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={!content.trim()}>
+            Add record
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        {save.isError && <Callout tone="danger" icon={IconWarning}>{errorMessage(save.error)}</Callout>}
+        <div className="form-grid">
+          <Field label="Type">
+            <Select value={type} onChange={(e) => setType(e.target.value as (typeof ADDABLE)[number])}>
+              {ADDABLE.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Name" hint={`@ for ${zoneName} itself, or a name such as _dmarc`}>
+            <Input mono value={name} onChange={(e) => setName(e.target.value)} required />
+          </Field>
+        </div>
+        <Field label={type === 'MX' ? 'Mail server' : type === 'CNAME' ? 'Target name' : type === 'TXT' ? 'Value' : 'Address'}>
+          <Input mono value={content} onChange={(e) => setContent(e.target.value)} required spellCheck={false} />
+        </Field>
+        {type === 'MX' && (
+          <Field label="Priority" hint="Lower is preferred.">
+            <Input type="number" min={0} max={65535} value={priority} onChange={(e) => setPriority(e.target.value)} />
+          </Field>
+        )}
+        {(type === 'A' || type === 'AAAA' || type === 'CNAME') && (
+          <label className="row" style={{ ['--gap' as string]: '8px', fontSize: 13.5 }}>
+            <input type="checkbox" checked={proxied} onChange={(e) => setProxied(e.target.checked)} />
+            Through Cloudflare (proxied)
+          </label>
+        )}
+      </div>
+    </Dialog>
   )
 }
 

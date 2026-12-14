@@ -1,0 +1,15 @@
+priority: normal
+security: false
+summary: Add DNS records - mail (SPF, DKIM, DMARC, MX), domain verification and CNAMEs - from the CLI and the DNS page.
+notes: |
+  - **Add DNS records** to your Cloudflare domains: `cloudify dns add <zone> <TXT|MX|CNAME|A|AAAA> <name> <value>`,
+    or **Add record** on the DNS page. For mail services (SPF, DKIM, DMARC and an MX), domain
+    verification and the like. Records are DNS only unless `--proxied`; adding one that is already
+    there changes nothing; the console's, endpoints' and relay names cannot be pointed elsewhere.
+  - MX records show their priority on the DNS page.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
+  extraDowntimeSeconds: 0
+  notes: ""

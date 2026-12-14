@@ -27,7 +27,7 @@ These work with every command.
 | [context](/reference/cli/context) | List or switch saved servers |
 | [cp](/reference/cli/cp) | Copy files/folders between this computer and a pod (pod:/path) |
 | [deploy](/reference/cli/deploy) | Deploy an app from the catalog |
-| [dns](/reference/cli/dns) | See and clean up DNS records in your Cloudflare zones |
+| [dns](/reference/cli/dns) | See, add and clean up DNS records in your Cloudflare zones |
 | [endpoints](/reference/cli/endpoints) | Publish pods on your domains |
 | [exec](/reference/cli/exec) | Run a command in a pod and print its output (non-interactive) |
 | [files](/reference/cli/files) | Browse and edit pod files |

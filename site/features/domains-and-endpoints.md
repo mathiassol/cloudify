@@ -221,6 +221,22 @@ cloudify dns rm example.dev <record-id>
 cloudify dns cleanup example.dev       # delete every leftover Cloudify record
 ```
 
+### Add records
+
+Services outside Cloudify often ask for records of their own: mail (SPF, DKIM, DMARC, an MX), domain verification, a CNAME to a hosted site. Add them with **Add record** on the DNS page, or:
+
+```sh
+cloudify dns add example.dev TXT @ "v=spf1 include:_spf.tem.scaleway.com -all"
+cloudify dns add example.dev TXT sel._domainkey "v=DKIM1; k=rsa; p=MIIB…"
+cloudify dns add example.dev TXT _dmarc "v=DMARC1; p=none"
+cloudify dns add example.dev MX @ blackhole.tem.scaleway.com --priority 10
+cloudify dns add example.dev CNAME docs mysite.github.io
+```
+
+The name is `@` for the domain itself, a label such as `_dmarc`, or a full name. Types are TXT, MX, CNAME, A and AAAA. Records are "DNS only" unless you add `--proxied` (A, AAAA and CNAME only). Adding a record that is already there changes nothing. Quotes around a pasted TXT value are removed. Cloudify does not let you point the console's name, an endpoint's name or a relay name somewhere else.
+
+Records you add show as "Not Cloudify": they are yours, Cloudify never changes them, and `cloudify dns rm` deletes them.
+
 The DNS page and `cloudify dns` need the `settings.manage` permission, because records span the whole domain.
 
 ## Permissions

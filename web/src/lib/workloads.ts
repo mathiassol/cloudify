@@ -376,6 +376,7 @@ export interface DNSRecordView {
   proxied: boolean
   ttl?: number
   comment?: string
+  priority?: number
   owner: DNSOwner
   ownerRef?: string
   label?: string
