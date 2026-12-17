@@ -1,5 +1,5 @@
 #!/bin/bash
-# Git host accounts on one fresh Ubuntu VM, against a real Forgejo running as a Cloudify pod:
+# Git host accounts on one fresh Ubuntu VM, against a real Forgejo on the LAN (the lab host):
 # add the account, pick the repository from its list, the webhook appears in Forgejo, a push
 # deploys, a pull request gets a preview and a comment with its address, and a pull request
 # from a fork waits for approval, then builds exactly the approved commit.
@@ -10,7 +10,9 @@ set -euo pipefail
 REPO="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 WORK=/root/cfy-gitaccounts-e2e
 NET=192.168.98
-FORGEJO_IMAGE=codeberg.org/forgejo/forgejo:17.0.2
+FORGEJO_VERSION=17.0.2
+FORGEJO_SHA256=760cf8c6da9fb344908eebd1ebf920b79620fce6ebb22efa8f8c1e483652c1ee
+FJDIR=/var/lib/cfy-gac-forgejo # outside /root: Forgejo runs as nobody
 mkdir -p "$WORK/www/dl"
 log() { printf '\n\033[1;35m==> %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31mFAIL: %s\033[0m\n' "$*"; $SSH root@$NET.11 'journalctl -u cloudifyd --no-pager -n 40' 2>/dev/null || true; exit 1; }
@@ -24,6 +26,8 @@ for b in qemu-system-x86_64 genisoimage python3 jq ssh curl base64; do command -
 [ -z "${NEED:-}" ] || apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage python3 jq openssh-client curl coreutils >/dev/null
 [ -f "$WORK/vm1/qemu.pid" ] && kill -9 "$(cat "$WORK/vm1/qemu.pid")" 2>/dev/null || true
 [ -f "$WORK/http.pid" ] && kill "$(cat "$WORK/http.pid")" 2>/dev/null || true
+[ -f "$WORK/forgejo.pid" ] && kill "$(cat "$WORK/forgejo.pid")" 2>/dev/null || true
+command -v git >/dev/null || apt-get install -y -qq git >/dev/null # Forgejo needs git on the host
 sleep 1
 ip link show brgac >/dev/null 2>&1 || ip link add brgac type bridge
 ip addr show brgac | grep -q "$NET.1/24" || ip addr add "$NET.1/24" dev brgac
@@ -97,23 +101,51 @@ export CLOUDIFY_CONFIG="$WORK/cli.json"; rm -f "$CLOUDIFY_CONFIG"
 for i in $(seq 1 30); do $CLI login "http://$NET.11:7080" --token "$TOKEN" --name gac >/dev/null 2>&1 && break; sleep 2; done
 $CLI nodes ls >/dev/null || fail "login"
 
-log "Forgejo ($FORGEJO_IMAGE) as a pod"
-FJ="http://$NET.11:3000"
-cat > "$WORK/forgejo.json" <<EOF
-{"name":"forgejo","image":"$FORGEJO_IMAGE","ports":[{"port":3000}],
- "env":{"FORGEJO__security__INSTALL_LOCK":"true","FORGEJO__database__DB_TYPE":"sqlite3",
-  "FORGEJO__server__ROOT_URL":"$FJ/","FORGEJO__server__HTTP_PORT":"3000","FORGEJO__server__DISABLE_SSH":"true",
-  "FORGEJO__service__DISABLE_REGISTRATION":"true","FORGEJO__repository__DEFAULT_BRANCH":"main",
-  "FORGEJO__webhook__ALLOWED_HOST_LIST":"*","FORGEJO__webhook__DELIVER_TIMEOUT":"10"}}
+# Forgejo runs on the lab host, like a Git server elsewhere on the LAN. (As a pod on the same
+# server it could not deliver webhooks: pods cannot connect to their own server, by design.)
+log "Forgejo $FORGEJO_VERSION on the LAN"
+FJ="http://$NET.1:3000"
+FJBIN="$WORK/forgejo-$FORGEJO_VERSION"
+if [ ! -x "$FJBIN" ]; then
+  curl -fsSL -o "$FJBIN.tmp" "https://codeberg.org/forgejo/forgejo/releases/download/v$FORGEJO_VERSION/forgejo-$FORGEJO_VERSION-linux-amd64" || fail "download forgejo"
+  echo "$FORGEJO_SHA256  $FJBIN.tmp" | sha256sum -c --quiet || fail "forgejo checksum"
+  chmod 755 "$FJBIN.tmp"; mv "$FJBIN.tmp" "$FJBIN"
+fi
+rm -rf "$FJDIR"; mkdir -p "$FJDIR"; install -m 755 "$FJBIN" "$FJDIR/forgejo"
+cat > "$FJDIR/app.ini" <<EOF
+APP_NAME = cfy-e2e
+RUN_USER = nobody
+WORK_PATH = $FJDIR
+[server]
+HTTP_ADDR = $NET.1
+HTTP_PORT = 3000
+ROOT_URL = $FJ/
+DISABLE_SSH = true
+[database]
+DB_TYPE = sqlite3
+PATH = $FJDIR/data/forgejo.db
+[repository]
+ROOT = $FJDIR/repos
+DEFAULT_BRANCH = main
+[security]
+INSTALL_LOCK = true
+[service]
+DISABLE_REGISTRATION = true
+[webhook]
+ALLOWED_HOST_LIST = *
+DELIVER_TIMEOUT = 10
+[log]
+ROOT_PATH = $FJDIR/log
 EOF
-$CLI pods create forgejo -f "$WORK/forgejo.json" >/dev/null || fail "create forgejo"
-$CLI pods wait forgejo --timeout 10m >/dev/null || { $CLI logs forgejo -n 30; fail "forgejo did not start"; }
-$CLI endpoints add git.test --kind tcp --pod forgejo --port 3000 --public-port 3000 >/dev/null || fail "forgejo endpoint"
-for i in $(seq 1 60); do curl -sf -m 5 "$FJ/api/v1/version" >/dev/null && break; sleep 3; done
-curl -sf "$FJ/api/v1/version" | jq -e .version >/dev/null || fail "forgejo does not answer"
+chown -R nobody:nogroup "$FJDIR"
+fjrun() { setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME="$FJDIR" USER=nobody "$FJDIR/forgejo" --config "$FJDIR/app.ini" --work-path "$FJDIR" "$@"; }
+(fjrun web >"$WORK/forgejo.log" 2>&1 & echo $! > "$WORK/forgejo.pid")
+lab_on_exit 'kill "$(cat "$WORK/forgejo.pid")" 2>/dev/null; rm -rf "$FJDIR"'
+for i in $(seq 1 60); do curl -sf -m 5 "$FJ/api/v1/version" >/dev/null && break; sleep 2; done
+curl -sf "$FJ/api/v1/version" | jq -e .version >/dev/null || { tail -20 "$WORK/forgejo.log"; fail "forgejo does not answer"; }
 
 fjuser() { # fjuser <name>: a Forgejo user (password = name + "-pass-123")
-  $CLI exec forgejo -- su git -c "forgejo admin user create --username $1 --password $1-pass-123 --email $1@example.test --must-change-password=false" >/dev/null ||
+  fjrun admin user create --username "$1" --password "$1-pass-123" --email "$1@example.test" --must-change-password=false >/dev/null ||
     fail "forgejo user $1"
 }
 fjtoken() { # fjtoken <user>: an access token for the API
@@ -235,6 +267,5 @@ $CLI -y repos rm shop --delete-pods >/dev/null || fail "rm shop"
 fj "$ALICE" GET /repos/alice/app/hooks | jq -e 'length == 0' >/dev/null || fail "the webhook was left in Forgejo"
 $CLI -y repos accounts rm "$ACC" >/dev/null || fail "rm account"
 [ "$($CLI repos accounts ls --json | jq '.accounts | length')" = 0 ] || fail "account left"
-$CLI -y pods rm forgejo >/dev/null || true
 
 log "PASS: a Forgejo account picks repositories, sets up webhooks, comments previews and gates fork pull requests"
