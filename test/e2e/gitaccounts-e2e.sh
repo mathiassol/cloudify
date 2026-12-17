@@ -106,7 +106,7 @@ cat > "$WORK/forgejo.json" <<EOF
   "FORGEJO__service__DISABLE_REGISTRATION":"true","FORGEJO__repository__DEFAULT_BRANCH":"main",
   "FORGEJO__webhook__ALLOWED_HOST_LIST":"*","FORGEJO__webhook__DELIVER_TIMEOUT":"10"}}
 EOF
-$CLI pods create -f "$WORK/forgejo.json" >/dev/null || fail "create forgejo"
+$CLI pods create forgejo -f "$WORK/forgejo.json" >/dev/null || fail "create forgejo"
 $CLI pods wait forgejo --timeout 10m >/dev/null || { $CLI logs forgejo -n 30; fail "forgejo did not start"; }
 $CLI endpoints add git.test --kind tcp --pod forgejo --port 3000 --public-port 3000 >/dev/null || fail "forgejo endpoint"
 for i in $(seq 1 60); do curl -sf -m 5 "$FJ/api/v1/version" >/dev/null && break; sleep 3; done
@@ -163,7 +163,7 @@ $CLI repos add shop --account "$ACC" --repo alice/app --port 8080 --health-path 
 $CLI repos show shop --json | jq -e '.repo.auth == "account" and .repo.remote == "alice/app" and .repo.remoteHook > 0' >/dev/null || fail "repository not added from the account"
 fj "$ALICE" GET /repos/alice/app/hooks | jq -e --arg u "http://$NET.11:7080/api/v1/hooks/repos/shop" '[.[] | select(.config.url == $u and .active)] | length == 1' >/dev/null ||
   fail "no webhook in Forgejo"
-$CLI exec shop-app -- wget -qO- http://127.0.0.1:8080/ | grep -q "hello v1" || fail "shop does not serve v1"
+$CLI exec shop-app -- wget -qO- http://127.0.0.1:8080/ | grep "hello v1" >/dev/null || fail "shop does not serve v1"
 COMMIT=$($CLI repos deploys shop --json | jq -r '.deploys[0].commit')
 for i in $(seq 1 30); do
   [ "$(fj "$ALICE" GET "/repos/alice/app/commits/$COMMIT/status" | jq -r .state)" = success ] && break; sleep 2
@@ -184,8 +184,8 @@ wait_deploy() { # wait_deploy <jq filter on a deploy> <state> : the newest match
 log "a push deploys"
 V2=$(put "$ALICE" alice/app main "" index.html "hello v2") || fail "push v2"
 wait_deploy ".trigger == \"push\" and .commit == \"$V2\"" live
-$CLI exec shop-app-b -- wget -qO- http://127.0.0.1:8080/ 2>/dev/null | grep -q "hello v2" ||
-  $CLI exec shop-app -- wget -qO- http://127.0.0.1:8080/ | grep -q "hello v2" || fail "the push was not deployed"
+$CLI exec shop-app-b -- wget -qO- http://127.0.0.1:8080/ 2>/dev/null | grep "hello v2" >/dev/null ||
+  $CLI exec shop-app -- wget -qO- http://127.0.0.1:8080/ | grep "hello v2" >/dev/null || fail "the push was not deployed"
 
 log "a pull request gets a preview, and its address as one comment"
 put "$ALICE" alice/app main feature index.html "hello feature" >/dev/null || fail "feature branch"
@@ -194,7 +194,7 @@ PR=$(fj "$ALICE" POST /repos/alice/app/pulls '{"head":"feature","base":"main","t
 wait_deploy ".environment == \"pr-$PR\"" live
 URL=$($CLI repos deploys shop --json | jq -r "[.deploys[] | select(.environment == \"pr-$PR\")][0].url")
 [ "$URL" = "https://pr-$PR.shop.test" ] || fail "preview address: $URL"
-$CLI exec "shop-app-pr-$PR" -- wget -qO- http://127.0.0.1:8080/ | grep -q "hello feature" || fail "preview does not serve the branch"
+$CLI exec "shop-app-pr-$PR" -- wget -qO- http://127.0.0.1:8080/ | grep "hello feature" >/dev/null || fail "preview does not serve the branch"
 comments() { fj "$ALICE" GET "/repos/alice/app/issues/$PR/comments" | jq '[.[] | select(.body | contains("cloudify-preview:shop"))]'; }
 for i in $(seq 1 30); do [ "$(comments | jq length)" = 1 ] && break; sleep 2; done
 comments | jq -e --arg u "$URL" 'length == 1 and (.[0].body | contains($u))' >/dev/null || fail "no comment with the preview's address"
@@ -217,7 +217,7 @@ echo "$OUT" | grep -q "awaits approval" || fail "the CLI does not say a deploy a
 D=$($CLI repos deploys shop --json | jq -r "[.deploys[] | select(.environment == \"pr-$FPR\")][0] | .id + \" \" + .commit")
 [ "${D#* }" = "$EVIL" ] || fail "the deploy waits for $D, not $EVIL"
 $CLI repos approve "${D%% *}" --follow >/dev/null || { $CLI repos logs shop "${D%% *}" | tail -20; fail "the approved fork pull request did not go live"; }
-$CLI exec "shop-app-pr-$FPR" -- wget -qO- http://127.0.0.1:8080/ | grep -q "hello from a fork" || fail "the preview does not run the approved commit"
+$CLI exec "shop-app-pr-$FPR" -- wget -qO- http://127.0.0.1:8080/ | grep "hello from a fork" >/dev/null || fail "the preview does not run the approved commit"
 OUT=$($CLI api GET /audit)
 echo "$OUT" | grep -q "repo.approve" || fail "approval not audited"
 echo "$OUT" | grep -q "git-account.add" || fail "account not audited"
