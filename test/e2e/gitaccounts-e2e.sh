@@ -118,10 +118,14 @@ fjuser() { # fjuser <name>: a Forgejo user (password = name + "-pass-123")
 }
 fjtoken() { # fjtoken <user>: an access token for the API
   curl -sf -u "$1:$1-pass-123" -H 'Content-Type: application/json' -X POST "$FJ/api/v1/users/$1/tokens" \
-    --data "{\"name\":\"cfy-$RANDOM\",\"scopes\":[\"write:repository\",\"read:user\",\"write:issue\"]}" | jq -r .sha1
+    --data "{\"name\":\"cfy-$RANDOM\",\"scopes\":[\"write:repository\",\"write:user\",\"write:issue\"]}" | jq -r .sha1
 }
-fj() { # fj <token> <method> <path> [json]
-  curl -sf -H "Authorization: token $1" -H 'Content-Type: application/json' -X "$2" "$FJ/api/v1$3" ${4:+--data "$4"}
+fj() { # fj <token> <method> <path> [json]: prints the body; on an HTTP error shows it on stderr and fails
+  local out code
+  out=$(curl -s -w '\n%{http_code}' -H "Authorization: token $1" -H 'Content-Type: application/json' -X "$2" "$FJ/api/v1$3" ${4:+--data "$4"})
+  code=${out##*$'\n'}; out=${out%$'\n'*}
+  if [ "${code:-0}" -ge 400 ] || [ "${code:-0}" = 000 ]; then echo "forgejo $2 $3: HTTP $code $out" >&2; return 1; fi
+  printf '%s' "$out"
 }
 b64() { printf '%s' "$1" | base64 -w0; }
 # put <token> <owner/repo> <branch> <new-branch or ""> <file> <content>: one commit changing one file
