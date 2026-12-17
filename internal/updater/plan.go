@@ -26,6 +26,9 @@ var (
 	GuardDelay       = 5 * time.Minute
 )
 
+// selfTestTimeout bounds the new binary's self-test before a server switches to it.
+const selfTestTimeout = 3 * time.Minute
+
 // CreatePlan starts a rolling update to target (or a rollback when target is
 // empty and rollback is true) across the given nodes (default: all online).
 func (m *Module) CreatePlan(ctx context.Context, target string, rollback bool, nodeIDs []string, by string) (*Plan, error) {
@@ -320,10 +323,15 @@ func (m *Module) selftest(ctx context.Context, v string) error {
 	if _, err := m.c.Store.DB().Exec(`VACUUM INTO ?`, tmp); err != nil {
 		return fmt.Errorf("copy state: %w", err)
 	}
-	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	// Natively this takes well under a second; slow or emulated servers need far longer, and
+	// waiting costs nothing but a slower rollback when the new version really is broken.
+	cctx, cancel := context.WithTimeout(ctx, selfTestTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, m.Layout.Binary(v), "selftest", "--db", tmp, "--node", m.c.NodeID).CombinedOutput()
 	if err != nil {
+		if cctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("did not finish within %s", selfTestTimeout)
+		}
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	var res struct {

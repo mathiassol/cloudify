@@ -206,7 +206,10 @@ check_distro() { # runs the checks; returns non-zero at the first failure (print
     step "gVisor sandbox pod"
     "$CLI" pods create sbx --image busybox:1.36 --isolation sandbox --command "sleep 3600" >/dev/null || { bad "sandbox create"; return 1; }
     wait_phase sbx running 300 || { bad "sandbox start"; return 1; }
-    "$CLI" exec sbx -- dmesg 2>/dev/null | grep -qi gvisor || { bad "sandbox runs in gVisor"; return 1; }
+    # Capture first: `exec | grep -q` fails under pipefail when grep exits before exec finishes writing.
+    local km=""
+    for i in 1 2 3 4 5; do km=$("$CLI" exec sbx -- dmesg 2>&1 || true); grep -qi gvisor <<<"$km" && break; sleep $((5 * T)); done
+    grep -qi gvisor <<<"$km" || { echo "$km" | tail -5; bad "sandbox runs in gVisor"; return 1; }
   else
     step "gVisor not installed on $d (the installer could not add it): sandbox pods unavailable"
   fi
