@@ -7,8 +7,9 @@ import { rk, type Repo } from '../../lib/repos'
 
 interface Hook {
   url: string
-  secret: string
+  secret?: string
   note?: string
+  managed?: boolean
 }
 
 /** Repository → push to deploy, previews and commit statuses. */
@@ -50,7 +51,7 @@ export function RepoSettings({ repo }: { repo: Repo }) {
           disabled={save.isPending}
           onChange={(v) => save.mutate({ previews: v })}
           label="Preview every pull request"
-          description="Each pull request gets its own environment (pr-<number>), removed when it closes. Pull requests from forks are not deployed."
+          description={`Each pull request gets its own environment (pr-<number>), removed when it closes.${repo.account ? ' Its address is posted on the pull request.' : ''} Pull requests from forks wait until someone approves them.`}
         />
         {repo.previews && (
           <Field label="Preview address" optional hint="With {n} for the pull request number. Needs a domain set up under DNS.">
@@ -62,7 +63,17 @@ export function RepoSettings({ repo }: { repo: Repo }) {
             </div>
           </Field>
         )}
-        {(repo.autoDeploy || repo.previews) && hook.data && (
+        {(repo.autoDeploy || repo.previews) && hook.data?.managed && (
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            The account set up the webhook on the Git host. Nothing to add by hand.
+          </p>
+        )}
+        {(repo.autoDeploy || repo.previews) && hook.data && !hook.data.managed && repo.account && (
+          <Callout tone="warning" icon={IconWarning} title="No webhook">
+            {hook.data.note ?? 'The Git host cannot reach this cluster, so pushes do not deploy by themselves. Deploy now still works.'}
+          </Callout>
+        )}
+        {(repo.autoDeploy || repo.previews) && hook.data && !hook.data.managed && !repo.account && (
           <Callout tone="accent" title="Add this webhook to the repository">
             <div className="stack" style={{ ['--gap' as string]: '6px', fontSize: 13 }}>
               <div className="row" style={{ ['--gap' as string]: '8px', flexWrap: 'nowrap' }}>
@@ -81,7 +92,7 @@ export function RepoSettings({ repo }: { repo: Repo }) {
                 <code className="mono truncate" style={{ flex: 1 }}>
                   {hook.data.secret}
                 </code>
-                <CopyButton value={hook.data.secret} />
+                <CopyButton value={hook.data.secret ?? ''} />
               </div>
               <span className="muted">
                 Content type application/json; events: push{repo.previews ? ' and pull requests' : ''}. GitHub: Settings → Webhooks. GitLab: Settings → Webhooks
@@ -96,7 +107,7 @@ export function RepoSettings({ repo }: { repo: Repo }) {
             {errorMessage(hook.error)}
           </Callout>
         )}
-        {repo.auth !== 'token' && (
+        {repo.auth !== 'token' && repo.auth !== 'account' && (
           <Field
             label="Token for commit statuses"
             optional
