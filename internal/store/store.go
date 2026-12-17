@@ -201,6 +201,39 @@ func (s *Store) PatchLive(col, id string, fields map[string]any) (bool, error) {
 	return true, nil
 }
 
+// SwapField replaces one field of a live document with v only while it still
+// holds old (the exact stored JSON), and reports whether it did. Background
+// rewrites (re-sealing values after a key rotation) use it so they never
+// overwrite a value someone changed on this server in the meantime.
+func (s *Store) SwapField(col, id, field string, old json.RawMessage, v any) (bool, error) {
+	if field == DeletedField {
+		return false, errors.New("store: SwapField cannot change the tombstone")
+	}
+	nv, err := json.Marshal(v)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var deleted int
+	if err := s.db.QueryRow(`SELECT deleted FROM docs WHERE col=? AND id=?`, col, id).Scan(&deleted); err != nil || deleted == 1 {
+		return false, nil
+	}
+	var cur []byte
+	if err := s.db.QueryRow(`SELECT value FROM fields WHERE col=? AND id=? AND field=?`, col, id, field).Scan(&cur); err != nil {
+		return false, nil
+	}
+	if !bytes.Equal(cur, old) {
+		return false, nil
+	}
+	applied, err := s.applyLocked([]Change{{Col: col, ID: id, Field: field, Value: nv, HLC: s.clock.Now(), Origin: s.nodeID}})
+	if err != nil {
+		return false, err
+	}
+	s.publish(applied)
+	return true, nil
+}
+
 // Doc with its collection, for export.
 type ExportedDoc struct {
 	Col  string          `json:"col"`

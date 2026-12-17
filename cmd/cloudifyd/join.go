@@ -14,7 +14,6 @@ import (
 	"github.com/mathiassol/cloudify/internal/cluster"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/ids"
-	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/mesh"
 )
 
@@ -80,11 +79,7 @@ func joinCmd() *cobra.Command {
 			if err := cluster.WriteJoined(keys, []byte(b.CACert), []byte(b.CAKey), []byte(b.NodeCert), res.NodeKey); err != nil {
 				return err
 			}
-			mk, err := base64.StdEncoding.DecodeString(b.MasterKey)
-			if err != nil {
-				return err
-			}
-			if err := keyring.Save(filepath.Join(keys, "master.key"), mk); err != nil {
+			if err := b.SaveKeys(keys); err != nil {
 				return err
 			}
 			if err := writeMeshBootstrap(cfg.DataDir, b); err != nil {

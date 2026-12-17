@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,7 +18,6 @@ import (
 	"github.com/mathiassol/cloudify/internal/cluster"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/ids"
-	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/mesh"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
@@ -108,8 +106,7 @@ func joinNode(t *testing.T, via *testNode, id string) *testNode {
 	if err := cluster.WriteJoined(keys, []byte(b.CACert), []byte(b.CAKey), []byte(b.NodeCert), res.NodeKey); err != nil {
 		t.Fatal(err)
 	}
-	mk, _ := base64.StdEncoding.DecodeString(b.MasterKey)
-	if err := keyring.Save(filepath.Join(keys, "master.key"), mk); err != nil {
+	if err := b.SaveKeys(keys); err != nil {
 		t.Fatal(err)
 	}
 	if n, ok := via.n.Core.Module("nodes").(*nodes.Module).Get(id); !ok || n.WGPublicKey != wgPub {
