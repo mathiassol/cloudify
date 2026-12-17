@@ -1,0 +1,28 @@
+priority: normal
+security: false
+summary: Connect a GitHub, GitLab, Gitea or Forgejo account once and pick repositories from a list; previews are posted on pull requests, and pull requests from forks wait for approval.
+notes: |
+  **Git host accounts**
+  - Connect your Git host once on the **Git** page, then add repositories from a list. Cloudify
+    clones with the account, creates the webhook itself and removes it again when you remove the
+    repository. No deploy keys or webhook secrets to copy.
+  - GitHub: **Connect GitHub** creates a private GitHub App for your cluster in two clicks. Pushes
+    need a public console address; without one you can still deploy with **Deploy now**.
+  - GitLab, Gitea and Forgejo (also self-hosted): paste the host's address and an access token.
+    With the CLI: `cloudify repos accounts add`, then `cloudify repos add --account <id> --repo owner/name`.
+  - Each preview's address is posted as one comment on its pull request and kept up to date.
+
+  **Pull requests from forks**
+  - A pull request from a fork no longer gets ignored, and never builds on its own: its deploy
+    waits for approval (**Approve** on the deploy, or `cloudify repos approve <deploy>`), and
+    exactly the approved commit is built. A new push to it needs a new approval.
+  - Fork pull requests are only picked up once every server runs 0.1.33.
+
+  **Fixes**
+  - A push no longer merges into a pull request's preview deploy that had not started yet.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
+  extraDowntimeSeconds: 0
+  notes: "Pods keep running."
