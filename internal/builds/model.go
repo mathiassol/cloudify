@@ -38,6 +38,8 @@ const (
 	AuthNone  = "none"  // public repository
 	AuthToken = "token" // HTTPS with a username and an access token
 	AuthSSH   = "ssh"   // a deploy key Cloudify generates
+	// AuthAccount clones with a connected Git host account (see Account).
+	AuthAccount = "account"
 )
 
 // Deploy states.
@@ -50,6 +52,9 @@ const (
 	StateFailed     = "failed"
 	StateCancelled  = "cancelled"
 	StateSuperseded = "superseded" // was live, a newer deploy replaced it
+	// StateAwaiting: a pull request from a fork; it builds once someone
+	// approves it (POST .../deploys/{id}/approve).
+	StateAwaiting = "awaiting-approval"
 )
 
 // Repo is an app deployed from a Git repository. Its ID is also the name of
@@ -65,6 +70,14 @@ type Repo struct {
 	Sealed    string `json:"sealed,omitempty"`    // token or SSH private key
 	PublicKey string `json:"publicKey,omitempty"` // SSH deploy key to add to the repository
 	HostKey   string `json:"hostKey,omitempty"`   // SSH host key seen on the first clone
+
+	// Added from a connected account (auth "account"): clones, statuses,
+	// comments and the webhook use the account's credentials.
+	Account      string `json:"account,omitempty"`
+	Remote       string `json:"remote,omitempty"`       // owner/name (GitLab: group/project) on the host
+	RemoteID     int64  `json:"remoteId,omitempty"`     // the host's repository (GitLab: project) id
+	Installation int64  `json:"installation,omitempty"` // GitHub App installation that reaches it
+	RemoteHook   int64  `json:"remoteHook,omitempty"`   // webhook Cloudify created on the host (removed with the repo)
 
 	Kind      string            `json:"kind"`
 	Path      string            `json:"path,omitempty"`    // Dockerfile or compose file, relative to the repository
@@ -129,6 +142,12 @@ type Deploy struct {
 	Environment string `json:"environment,omitempty"`
 	PR          int    `json:"pr,omitempty"`
 	URL         string `json:"url,omitempty"` // a preview's address
+	// Ref is fetched instead of the branch (a fork's pull request:
+	// refs/pull/<n>/head); with Commit set, the build refuses any other commit.
+	Ref        string    `json:"ref,omitempty"`
+	Fork       string    `json:"fork,omitempty"` // the fork a pull request comes from
+	ApprovedBy string    `json:"approvedBy,omitempty"`
+	ApprovedAt time.Time `json:"approvedAt,omitzero"`
 	// Source is the sealed compose source of a compose deploy (for rollbacks).
 	Source     string    `json:"source,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
@@ -198,8 +217,15 @@ func (r *Repo) normalize() error {
 	case "", AuthNone:
 		r.Auth, r.Username = AuthNone, ""
 	case AuthToken, AuthSSH:
+	case AuthAccount:
+		if r.Account == "" {
+			return api.BadRequest("auth account needs a connected account")
+		}
 	default:
 		return api.BadRequest("auth must be none, token or ssh")
+	}
+	if r.Auth != AuthAccount {
+		r.Account, r.Remote, r.RemoteID, r.Installation = "", "", 0, 0
 	}
 	switch r.Kind {
 	case "":

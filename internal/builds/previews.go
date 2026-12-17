@@ -3,7 +3,7 @@ package builds
 import (
 	"context"
 	"encoding/json"
-	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +26,7 @@ type prEvent struct {
 		Number int `json:"number"`
 		Head   struct {
 			Ref  string `json:"ref"`
+			SHA  string `json:"sha"`
 			Repo struct {
 				FullName string `json:"full_name"`
 			} `json:"repo"`
@@ -43,29 +44,43 @@ type prEvent struct {
 		SourceBranch    string `json:"source_branch"`
 		SourceProjectID int    `json:"source_project_id"`
 		TargetProjectID int    `json:"target_project_id"`
+		LastCommit      struct {
+			ID string `json:"id"`
+		} `json:"last_commit"`
+		Source struct {
+			PathWithNamespace string `json:"path_with_namespace"`
+		} `json:"source"`
 	} `json:"object_attributes"`
 }
 
-// handlePullRequest opens, updates and removes preview environments.
-func (m *Module) handlePullRequest(w http.ResponseWriter, _ *http.Request, repo Repo, prov string, body []byte) error {
-	reply := func(s string) error {
-		api.JSON(w, http.StatusAccepted, map[string]any{"result": s})
-		return nil
+var shaRe = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
+
+// prRef is where a host keeps a pull request's head in the base repository.
+func prRef(prov string, n int) string {
+	if prov == ProviderGitLab {
+		return "refs/merge-requests/" + strconv.Itoa(n) + "/head"
 	}
+	return "refs/pull/" + strconv.Itoa(n) + "/head"
+}
+
+// onPullRequest opens, updates and removes preview environments. A pull
+// request from a fork waits for someone to approve its exact commit.
+func (m *Module) onPullRequest(repo Repo, prov string, body []byte) (string, error) {
 	if !repo.Previews {
-		return reply("ignored: previews are off")
+		return "ignored: previews are off", nil
 	}
 	var ev prEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		return api.BadRequest("not a pull request event")
+		return "", api.BadRequest("not a pull request event")
 	}
 	var n int
-	var branch, action string
+	var branch, action, sha, forkName string
 	fork := false
 	if prov == "gitlab" {
 		a := ev.ObjectAttributes
-		n, branch, action = a.IID, a.SourceBranch, a.Action
+		n, branch, action, sha = a.IID, a.SourceBranch, a.Action, a.LastCommit.ID
 		fork = a.SourceProjectID != 0 && a.SourceProjectID != a.TargetProjectID
+		forkName = a.Source.PathWithNamespace
 		switch action {
 		case "open", "reopen", "update":
 			action = "deploy"
@@ -78,8 +93,9 @@ func (m *Module) handlePullRequest(w http.ResponseWriter, _ *http.Request, repo 
 		if n == 0 {
 			n = ev.Number
 		}
-		branch = pr.Head.Ref
-		fork = pr.Head.Repo.FullName != "" && pr.Head.Repo.FullName != pr.Base.Repo.FullName
+		branch, sha = pr.Head.Ref, pr.Head.SHA
+		fork = pr.Head.Repo.FullName != "" && !strings.EqualFold(pr.Head.Repo.FullName, pr.Base.Repo.FullName)
+		forkName = pr.Head.Repo.FullName
 		switch ev.Action {
 		case "opened", "reopened", "synchronize", "synchronized":
 			action = "deploy"
@@ -90,42 +106,78 @@ func (m *Module) handlePullRequest(w http.ResponseWriter, _ *http.Request, repo 
 		}
 	}
 	if n <= 0 {
-		return reply("ignored: no pull request number")
+		return "ignored: no pull request number", nil
 	}
 	env := previewEnv(n)
 	switch action {
 	case "close":
 		go m.closePreview(repo, n)
-		return reply("removing " + env)
+		return "removing " + env, nil
 	case "deploy":
 	default:
-		return reply("ignored: action " + action)
+		return "ignored: action " + action, nil
 	}
 	if fork {
 		// A fork's code would run with this repository's settings and
-		// secrets: never deploy it automatically.
-		return reply("ignored: pull request from a fork")
+		// secrets: it builds only after someone approves this commit.
+		return m.awaitApproval(repo, prov, n, branch, sha, forkName)
 	}
 	if branch == "" || !refRe.MatchString(branch) {
-		return reply("ignored: no branch")
+		return "ignored: no branch", nil
 	}
 	if all, err := m.deploys.FindBy("repo", repo.ID); err == nil {
 		for _, d := range all {
-			if d.State == StateQueued && d.Environment == env {
-				return reply("queued already: " + d.ID)
+			if d.State == StateQueued && d.Environment == env && d.Ref == "" {
+				return "queued already: " + d.ID, nil
 			}
 		}
 	}
 	d := Deploy{ID: ids.New(), Repo: repo.ID, Node: repo.Node, Branch: branch, Trigger: "preview", State: StateQueued,
 		Environment: env, PR: n, CreatedAt: time.Now().UTC()}
 	if err := m.deploys.Put(d.ID, d); err != nil {
-		return err
+		return "", err
 	}
 	if repo.Node == m.c.NodeID {
 		m.Kick()
 	}
 	m.log.Info("preview deploy", "repo", repo.ID, "pr", n, "branch", branch)
-	return reply("deploying " + env + ": " + d.ID)
+	return "deploying " + env + ": " + d.ID, nil
+}
+
+// awaitApproval records a fork's pull request commit as a deploy that waits
+// for approval. Earlier commits of the same pull request that have not
+// started stop waiting: each push needs its own approval.
+func (m *Module) awaitApproval(repo Repo, prov string, n int, branch, sha, fork string) (string, error) {
+	if !shaRe.MatchString(sha) {
+		return "ignored: pull request from a fork without a commit id", nil
+	}
+	if branch != "" && !refRe.MatchString(branch) {
+		branch = ""
+	}
+	env := previewEnv(n)
+	if all, err := m.deploys.FindBy("repo", repo.ID); err == nil {
+		for _, d := range all {
+			if d.Environment != env {
+				continue
+			}
+			if d.Ref != "" && strings.EqualFold(d.Commit, sha) && (d.State == StateAwaiting || d.State == StateQueued) {
+				return "awaiting approval already (pull request from a fork): " + d.ID, nil
+			}
+			if d.State == StateAwaiting || d.State == StateQueued {
+				m.finish(d, StateCancelled, "a newer commit was pushed to the pull request")
+			}
+		}
+	}
+	d := Deploy{ID: ids.New(), Repo: repo.ID, Node: repo.Node, Branch: branch, Commit: strings.ToLower(sha), Ref: prRef(prov, n),
+		Fork: fork, Trigger: "preview", State: StateAwaiting, Environment: env, PR: n, CreatedAt: time.Now().UTC(),
+		Message: "Pull request #" + strconv.Itoa(n) + " from " + fork}
+	if err := m.deploys.Put(d.ID, d); err != nil {
+		return "", err
+	}
+	_, _ = m.repos.PatchLive(repo.ID, map[string]any{"last": Summary{ID: d.ID, State: d.State, Commit: d.Commit, At: d.CreatedAt}})
+	go m.reportStatus(repo, d, "pending", "Waiting for approval in Cloudify (pull request from a fork)")
+	m.log.Info("fork pull request awaits approval", "repo", repo.ID, "pr", n, "fork", fork, "commit", short(sha))
+	return "awaiting approval (pull request from a fork): " + d.ID, nil
 }
 
 // previewHost is a pull request's address ("" without a template).
