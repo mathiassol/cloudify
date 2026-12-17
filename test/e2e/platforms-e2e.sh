@@ -17,6 +17,7 @@
 #             github: the real releases: installs FROM, updates to TO (both
 #             published versions), checking the real signatures.
 #   FROM, TO  versions for CHANNEL=github.
+#   KEEP_FAILED=1  stop at the first failed distro and leave its server running.
 set -uo pipefail
 REPO="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 WORK=/root/cfy-platforms-e2e
@@ -209,7 +210,12 @@ check_distro() { # runs the checks; returns non-zero at the first failure (print
     # Capture first: `exec | grep -q` fails under pipefail when grep exits before exec finishes writing.
     local km=""
     for i in 1 2 3 4 5; do km=$("$CLI" exec sbx -- dmesg 2>&1 || true); grep -qi gvisor <<<"$km" && break; sleep $((5 * T)); done
-    grep -qi gvisor <<<"$km" || { echo "$km" | tail -5; bad "sandbox runs in gVisor"; return 1; }
+    grep -qi gvisor <<<"$km" || {
+      echo "$km" | tail -5
+      "$CLI" pods get sbx 2>&1 | tail -15
+      $SSH root@$VM 'runsc --version 2>&1 | head -2; containerd --version; journalctl -u containerd --no-pager -n 400 | grep -iE "runsc|gvisor|sandbox|shim" | tail -25' 2>&1
+      bad "sandbox runs in gVisor"; return 1
+    }
   else
     step "gVisor not installed on $d (the installer could not add it): sandbox pods unavailable"
   fi
@@ -234,7 +240,11 @@ check_distro() { # runs the checks; returns non-zero at the first failure (print
 for d in $DISTROS; do
   image_url "$d" >/dev/null || die "unknown distro $d"
   log "$d ($ARCH)"
-  if check_distro "$d"; then RESULTS+=("PASS $d $ARCH: ${OS:-?}"); else RESULTS+=("FAIL $d $ARCH: ${OS:-?}"); fi
+  if check_distro "$d"; then RESULTS+=("PASS $d $ARCH: ${OS:-?}"); else
+    RESULTS+=("FAIL $d $ARCH: ${OS:-?}")
+    # KEEP_FAILED=1: leave the failed server running to look inside (ssh -i $WORK/id_ed25519 root@$VM).
+    [ "${KEEP_FAILED:-}" = 1 ] && { echo "kept $d at $VM"; break; }
+  fi
   [ -f "$WORK/vm/qemu.pid" ] && kill -9 "$(cat "$WORK/vm/qemu.pid")" 2>/dev/null
   OS=""
 done
