@@ -36,13 +36,13 @@ func (r *secretResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 	resp.Schema = schema.Schema{
 		Description: "A secret that pods use as an environment variable or file.",
 		Attributes: map[string]schema.Attribute{
-			"id":   schema.StringAttribute{Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"id":   schema.StringAttribute{Computed: true, Description: "The secret id.", PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
 			"name": schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "The name pods refer to, e.g. STRIPE_KEY."},
 			"scope": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("global"), PlanModifiers: replace,
 				Description: "global, project (target: shop or shop/production) or pod (target: the pod)."},
-			"target":      schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""), PlanModifiers: replace},
-			"value":       schema.StringAttribute{Required: true, Sensitive: true},
-			"description": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("")},
+			"target":      schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""), PlanModifiers: replace, Description: "The project (shop, or shop/production for one environment) or pod the secret belongs to; empty for global."},
+			"value":       schema.StringAttribute{Required: true, Sensitive: true, Description: "The secret value. Stored encrypted in Cloudify; Terraform keeps it in its state, so protect the state file."},
+			"description": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""), Description: "A note shown next to the secret."},
 		},
 	}
 }

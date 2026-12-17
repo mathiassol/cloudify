@@ -93,3 +93,25 @@ idle, stores each VM base image once (hard links in `/root/cfy-cache`), drops ol
 source copies and caps Go's caches at 5 GB. A failed run keeps its VMs for
 debugging until nothing in its lab changed for a day. Run
 `bash test/e2e/lab-clean.sh --all` to stop and clean every lab at once.
+
+## Terraform provider
+
+The provider lives in `terraform/` and is published to the Terraform Registry from
+[mathiassol/terraform-provider-cloudify](https://github.com/mathiassol/terraform-provider-cloudify),
+which holds a copy of that folder. To release a new provider version:
+
+```sh
+gh workflow run terraform-provider -f version=0.1.1
+```
+
+The workflow copies `terraform/` there (module path renamed, Registry docs generated from
+the schema), tags it, and that repository's release workflow builds, signs and releases
+it; the Registry picks it up within minutes. Provider versions are independent of
+Cloudify's.
+
+Signing key: RSA 4096, fingerprint `6C3F2BB85E08AD0D9FFEB608F1066280EA1EE8EC`. Its private
+key and passphrase are the provider repository's `GPG_PRIVATE_KEY` and `PASSPHRASE` secrets,
+with an offline copy in `C:\Users\mathi\.cloudify-terraform-gpg` (back it up). The public
+key is registered in the Terraform Registry (User settings → Signing keys). The main
+repository pushes with the `PROVIDER_DEPLOY_KEY` secret (a write deploy key on the provider
+repository).

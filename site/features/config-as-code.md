@@ -102,22 +102,23 @@ The result of each apply (the list of changes and any warnings) shows in the rep
 
 ## Terraform provider
 
-The Terraform provider is in the `terraform/` folder of the Cloudify repository. It has two resources:
+The Terraform provider is developed in the `terraform/` folder of the Cloudify repository and published from there. It has two resources:
 
 - `cloudify_project`: a project, from a project file.
 - `cloudify_secret`: a secret, so values stay out of the project file.
 
 ### Install it
 
-The provider is **not on the Terraform Registry yet**. You build it yourself (this needs [Go](https://go.dev/dl/)) and point Terraform at it with `dev_overrides`.
+The provider is on the [Terraform Registry](https://registry.terraform.io/providers/mathiassol/cloudify/latest) as `mathiassol/cloudify`. `terraform init` downloads it and checks its signature; nothing to build.
+
+::: details Build it yourself instead
+To try changes to the provider, build it from the `terraform/` folder (needs [Go](https://go.dev/dl/)) and point Terraform at it in `~/.terraformrc`:
 
 ```sh
 git clone https://github.com/mathiassol/cloudify
 cd cloudify/terraform
 go build -o ~/terraform-providers/terraform-provider-cloudify .
 ```
-
-Then tell Terraform to use that folder, in `~/.terraformrc`:
 
 ```hcl
 provider_installation {
@@ -128,7 +129,8 @@ provider_installation {
 }
 ```
 
-With `dev_overrides`, skip `terraform init` for this provider and run `terraform plan` and `terraform apply` directly. Terraform prints a warning that overrides are in effect; that is expected.
+With `dev_overrides`, skip `terraform init` for this provider; Terraform warns that overrides are in effect.
+:::
 
 ### Configure it
 
@@ -188,7 +190,6 @@ Changing `name`, `scope` or `target` replaces the secret.
 
 ## Limits
 
-- The Terraform provider is not published on the Terraform Registry yet; build it from `terraform/` and use `dev_overrides`.
 - A GitOps repository applies one project file. Several project files in one repository, and a preview on pull requests of what a change would do, are not available yet.
 - Deleting a project does not remove its project-scoped secrets. Remove them by hand.
 - Servers on older Cloudify versions do not answer the project file routes. [Update](/guide/updates) every server.

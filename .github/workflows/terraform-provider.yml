@@ -1,0 +1,58 @@
+name: terraform-provider
+
+# Publishes terraform/ to github.com/mathiassol/terraform-provider-cloudify as
+# a new version: the code with its module path renamed, Registry docs
+# generated from the schema, and a version tag that makes that repository
+# build, sign and release it (its .github/workflows/release.yml). The
+# Terraform Registry picks the release up from there.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Provider version without v, e.g. 0.1.1"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: cloudify
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mathiassol/terraform-provider-cloudify
+          ssh-key: ${{ secrets.PROVIDER_DEPLOY_KEY }}
+          path: provider
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cloudify/terraform/go.mod
+      - name: Copy, rename the module, generate docs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo "version must look like 1.2.3"; exit 1; }
+          if git -C provider rev-parse "v$VERSION" >/dev/null 2>&1; then echo "v$VERSION exists already"; exit 1; fi
+          find provider -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a cloudify/terraform/. provider/
+          cd provider
+          grep -rl "github.com/mathiassol/cloudify/terraform" . --exclude-dir=.git | xargs sed -i 's#github.com/mathiassol/cloudify/terraform#github.com/mathiassol/terraform-provider-cloudify#g'
+          go build ./... && go vet ./...
+          go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0 generate --provider-name cloudify
+      - name: Commit and tag
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE: ${{ github.sha }}
+        run: |
+          cd provider
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || git commit -m "v$VERSION from mathiassol/cloudify@${SOURCE:0:7}"
+          git tag -a "v$VERSION" -m "v$VERSION"
+          git push origin HEAD:main "v$VERSION"

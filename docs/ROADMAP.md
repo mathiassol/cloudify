@@ -265,7 +265,7 @@ Progress (lab-verified by `test/e2e/teams-e2e.sh` on two servers):
   - Alerts raised by servers on older versions are picked up from the history by an updated server.
 
 Still open from Phase 6 (placed here so they are not lost):
-- Publish the Terraform provider to the Terraform Registry. It needs a public repository named `terraform-provider-cloudify`, GPG-signed releases and the owner's registry account. Until then it is built from `terraform/` and used with `dev_overrides`.
+- Terraform Registry: the public repository mathiassol/terraform-provider-cloudify and its signed v0.1.0 release exist (published from `terraform/` by the terraform-provider workflow); the owner still has to add the signing key and click Publish on registry.terraform.io.
 - Run single sign-on once against the real Google, GitHub and Microsoft. Verified only with Dex and a fake GitHub API.
 - Servers on older versions answer neither the sign-in provider routes nor project file routes, and do not apply project grants (people get less access there, not more). Update every server to use them fully.
 - A project-scoped audit view for project admins (today the audit log needs `audit.view` on everything).
