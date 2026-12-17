@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -114,6 +115,22 @@ func (m *Module) hookBase(a Account) string {
 	return m.consoleBase()
 }
 
+// slugRe is owner/name, or group/subgroup/project on GitLab.
+var slugRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$`)
+
+// validSlug checks a repository name before it goes into API paths.
+func validSlug(s string) bool {
+	if len(s) > 255 || !slugRe.MatchString(s) {
+		return false
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return false
+		}
+	}
+	return true
+}
+
 // ghNameRe is a GitHub user or organization name.
 var ghNameRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
 
@@ -136,7 +153,30 @@ func (m *Module) featureBlocker() string {
 	return "update every server first: " + strings.Join(old, ", ") + " run a Cloudify version without Git accounts"
 }
 
-// cleanBase validates a web address (https, or http for a host on the LAN).
+// gitFeature reports whether a server routes accounts' webhooks and builds
+// approved fork pull requests (FeatureGitAccounts).
+func (m *Module) gitFeature(node string) bool {
+	if m.nodes == nil || node == m.c.NodeID {
+		return true
+	}
+	n, ok := m.nodes.Get(node)
+	return ok && n.Has(nodes.FeatureGitAccounts)
+}
+
+// forkBlocker says why fork pull requests of a repo cannot wait for approval
+// ("" = they can): an older server would fail or mis-build them.
+func (m *Module) forkBlocker(repo Repo) string {
+	if b := m.featureBlocker(); b != "" {
+		return b
+	}
+	if !m.gitFeature(repo.Node) {
+		return "the server that builds " + repo.ID + " runs a Cloudify version without fork approvals; update it first"
+	}
+	return ""
+}
+
+// cleanBase validates the browser's origin (an address GitHub sends the
+// browser back to; Cloudify never calls it).
 func cleanBase(raw, what string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(raw)
@@ -244,11 +284,11 @@ func (m *Module) AddAccount(ctx context.Context, in AccountInput, by string) (Ac
 	if in.URL == "" && a.Provider == ProviderGitLab {
 		in.URL = "https://gitlab.com"
 	}
-	if a.URL, err = cleanBase(in.URL, "the host's address"); err != nil {
+	if a.URL, err = m.checkBase(ctx, in.URL, "the host's address"); err != nil {
 		return a, err
 	}
 	if in.HookBase != "" {
-		if a.HookBase, err = cleanBase(in.HookBase, "the webhook address"); err != nil {
+		if a.HookBase, err = m.checkBase(ctx, in.HookBase, "the webhook address"); err != nil {
 			return a, err
 		}
 	}
@@ -263,11 +303,17 @@ func (m *Module) AddAccount(ctx context.Context, in AccountInput, by string) (Ac
 	h := &hostAPI{prov: a.Provider, base: a.APIBase, token: in.Token, hc: m.httpc}
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if a.Login, err = h.user(cctx); err != nil {
-		if isStatus(err, http.StatusUnauthorized) || isStatus(err, http.StatusForbidden) {
-			return a, api.BadRequest("%s refused the token (%v)", a.URL, err)
+	if a.Login, err = h.user(cctx); err != nil || a.Login == "" {
+		// Say what went wrong, never what the other side answered: the
+		// address is the caller's choice.
+		var he *hostError
+		switch {
+		case errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden):
+			return a, api.BadRequest("%s refused the token", a.URL)
+		case errors.As(err, &he) || err == nil:
+			return a, api.BadRequest("%s did not answer like a %s server", a.URL, providerName[a.Provider])
 		}
-		return a, api.BadRequest("could not check the token with %s: %v", a.URL, err)
+		return a, api.BadRequest("could not reach %s", a.URL)
 	}
 	if a.Sealed, err = m.c.Keys.Seal([]byte(in.Token), accountAD(a.ID)); err != nil {
 		return a, err
@@ -299,7 +345,7 @@ func (m *Module) handleGitHubStart(w http.ResponseWriter, r *http.Request) error
 	}
 	web := "https://github.com"
 	if in.URL != "" {
-		if web, err = cleanBase(in.URL, "the GitHub Enterprise address"); err != nil {
+		if web, err = m.checkBase(r.Context(), in.URL, "the GitHub Enterprise address"); err != nil {
 			return err
 		}
 	}
@@ -548,8 +594,8 @@ func (m *Module) fromAccount(ctx context.Context, repo *Repo, accountID, slug st
 	if a.Pending {
 		return a, api.BadRequest("the GitHub App is not created yet")
 	}
-	slug = strings.Trim(strings.TrimSpace(slug), "/")
-	if slug == "" || !strings.Contains(slug, "/") || strings.Contains(slug, "..") {
+	slug = strings.TrimSpace(slug)
+	if !validSlug(slug) {
 		return a, api.BadRequest("name the repository as owner/name")
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -596,18 +642,24 @@ func (m *Module) ensureHook(ctx context.Context, repo *Repo) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if repo.RemoteHook != 0 {
-		if err := h.deleteHook(ctx, repo.Remote, repo.RemoteID, repo.RemoteHook); err != nil {
-			m.log.Warn("old webhook not removed", "repo", repo.ID, "err", err)
-		}
-		repo.RemoteHook = 0
-	}
+	// The new webhook first: if that fails, the old one (and the secret it
+	// carries, which the caller keeps) still works.
 	id, err := h.createHook(ctx, repo.Remote, repo.RemoteID, base+"/api/v1/hooks/repos/"+repo.ID, m.hookSecret(*repo))
 	if err != nil {
 		return "", fmt.Errorf("could not add the webhook to %s (the token needs permission to manage webhooks): %w", repo.Remote, err)
 	}
+	old := repo.RemoteHook
 	repo.RemoteHook = id
-	_, _ = m.repos.PatchLive(repo.ID, map[string]any{"remoteHook": id})
+	if _, err := m.repos.PatchLive(repo.ID, map[string]any{"remoteHook": id, "hookSealed": repo.HookSealed}); err != nil {
+		_ = h.deleteHook(ctx, repo.Remote, repo.RemoteID, id)
+		repo.RemoteHook = old
+		return "", err
+	}
+	if old != 0 && old != id {
+		if err := h.deleteHook(ctx, repo.Remote, repo.RemoteID, old); err != nil {
+			m.log.Warn("old webhook not removed from the Git host", "repo", repo.ID, "hook", old, "err", err)
+		}
+	}
 	return "", nil
 }
 

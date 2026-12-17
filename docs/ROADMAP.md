@@ -135,11 +135,13 @@ Progress:
   - GitLab, Gitea and Forgejo: an access token, checked when added. Cloudify creates each repository's webhook through the API with a fresh secret and deletes it when the repository is disconnected.
   - A preview that goes live posts its address on the pull request and updates that comment on later pushes (all four hosts).
   - Pull requests from forks wait in `awaiting-approval`; approving (`cloudify repos approve`, or Approve in the console) builds exactly that commit from the pull request's ref. A new push needs a new approval.
-  - Account credentials are sealed and re-sealed on key rotation. Connecting an account waits until every server runs this version.
+  - Account credentials are sealed and re-sealed on key rotation. Connecting an account, and fork approvals, wait until every server runs this version (until then fork pull requests are ignored as before).
+  - Calls to Git hosts never reach this machine, link-local or metadata addresses, or the cluster's own ports (checked at dial time); plain http only to private LAN addresses.
   - Unit tests against fake GitHub, GitLab and Forgejo APIs. `test/e2e/gitaccounts-e2e.sh` (a real Forgejo in a pod: account, picked repository, webhook, push, preview comment, fork approval) is written but not run yet.
 - Still open for 3.6:
   - OAuth sign-in for GitLab, Gitea and Forgejo accounts (today an access token is pasted once). It needs an OAuth app registered on each host.
   - Checks against real GitHub and GitLab accounts (on hold until the owner sets them up), and a lab run of `test/e2e/gitaccounts-e2e.sh`.
+  - Replayed webhook deliveries (the same delivery id) are ignored for an hour, but only by the server that received the first one; a replay that reaches another server within the hour still acts.
   - A GitHub App created while the console had no public address keeps its webhook off. After setting an address, connect GitHub again: Cloudify does not yet switch the existing app's webhook on by itself.
 
 Placed elsewhere:

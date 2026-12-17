@@ -28,6 +28,7 @@ func newTestModule(t *testing.T) *Module {
 	c := core.New(core.Config{NodeID: "n1"}, st, nil)
 	c.Keys = k
 	m := New()
+	m.allowLoopback = true // httptest servers listen on 127.0.0.1
 	if err := m.Init(c); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package builds
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"sort"
@@ -595,11 +596,28 @@ func (m *Module) handleApprove(w http.ResponseWriter, r *http.Request) error {
 	if !repo.Previews {
 		return api.Conflict("previews are off for %s; turn them on first", repo.ID)
 	}
+	if b := m.forkBlocker(repo); b != "" {
+		return api.Conflict("%s", b)
+	}
+	if d.Ref == "" || !shaRe.MatchString(d.Commit) {
+		return api.Conflict("the deploy names no commit to build")
+	}
 	who := authz.From(r.Context()).UserID
 	now := time.Now().UTC()
-	if _, err := m.deploys.PatchLive(d.ID, map[string]any{"state": StateQueued, "by": who, "approvedBy": who, "approvedAt": now}); err != nil {
+	// Compare and set: only while it still waits here. The write is dated
+	// just after the waiting state, so a cancel (the pull request closed, a
+	// newer push) written anywhere at about the same time wins.
+	m.approveMu.Lock()
+	old, _ := json.Marshal(StateAwaiting)
+	n, err := m.c.Store.SwapFields([]store.Swap{{Col: "repo_deploys", ID: d.ID, Field: "state", Old: old, New: StateQueued}})
+	m.approveMu.Unlock()
+	if err != nil {
 		return err
 	}
+	if n == 0 {
+		return api.Conflict("the deploy is no longer waiting for approval (the pull request was closed or got a newer commit)")
+	}
+	_, _ = m.deploys.PatchLive(d.ID, map[string]any{"by": who, "approvedBy": who, "approvedAt": now})
 	d.State, d.By, d.ApprovedBy, d.ApprovedAt = StateQueued, who, who, now
 	_, _ = m.repos.PatchLive(repo.ID, map[string]any{"last": Summary{ID: d.ID, State: StateQueued, Commit: d.Commit, At: now}})
 	if d.Node == m.c.NodeID {

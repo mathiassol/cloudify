@@ -240,7 +240,17 @@ function AddTokenAccountDialog({ publicConsole, onClose }: { publicConsole: bool
               ))}
             </Select>
           </Field>
-          <Field label="Address" optional={provider === 'gitlab'} hint={provider === 'gitlab' ? 'Default: gitlab.com.' : undefined}>
+          <Field
+            label="Address"
+            optional={provider === 'gitlab'}
+            hint={
+              /^http:\/\//i.test(url.trim())
+                ? 'Plain http:// works only for a server on your own network, and the token then travels unencrypted. Prefer https://.'
+                : provider === 'gitlab'
+                  ? 'Default: gitlab.com.'
+                  : undefined
+            }
+          >
             <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder={p.placeholder} />
           </Field>
         </div>

@@ -30,7 +30,7 @@ Click **Add GitLab, Gitea or Forgejo account**. Choose the host, enter its addre
 | GitLab | A personal access token with the `api` scope |
 | Gitea, Forgejo | An access token with `write:repository` and `read:user` |
 
-The token is stored encrypted. Cloudify checks it right away.
+The token is stored encrypted. Cloudify checks it right away. The address must use `https://`, except for a server on your own network: there plain `http://` works, but the token then travels unencrypted. Cloudify never sends the token to its own servers, link-local or cloud metadata addresses.
 
 The Git host calls Cloudify for pushes and pull requests. By default it uses the console's public address. If the console has none, or the Git host is on your own network, enter the address the Git host reaches Cloudify at under **Webhook address**, for example `http://192.168.1.10:7080`.
 

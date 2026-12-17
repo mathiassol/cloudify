@@ -46,10 +46,21 @@ type Module struct {
 	repos    store.Collection[Repo]
 	deploys  store.Collection[Deploy]
 	accounts store.Collection[Account]
-	httpc    *http.Client // calls to Git hosts
+	httpc    *http.Client // calls to Git hosts (guarded, see netguard.go)
+	// allowLoopback lets tests reach httptest servers on 127.0.0.1.
+	allowLoopback bool
 
-	tokMu   sync.Mutex
-	tokens  map[string]cachedToken // GitHub installation tokens: account/installation
+	tokMu  sync.Mutex
+	tokens map[string]cachedToken // GitHub installation tokens: account/installation
+	// approveMu serializes approvals with this server's cancellations.
+	approveMu sync.Mutex
+	// commentMu: one comment update at a time per repo and pull request.
+	commentMu  sync.Mutex
+	commentFor map[string]*sync.Mutex
+	// deliveries are recent webhook delivery ids (replays are ignored).
+	deliveryMu sync.Mutex
+	deliveries map[string]time.Time
+
 	pm      *pods.Module
 	compose *compose.Module
 	cluster *cluster.Module
@@ -70,8 +81,10 @@ type Module struct {
 
 // New returns the module.
 func New() *Module {
-	return &Module{kick: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, tokens: map[string]cachedToken{},
-		httpc: &http.Client{Timeout: 30 * time.Second}}
+	m := &Module{kick: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, tokens: map[string]cachedToken{},
+		commentFor: map[string]*sync.Mutex{}, deliveries: map[string]time.Time{}}
+	m.httpc = m.newHostClient()
+	return m
 }
 
 func (m *Module) Name() string { return "builds" }

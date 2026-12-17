@@ -298,7 +298,12 @@ func (m *Module) convertManifest(ctx context.Context, apiBase, code string) (app
 		if isStatus(err, http.StatusNotFound) || isStatus(err, http.StatusUnprocessableEntity) {
 			return out, api.BadRequest("GitHub did not accept the code (it is valid for an hour and works once); connect again")
 		}
-		return out, err
+		// Not GitHub's words: the Enterprise address is the caller's choice.
+		var he *hostError
+		if errors.As(err, &he) {
+			return out, api.BadRequest("%s did not answer like GitHub", apiBase)
+		}
+		return out, api.BadRequest("could not reach %s", apiBase)
 	}
 	if out.ID == 0 || out.PEM == "" || out.Slug == "" {
 		return out, errors.New("GitHub's answer has no app")
@@ -335,7 +340,7 @@ type ghEventRepo struct {
 // tracks the repository.
 func (m *Module) handleGitHubApp(w http.ResponseWriter, r *http.Request) error {
 	a, ok, _ := m.accounts.Get(chi.URLParam(r, "id"))
-	body, err := io.ReadAll(io.LimitReader(r.Body, 25<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody))
 	if err != nil {
 		return api.BadRequest("could not read the body")
 	}
@@ -351,6 +356,9 @@ func (m *Module) handleGitHubApp(w http.ResponseWriter, r *http.Request) error {
 	reply := func(s string) error {
 		api.JSON(w, http.StatusAccepted, map[string]any{"result": s})
 		return nil
+	}
+	if m.replayed(r) {
+		return reply("ignored: delivered already")
 	}
 	event := r.Header.Get("X-GitHub-Event")
 	switch event {
@@ -393,7 +401,15 @@ func (m *Module) reposOf(account string, remoteID int64, fullName string) []Repo
 	all, _ := m.repos.FindBy("account", account)
 	var out []Repo
 	for _, r := range all {
-		if (remoteID != 0 && r.RemoteID == remoteID) || (fullName != "" && strings.EqualFold(r.Remote, fullName)) {
+		// With an id on both sides only the id counts: a renamed or
+		// re-created repository must not take over another's deploys.
+		if r.RemoteID != 0 && remoteID != 0 {
+			if r.RemoteID == remoteID {
+				out = append(out, r)
+			}
+			continue
+		}
+		if fullName != "" && strings.EqualFold(r.Remote, fullName) {
 			out = append(out, r)
 		}
 	}

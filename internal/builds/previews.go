@@ -44,7 +44,10 @@ type prEvent struct {
 		SourceBranch    string `json:"source_branch"`
 		SourceProjectID int    `json:"source_project_id"`
 		TargetProjectID int    `json:"target_project_id"`
-		LastCommit      struct {
+		// OldRev is set on an update only when commits were pushed (not
+		// for title, label or approval changes).
+		OldRev     string `json:"oldrev"`
+		LastCommit struct {
 			ID string `json:"id"`
 		} `json:"last_commit"`
 		Source struct {
@@ -82,7 +85,12 @@ func (m *Module) onPullRequest(repo Repo, prov string, body []byte) (string, err
 		fork = a.SourceProjectID != 0 && a.SourceProjectID != a.TargetProjectID
 		forkName = a.Source.PathWithNamespace
 		switch action {
-		case "open", "reopen", "update":
+		case "update":
+			if a.OldRev == "" {
+				return "ignored: merge request changed without new commits", nil
+			}
+			action = "deploy"
+		case "open", "reopen":
 			action = "deploy"
 		case "close", "merge":
 			action = "close"
@@ -119,7 +127,12 @@ func (m *Module) onPullRequest(repo Repo, prov string, body []byte) (string, err
 	}
 	if fork {
 		// A fork's code would run with this repository's settings and
-		// secrets: it builds only after someone approves this commit.
+		// secrets: it builds only after someone approves this commit. While
+		// a server runs an older version (which would build the wrong ref),
+		// fork pull requests are ignored as before.
+		if m.forkBlocker(repo) != "" {
+			return "ignored: pull request from a fork (approvals need every server updated)", nil
+		}
 		return m.awaitApproval(repo, prov, n, branch, sha, forkName)
 	}
 	if branch == "" || !refRe.MatchString(branch) {
@@ -151,10 +164,12 @@ func (m *Module) awaitApproval(repo Repo, prov string, n int, branch, sha, fork 
 	if !shaRe.MatchString(sha) {
 		return "ignored: pull request from a fork without a commit id", nil
 	}
-	if branch != "" && !refRe.MatchString(branch) {
+	if !refRe.MatchString(branch) {
 		branch = ""
 	}
 	env := previewEnv(n)
+	m.approveMu.Lock()
+	defer m.approveMu.Unlock()
 	if all, err := m.deploys.FindBy("repo", repo.ID); err == nil {
 		for _, d := range all {
 			if d.Environment != env {
@@ -168,9 +183,14 @@ func (m *Module) awaitApproval(repo Repo, prov string, n int, branch, sha, fork 
 			}
 		}
 	}
-	d := Deploy{ID: ids.New(), Repo: repo.ID, Node: repo.Node, Branch: branch, Commit: strings.ToLower(sha), Ref: prRef(prov, n),
-		Fork: fork, Trigger: "preview", State: StateAwaiting, Environment: env, PR: n, CreatedAt: time.Now().UTC(),
-		Message: "Pull request #" + strconv.Itoa(n) + " from " + fork}
+	// Branch stays empty: the fork's branch name (often "main") means nothing
+	// in this repository, and no push or older server may match it.
+	msg := "Pull request #" + strconv.Itoa(n) + " from " + fork
+	if branch != "" {
+		msg += " (" + branch + ")"
+	}
+	d := Deploy{ID: ids.New(), Repo: repo.ID, Node: repo.Node, Commit: strings.ToLower(sha), Ref: prRef(prov, n),
+		Fork: fork, Trigger: "preview", State: StateAwaiting, Environment: env, PR: n, CreatedAt: time.Now().UTC(), Message: msg}
 	if err := m.deploys.Put(d.ID, d); err != nil {
 		return "", err
 	}
@@ -227,13 +247,12 @@ func (m *Module) preview(ctx context.Context, d *Deploy, r Repo, res *compose.Ap
 	m.logf(d.ID, "Preview: %s\n", d.URL)
 }
 
-// closePreview removes a pull request's environment: its deploys stop, its
-// endpoints, pods and images go.
-func (m *Module) closePreview(repo Repo, n int) {
-	env := previewEnv(n)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	if all, err := m.deploys.FindBy("repo", repo.ID); err == nil {
+// stopPreviewDeploys cancels a closed pull request's unfinished deploys,
+// serialized with approvals on this server.
+func (m *Module) stopPreviewDeploys(repo, env string) {
+	m.approveMu.Lock()
+	defer m.approveMu.Unlock()
+	if all, err := m.deploys.FindBy("repo", repo); err == nil {
 		for _, d := range all {
 			if d.Environment == env && !d.Done() {
 				_, _ = m.deploys.PatchLive(d.ID, map[string]any{"state": StateCancelled, "error": "the pull request was closed"})
@@ -241,6 +260,15 @@ func (m *Module) closePreview(repo Repo, n int) {
 			}
 		}
 	}
+}
+
+// closePreview removes a pull request's environment: its deploys stop, its
+// endpoints, pods and images go.
+func (m *Module) closePreview(repo Repo, n int) {
+	env := previewEnv(n)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	m.stopPreviewDeploys(repo.ID, env)
 	if m.edge != nil {
 		for _, p := range m.pm.List() {
 			if p.Project == repo.ID && p.Environment == env {

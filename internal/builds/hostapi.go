@@ -308,12 +308,19 @@ func (h *hostAPI) setStatus(ctx context.Context, slug string, id int64, commit, 
 		map[string]string{"state": state, "target_url": target, "description": description, "context": "cloudify"}, nil)
 }
 
-// upsertComment posts body on pull request n, or updates the comment that
-// carries marker already. It returns the comment's id.
-func (h *hostAPI) upsertComment(ctx context.Context, slug string, id int64, n int, marker, body string) (int64, error) {
+// upsertComment posts body on pull request n, or updates the comment author
+// posted with marker already (anyone can copy a marker into a comment). It
+// returns the comment's id.
+func (h *hostAPI) upsertComment(ctx context.Context, slug string, id int64, n int, marker, author, body string) (int64, error) {
 	type comment struct {
 		ID   int64  `json:"id"`
 		Body string `json:"body"`
+		User struct {
+			Login string `json:"login"` // GitHub, Gitea, Forgejo
+		} `json:"user"`
+		Author struct {
+			Username string `json:"username"` // GitLab
+		} `json:"author"`
 	}
 	list, create, update := "", "", ""
 	rp := h.repoPath(slug, id)
@@ -337,7 +344,11 @@ func (h *hostAPI) upsertComment(ctx context.Context, slug string, id int64, n in
 			return 0, err
 		}
 		for _, c := range cs {
-			if strings.Contains(c.Body, marker) {
+			by := c.User.Login
+			if h.prov == ProviderGitLab {
+				by = c.Author.Username
+			}
+			if strings.Contains(c.Body, marker) && author != "" && strings.EqualFold(by, author) {
 				found = c.ID
 				break
 			}

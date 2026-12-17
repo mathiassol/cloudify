@@ -207,9 +207,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == "GET" && r.URL.Path == "/repos/acme/web/issues/9/comments":
 		if asInstallation() {
-			list := []map[string]any{{"id": 1, "body": "looks good"}}
+			// Someone else copied the marker: that comment is not Cloudify's.
+			list := []map[string]any{{"id": 1, "body": "looks good"},
+				{"id": 2, "body": "<!-- cloudify-preview:web --> phishing link", "user": map[string]any{"login": "mallory"}}}
 			for id, b := range f.comments {
-				list = append(list, map[string]any{"id": id, "body": b})
+				list = append(list, map[string]any{"id": id, "body": b, "user": map[string]any{"login": "cloudify-test[bot]"}})
 			}
 			_ = json.NewEncoder(w).Encode(list)
 		}
@@ -483,6 +485,8 @@ type fakeGitea struct {
 	calls []string
 	hooks map[int64]map[string]any
 	next  int64
+	// failCreate makes creating webhooks fail.
+	failCreate bool
 }
 
 func newFakeGitea(t *testing.T) (*fakeGitea, *httptest.Server) {
@@ -511,6 +515,10 @@ func newFakeGitea(t *testing.T) (*fakeGitea, *httptest.Server) {
 		case r.Method == "GET" && r.URL.Path == "/api/v1/repos/alice/app":
 			_ = json.NewEncoder(w).Encode(repo(1, "alice/app"))
 		case r.Method == "POST" && r.URL.Path == "/api/v1/repos/alice/app/hooks":
+			if f.failCreate {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			var in map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			f.next++
@@ -544,7 +552,7 @@ func TestForgejoAccount(t *testing.T) {
 		!strings.Contains(errMsg(out), "refused the token") {
 		t.Fatalf("a wrong token was accepted: %d %v", code, out)
 	}
-	code, out := do(t, h, "POST", "/git-accounts", map[string]any{"provider": "forgejo", "url": srv.URL + "/", "token": "gtok", "hookBase": "http://cloudify.lan:7080"}, nil)
+	code, out := do(t, h, "POST", "/git-accounts", map[string]any{"provider": "forgejo", "url": srv.URL + "/", "token": "gtok", "hookBase": "http://192.168.1.10:7080"}, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("add: %d %v", code, out)
 	}
@@ -572,7 +580,7 @@ func TestForgejoAccount(t *testing.T) {
 	}
 	hk := f.hooks[repo.RemoteHook]
 	cfg, _ := hk["config"].(map[string]any)
-	if repo.RemoteHook != 55 || hk["type"] != "forgejo" || cfg["url"] != "http://cloudify.lan:7080/api/v1/hooks/repos/app" ||
+	if repo.RemoteHook != 55 || hk["type"] != "forgejo" || cfg["url"] != "http://192.168.1.10:7080/api/v1/hooks/repos/app" ||
 		cfg["secret"] != m.hookSecret(repo) || cfg["content_type"] != "json" || len(hk["events"].([]any)) != 2 {
 		t.Fatalf("hook %d %v", repo.RemoteHook, hk)
 	}
@@ -636,7 +644,7 @@ func TestGitLabAccount(t *testing.T) {
 		case r.Method == "GET" && p == "/api/v4/projects/12/merge_requests/3/notes":
 			list := []map[string]any{}
 			for id, b := range notes {
-				list = append(list, map[string]any{"id": id, "body": b})
+				list = append(list, map[string]any{"id": id, "body": b, "author": map[string]any{"username": "bob"}})
 			}
 			_ = json.NewEncoder(w).Encode(list)
 		case r.Method == "POST" && p == "/api/v4/projects/12/merge_requests/3/notes":

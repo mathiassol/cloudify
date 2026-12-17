@@ -12,7 +12,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -100,16 +102,16 @@ func (m *Module) handleHookInfo(w http.ResponseWriter, r *http.Request) error {
 		if err := m.newHookSecret(&repo); err != nil {
 			return err
 		}
-		if _, err := m.repos.PatchLive(repo.ID, map[string]any{"hookSealed": repo.HookSealed}); err != nil {
-			return err
-		}
 		if repo.RemoteHook != 0 {
-			// The host's webhook carries the old secret: replace it.
+			// The host's webhook carries the old secret: a new webhook with
+			// the new secret replaces it, and only then is the secret saved.
 			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			defer cancel()
 			if _, err := m.ensureHook(ctx, &repo); err != nil {
 				return err
 			}
+		} else if _, err := m.repos.PatchLive(repo.ID, map[string]any{"hookSealed": repo.HookSealed}); err != nil {
+			return err
 		}
 	}
 	api.JSON(w, http.StatusOK, map[string]any{"hook": m.hookInfo(repo)})
@@ -175,13 +177,17 @@ func provider(r *http.Request) (name, event string) {
 // handleHook receives a Git host's webhook (no login: the secret proves it).
 func (m *Module) handleHook(w http.ResponseWriter, r *http.Request) error {
 	repo, ok, _ := m.repos.Get(chi.URLParam(r, "id"))
-	body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody))
 	if err != nil {
 		return api.BadRequest("could not read the body")
 	}
 	if !ok || !verify(r, body, m.hookSecret(repo)) {
 		// The same answer for unknown repositories and wrong secrets.
 		return api.E(http.StatusUnauthorized, "bad_signature", "unknown repository or wrong webhook secret")
+	}
+	if m.replayed(r) {
+		api.JSON(w, http.StatusAccepted, map[string]any{"result": "ignored: delivered already"})
+		return nil
 	}
 	prov, event := provider(r)
 	res, err := m.dispatch(repo, prov, event, body)
@@ -190,6 +196,43 @@ func (m *Module) handleHook(w http.ResponseWriter, r *http.Request) error {
 	}
 	api.JSON(w, http.StatusAccepted, map[string]any{"result": res})
 	return nil
+}
+
+// maxHookBody bounds a webhook body read before its signature is checked.
+const maxHookBody = 10 << 20
+
+// deliveryTTL is how long a webhook delivery id is remembered.
+const deliveryTTL = time.Hour
+
+// replayed reports a signed webhook delivery this server has acted on in the
+// last hour (the same delivery id sent again). Call it after the signature
+// check, so unsigned requests cannot fill the list.
+func (m *Module) replayed(r *http.Request) bool {
+	id := ""
+	for _, h := range []string{"X-GitHub-Delivery", "X-Forgejo-Delivery", "X-Gitea-Delivery", "X-Gitlab-Event-UUID"} {
+		if id = r.Header.Get(h); id != "" {
+			id = h + ":" + id
+			break
+		}
+	}
+	if id == "" || len(id) > 200 {
+		return false
+	}
+	now := time.Now()
+	m.deliveryMu.Lock()
+	defer m.deliveryMu.Unlock()
+	if at, ok := m.deliveries[id]; ok && now.Sub(at) < deliveryTTL {
+		return true
+	}
+	if len(m.deliveries) > 5000 {
+		for k, at := range m.deliveries {
+			if now.Sub(at) >= deliveryTTL {
+				delete(m.deliveries, k)
+			}
+		}
+	}
+	m.deliveries[id] = now
+	return false
 }
 
 // dispatch acts on one webhook event for a repo and says what it did.
@@ -378,8 +421,37 @@ func (m *Module) commentPreview(r Repo, d Deploy) {
 	if h == nil {
 		return
 	}
+	// Only Cloudify's own earlier comment is updated: the account's user
+	// (a GitHub App comments as <slug>[bot]), or the token's.
+	author := ""
+	if r.Account != "" {
+		if a, ok, _ := m.accounts.Get(r.Account); ok {
+			author = a.Login
+			if a.Provider == ProviderGitHub {
+				author = a.AppSlug + "[bot]"
+			}
+		}
+	} else if author, err = h.user(ctx); err != nil {
+		m.logf(d.ID, "! preview address not posted on the pull request: could not tell whose token it is: %v\n", err)
+		return
+	}
+	if author == "" || author == "[bot]" {
+		return
+	}
+	// Two deploys of one pull request going live together must not both
+	// post a comment.
+	key := r.ID + "#" + strconv.Itoa(d.PR)
+	m.commentMu.Lock()
+	mu := m.commentFor[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.commentFor[key] = mu
+	}
+	m.commentMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 	body := previewMarker(r.ID) + "\n**Preview of " + r.ID + "** is live: " + d.URL + "\n\nCommit " + short(d.Commit) + ", deployed by Cloudify. It updates on every push and goes away when the pull request closes."
-	if _, err := h.upsertComment(ctx, slug, id, d.PR, previewMarker(r.ID), body); err != nil {
+	if _, err := h.upsertComment(ctx, slug, id, d.PR, previewMarker(r.ID), author, body); err != nil {
 		m.logf(d.ID, "! preview address not posted on the pull request: %v\n", err)
 		return
 	}
