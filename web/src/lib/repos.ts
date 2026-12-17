@@ -1,8 +1,45 @@
 // Git deploys (internal/builds).
 
 export type RepoKind = 'auto' | 'dockerfile' | 'compose' | 'railpack'
-export type RepoAuth = 'none' | 'token' | 'ssh'
-export type DeployState = 'queued' | 'cloning' | 'building' | 'deploying' | 'live' | 'failed' | 'cancelled' | 'superseded'
+export type RepoAuth = 'none' | 'token' | 'ssh' | 'account'
+export type DeployState =
+  | 'queued'
+  | 'cloning'
+  | 'building'
+  | 'deploying'
+  | 'live'
+  | 'failed'
+  | 'cancelled'
+  | 'superseded'
+  | 'awaiting-approval'
+
+export type GitProvider = 'github' | 'gitlab' | 'gitea' | 'forgejo'
+
+/** A connected Git host account (GitHub App or access token). */
+export interface GitAccount {
+  id: string
+  provider: GitProvider
+  url: string
+  login?: string
+  org?: string
+  name: string
+  repos: number
+  hooks: boolean
+  hookNote?: string
+  installUrl?: string
+  appUrl?: string
+  installations?: { id: number; account: string }[]
+}
+
+/** A repository an account can reach. */
+export interface RemoteRepo {
+  id: number
+  fullName: string
+  cloneUrl: string
+  webUrl?: string
+  defaultBranch?: string
+  private: boolean
+}
 
 export interface Repo {
   id: string
@@ -27,6 +64,8 @@ export interface Repo {
   previewHost?: string
   provider?: string
   hasStatusToken?: boolean
+  account?: string
+  remote?: string
   createdAt: string
   updatedAt: string
   last?: { id: string; state: DeployState; commit?: string; at: string }
@@ -50,6 +89,9 @@ export interface Deploy {
   environment?: string
   pr?: number
   url?: string
+  ref?: string
+  fork?: string
+  approvedBy?: string
   createdAt: string
   startedAt?: string
   finishedAt?: string
@@ -59,9 +101,13 @@ export const rk = {
   all: ['repos'] as const,
   one: (id: string) => ['repos', id] as const,
   deploys: (id: string) => ['repos', id, 'deploys'] as const,
+  accounts: ['git-accounts'] as const,
+  accountRepos: (id: string) => ['git-accounts', id, 'repos'] as const,
 }
 
 export const DONE: DeployState[] = ['live', 'failed', 'cancelled', 'superseded']
+/** Not finished, but nothing happens until someone acts. */
+export const IDLE: DeployState[] = [...DONE, 'awaiting-approval']
 
 export const STATE_TONE: Record<DeployState, 'success' | 'danger' | 'accent' | 'neutral' | 'warning'> = {
   queued: 'neutral',
@@ -72,6 +118,7 @@ export const STATE_TONE: Record<DeployState, 'success' | 'danger' | 'accent' | '
   failed: 'danger',
   cancelled: 'neutral',
   superseded: 'neutral',
+  'awaiting-approval': 'warning',
 }
 
 export const STATE_LABEL: Record<DeployState, string> = {
@@ -83,6 +130,7 @@ export const STATE_LABEL: Record<DeployState, string> = {
   failed: 'Failed',
   cancelled: 'Cancelled',
   superseded: 'Replaced',
+  'awaiting-approval': 'Awaiting approval',
 }
 
 export const KIND_LABEL: Record<RepoKind, string> = {

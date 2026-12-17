@@ -7,7 +7,7 @@ import { api, API_BASE, ApiError, errorMessage } from '../lib/api'
 import { formatDateTime, relativeTime } from '../lib/format'
 import { useAuthz } from '../lib/session'
 import { RepoSettings } from '../features/repos/RepoSettings'
-import { DONE, KIND_LABEL, rk, shortCommit, STATE_LABEL, STATE_TONE, type Deploy, type Repo } from '../lib/repos'
+import { IDLE, KIND_LABEL, rk, shortCommit, STATE_LABEL, STATE_TONE, type Deploy, type Repo } from '../lib/repos'
 
 export function RepoDetail() {
   const { id = '' } = useParams()
@@ -21,7 +21,7 @@ export function RepoDetail() {
   const deploys = useQuery({
     queryKey: rk.deploys(id),
     queryFn: () => api<{ deploys: Deploy[] }>(`/repos/${encodeURIComponent(id)}/deploys`).then((r) => r.deploys),
-    refetchInterval: (q) => (q.state.data?.some((d) => !DONE.includes(d.state)) ? 2000 : 15_000),
+    refetchInterval: (q) => (q.state.data?.some((d) => !IDLE.includes(d.state)) ? 2000 : 15_000),
   })
   const canDeploy = authz.can('pods.create')
   const deploy = useMutation({
@@ -40,6 +40,17 @@ export function RepoDetail() {
       onConfirm: async () => {
         const r = await api<{ deploy: Deploy }>(`/repos/${encodeURIComponent(id)}/deploys/${encodeURIComponent(d.id)}/rollback`, { method: 'POST' })
         setSelected(r.deploy.id)
+        qc.invalidateQueries({ queryKey: rk.deploys(id) })
+      },
+    })
+  const approve = (d: Deploy) =>
+    confirm({
+      title: `Build pull request #${d.pr} from ${d.fork}?`,
+      description: `Commit ${shortCommit(d.commit)} comes from a fork. Its code runs with this app's settings and environment variables, so look at it first. A newer push needs a new approval.`,
+      confirmLabel: 'Approve and build',
+      onConfirm: async () => {
+        await api(`/repos/${encodeURIComponent(id)}/deploys/${encodeURIComponent(d.id)}/approve`, { method: 'POST' })
+        setSelected(d.id)
         qc.invalidateQueries({ queryKey: rk.deploys(id) })
       },
     })
@@ -101,7 +112,18 @@ export function RepoDetail() {
       header: '',
       actions: true,
       render: (d) =>
-        canDeploy && d.state === 'superseded' && !d.environment?.startsWith('pr-') ? (
+        canDeploy && d.state === 'awaiting-approval' ? (
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={(e) => {
+              e.stopPropagation()
+              approve(d)
+            }}
+          >
+            Approve
+          </Button>
+        ) : canDeploy && d.state === 'superseded' && !d.environment?.startsWith('pr-') ? (
           <Button
             size="sm"
             variant="ghost"
@@ -119,7 +141,7 @@ export function RepoDetail() {
     <>
       <PageHeader
         title={id}
-        description={r ? `${r.url}${r.branch ? ` · ${r.branch}` : ''} · ${KIND_LABEL[r.kind]}` : undefined}
+        description={r ? `${r.remote ?? r.url}${r.branch ? ` · ${r.branch}` : ''} · ${KIND_LABEL[r.kind]}` : undefined}
         back={{ to: '/repos', label: 'Git' }}
         actions={
           canDeploy && (
@@ -182,8 +204,9 @@ function DeployLog({ repo, deploy }: { repo: string; deploy?: Deploy }) {
   const [text, setText] = useState('')
   const box = useRef<HTMLPreElement>(null)
   const id = deploy?.id
+  const waiting = deploy?.state === 'awaiting-approval'
   useEffect(() => {
-    if (!id) return
+    if (!id || waiting) return
     setText('')
     let offset = 0
     let stop = false
@@ -217,8 +240,18 @@ function DeployLog({ repo, deploy }: { repo: string; deploy?: Deploy }) {
       stop = true
       ac.abort()
     }
-  }, [repo, id])
+  }, [repo, id, waiting])
   if (!deploy) return null
+  if (waiting) {
+    return (
+      <Panel title={`Pull request #${deploy.pr} · ${shortCommit(deploy.commit)}`} description={`From the fork ${deploy.fork}`}>
+        <Callout tone="warning" icon={IconWarning} title="Waiting for approval">
+          Pull requests from forks never build by themselves: their code would run with this app's settings. Look at the commit on the Git host, then approve it in
+          the list. Each new push needs a new approval.
+        </Callout>
+      </Panel>
+    )
+  }
   return (
     <Panel
       title={`Build log · ${shortCommit(deploy.commit) || deploy.id}`}

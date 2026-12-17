@@ -6,6 +6,7 @@ import { Apps } from './pages/Apps'
 import { Migrate } from './pages/Migrate'
 import { Repos } from './pages/Repos'
 import { RepoDetail } from './pages/RepoDetail'
+import { GitHubReturn } from './features/repos/Accounts'
 import { ProjectDetail } from './pages/ProjectDetail'
 import type { ReactNode } from 'react'
 import type { Authz } from './lib/authz'
@@ -72,6 +73,7 @@ export const APP_ROUTES: AppRoute[] = [
   { path: 'pods/:id', title: 'Pod', element: <PodDetail />, requires: (a) => a.canAny('pods.view') },
   { path: 'repos', title: 'Git', element: <Repos />, nav: { group: 'workloads', icon: IconCode }, requires: (a) => a.canAny('pods.view') },
   { path: 'repos/:id', title: 'Repository', element: <RepoDetail />, requires: (a) => a.canAny('pods.view') },
+  { path: 'repos/github/:step/:account', title: 'Connect GitHub', element: <GitHubReturn />, requires: (a) => a.can('pods.create') },
   { path: 'apps', title: 'Apps', element: <Apps />, nav: { group: 'workloads', icon: IconApps }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects', title: 'Projects', element: <Projects />, nav: { group: 'workloads', icon: IconLayer }, requires: (a) => a.canAny('pods.view') },
   { path: 'projects/:id', title: 'Project', element: <ProjectDetail />, requires: (a) => a.canAny('pods.view') },

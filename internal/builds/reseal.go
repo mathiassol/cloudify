@@ -8,9 +8,11 @@ import (
 )
 
 // Reseal implements core.Resealer: repository credentials, webhook secrets,
-// status tokens and the compose sources kept for rollbacks.
+// status tokens, the compose sources kept for rollbacks, and Git host
+// accounts (access tokens, GitHub App keys and webhook secrets).
 func (m *Module) Reseal(ctx context.Context, shared bool) (core.ResealStats, error) {
 	return m.c.ResealFields(ctx, shared,
+		core.SealedField{Col: "git_accounts", Field: "sealed", AD: core.ADField("git-account:", "id")},
 		core.SealedField{Col: "repos", Field: "sealed", AD: core.ADField("repo:", "id")},
 		core.SealedField{Col: "repos", Field: "hookSealed", AD: core.ADField("repo-hook:", "id")},
 		core.SealedField{Col: "repos", Field: "statusSealed", AD: core.ADField("repo-status:", "id")},

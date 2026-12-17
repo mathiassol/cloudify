@@ -4,12 +4,93 @@ Deploy apps from Git repositories (Dockerfile, compose file, or detected)
 
 Also: `repo`, `git`
 
+## cloudify repos accounts
+
+Git host accounts: connect once, then add repositories from their list
+
+```text
+A connected account lists its repositories, clones them, sets up their webhooks, reports
+commit statuses and posts the preview's address on pull requests. No deploy keys or
+webhooks to copy by hand.
+
+GitHub connects through a GitHub App that Cloudify creates for you in the console
+(cloudify repos accounts connect-github prints where). GitLab, Gitea and Forgejo use an
+access token: GitLab needs the api scope; Gitea and Forgejo need write:repository and
+read:user.
+```
+
+Also: `account`
+
+### cloudify repos accounts add
+
+Add a GitLab, Gitea or Forgejo account with an access token
+
+```sh
+cloudify repos accounts add [flags]
+```
+
+Examples:
+
+```sh
+cloudify repos accounts add --provider gitlab --token-stdin < gitlab-token.txt
+cloudify repos accounts add --provider forgejo --url https://codeberg.org
+cloudify repos accounts add --provider gitea --url http://git.lan:3000 --hook-url http://192.168.1.10:7080
+```
+
+Flags:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--hook-url` |  | the address the Git host reaches Cloudify at for webhooks (default: the console's public address) |
+| `--provider` |  | gitlab \| gitea \| forgejo |
+| `--token-stdin` |  | read the access token from stdin |
+| `--url` |  | the host's address (default for gitlab: https://gitlab.com) |
+
+### cloudify repos accounts connect-github
+
+Connect GitHub: prints where to open the console (GitHub's app setup needs a browser)
+
+```sh
+cloudify repos accounts connect-github [flags]
+```
+
+Flags:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--github-url` |  | GitHub Enterprise Server address (default github.com) |
+| `--org` |  | create the GitHub App in this organization |
+
+### cloudify repos accounts ls
+
+List connected accounts
+
+```sh
+cloudify repos accounts ls
+```
+
+### cloudify repos accounts repos
+
+List the repositories an account reaches
+
+```sh
+cloudify repos accounts repos <account>
+```
+
+### cloudify repos accounts rm
+
+Remove an account (no repository may use it)
+
+```sh
+cloudify repos accounts rm <account>
+```
+
 ## cloudify repos add
 
 Connect a Git repository and deploy it
 
 ```sh
-cloudify repos add <name> <repository-url> [flags]
+cloudify repos add [name] [repository-url] [flags]
 ```
 
 ```text
@@ -17,8 +98,12 @@ Connects a repository and deploys its newest commit. Cloudify builds it from a D
 from a compose file (services with build: are built), or detects the language when there is
 neither (Railpack). The app runs as a project named <name>.
 
-Private repositories: --auth token reads an access token from the prompt or stdin;
---auth ssh generates a deploy key to add to the repository (read-only is enough).
+From a connected account (cloudify repos accounts): --account and --repo pick the repository;
+the account clones it and sets up its webhook, so pushes deploy without copying anything.
+The name defaults to the repository's.
+
+Private repositories without an account: --auth token reads an access token from the prompt
+or stdin; --auth ssh generates a deploy key to add to the repository (read-only is enough).
 
 GitOps: --kind config applies a project file (cloudify.yaml, or --path) on every push
 instead of building, with your permissions at that time. --prune also deletes what the
@@ -29,6 +114,7 @@ Examples:
 
 ```sh
 cloudify repos add web https://github.com/me/web --port 3000
+cloudify repos add --account 3fz8k2m1qa --repo me/web --port 3000 --auto-deploy --previews
 cloudify repos add shop https://gitlab.com/me/shop --auth token --user oauth2 --env-var NODE_ENV=production
 cloudify repos add stack git@github.com:me/stack.git --auth ssh --kind compose
 cloudify repos add shop-config https://github.com/me/infra --kind config --path shop.cloudify.yaml --auto-deploy
@@ -38,6 +124,7 @@ Flags:
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--account` |  | add from a connected account (id or login; see cloudify repos accounts ls) |
 | `--auth` | `none` | none \| token \| ssh |
 | `--auto-deploy` |  | deploy on every push to the branch (add the webhook it prints to the repository) |
 | `--branch` |  | branch to deploy (default: the repository's default branch) |
@@ -56,7 +143,35 @@ Flags:
 | `--preview-host` |  | address for previews, with {n} for the pull request number, e.g. pr-{n}.app.example.com |
 | `--previews` |  | give every pull request its own temporary environment pr-&lt;n&gt; |
 | `--prune` |  | config: delete the project's pods and endpoints the file leaves out |
+| `--repo` |  | with --account: the repository as owner/name |
 | `--user` |  | username for token auth (GitLab: oauth2 or the token's name) |
+
+## cloudify repos approve
+
+Build a pull request from a fork that awaits approval (that exact commit)
+
+```sh
+cloudify repos approve [name] <deploy> [flags]
+```
+
+```text
+Pull requests from forks never build by themselves: their code would run with this
+repository's settings. Each push to one waits as a deploy in state awaiting-approval;
+look at the commit, then approve it. A newer push needs a new approval.
+```
+
+Examples:
+
+```sh
+cloudify repos deploys web
+cloudify repos approve web 7k2m9x4q1n
+```
+
+Flags:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-f`, `--follow` |  | stream the build log until it finishes |
 
 ## cloudify repos cancel
 

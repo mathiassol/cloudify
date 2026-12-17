@@ -1,6 +1,8 @@
 package builds
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"sort"
@@ -38,6 +40,7 @@ func sortNewest(d []Deploy) {
 func (m *Module) Routes(r chi.Router) {
 	// Webhooks from Git hosts: no login, the secret proves the sender.
 	r.Post("/hooks/repos/{id}", api.Handler(m.handleHook))
+	m.accountRoutes(r)
 	r.Route("/repos", func(r chi.Router) {
 		r.Use(authz.Authenticated)
 		r.With(authz.Require(pods.ActView, authz.Any)).Get("/", api.Handler(m.handleList))
@@ -53,6 +56,7 @@ func (m *Module) Routes(r chi.Router) {
 		r.With(authz.Require(pods.ActLogs, authz.Any)).Get("/{id}/deploys/{did}/log", api.Handler(m.handleLog))
 		r.With(authz.Require(pods.ActCreate, authz.Any)).Post("/{id}/deploys/{did}/cancel", api.Handler(m.handleCancel))
 		r.With(authz.Require(pods.ActCreate, authz.Any)).Post("/{id}/deploys/{did}/rollback", api.Handler(m.handleRollback))
+		r.With(authz.Require(pods.ActCreate, authz.Any)).Post("/{id}/deploys/{did}/approve", api.Handler(m.handleApprove))
 	})
 }
 
@@ -137,8 +141,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	m.c.Audit(r, "repo.create", out.Repo.ID, map[string]any{"url": out.Repo.URL, "kind": out.Repo.Kind})
-	api.JSON(w, http.StatusCreated, map[string]any{"repo": out.Repo, "deploy": out.Deploy})
+	m.c.Audit(r, "repo.create", out.Repo.ID, map[string]any{"url": out.Repo.URL, "kind": out.Repo.Kind, "account": out.Repo.Account})
+	api.JSON(w, http.StatusCreated, map[string]any{"repo": out.Repo, "deploy": out.Deploy, "hookNote": out.HookNote})
 	return nil
 }
 
@@ -146,6 +150,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) error {
 type Connected struct {
 	Repo   RepoView `json:"repo"`
 	Deploy *Deploy  `json:"deploy"`
+	// HookNote says why an account's repository got no webhook.
+	HookNote string `json:"hookNote,omitempty"`
 }
 
 // Connect connects a repository on behalf of user by (and deploys it unless
@@ -153,6 +159,17 @@ type Connected struct {
 func (m *Module) Connect(in Input, by string) (*Connected, error) {
 	repo := in.Repo
 	repo.ID = strings.ToLower(strings.TrimSpace(repo.ID))
+	repo.RemoteHook, repo.Provider = 0, ""
+	if repo.Account != "" || repo.Auth == AuthAccount {
+		// From a connected account: it names the repository (owner/name)
+		// and supplies the address and credentials.
+		if !api.ValidName(repo.ID) {
+			return nil, api.BadRequest("name must be lowercase letters, digits and '-' (it becomes the project name)")
+		}
+		if _, err := m.fromAccount(context.Background(), &repo, repo.Account, repo.Remote); err != nil {
+			return nil, err
+		}
+	}
 	if err := repo.normalize(); err != nil {
 		return nil, err
 	}
@@ -190,8 +207,8 @@ func (m *Module) Connect(in Input, by string) (*Connected, error) {
 			return nil, err
 		}
 	}
-	repo.HookSealed, repo.Provider, repo.StatusSealed = "", "", ""
-	if repo.AutoDeploy {
+	repo.HookSealed, repo.StatusSealed = "", ""
+	if repo.AutoDeploy || repo.Account != "" {
 		if err := m.newHookSecret(&repo); err != nil {
 			return nil, err
 		}
@@ -200,6 +217,16 @@ func (m *Module) Connect(in Input, by string) (*Connected, error) {
 		return nil, err
 	}
 	out := &Connected{Repo: view(repo)}
+	if repo.Account != "" {
+		// Pushes and pull requests reach Cloudify without copying a webhook.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		note, err := m.ensureHook(ctx, &repo)
+		cancel()
+		if err != nil {
+			note = err.Error()
+		}
+		out.Repo, out.HookNote = view(repo), note
+	}
 	// With a new deploy key, the first deploy waits until the key is added.
 	if (in.Deploy == nil || *in.Deploy) && !(repo.Auth == AuthSSH && repo.PublicKey != "") {
 		d, err := m.newDeploy(repo, "", "manual", by)
@@ -224,8 +251,18 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 	next.ID, next.CreatedAt, next.CreatedBy, next.Last = cur.ID, cur.CreatedAt, cur.CreatedBy, cur.Last
 	next.Sealed, next.PublicKey, next.HostKey = cur.Sealed, cur.PublicKey, cur.HostKey
 	next.HookSealed, next.Provider, next.StatusSealed = cur.HookSealed, cur.Provider, cur.StatusSealed
+	next.Account, next.Remote, next.RemoteID, next.Installation, next.RemoteHook = cur.Account, cur.Remote, cur.RemoteID, cur.Installation, cur.RemoteHook
 	if next.Auth == "" {
 		next.Auth = cur.Auth
+	}
+	if cur.Auth == AuthAccount {
+		// The account supplies the address and credentials.
+		if next.Auth != AuthAccount || (next.URL != "" && next.URL != cur.URL) {
+			return api.BadRequest("a repository added from an account keeps its address and login; connect it again to change them")
+		}
+		next.URL = cur.URL
+	} else if next.Auth == AuthAccount {
+		return api.BadRequest("add the repository from the account instead (it becomes a new connection)")
 	}
 	if next.Environment == "" {
 		next.Environment = cur.Environment
@@ -246,6 +283,8 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) error {
 		next.Sealed, next.PublicKey, next.HostKey = "", "", ""
 	}
 	switch next.Auth {
+	case AuthAccount:
+		next.Sealed = ""
 	case AuthToken:
 		if in.Secret != "" {
 			if err := m.seal(&next, in.Secret); err != nil {
@@ -336,6 +375,11 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := m.repos.Delete(repo.ID); err != nil {
 		return err
+	}
+	if repo.RemoteHook != 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		m.dropHook(ctx, repo)
+		cancel()
 	}
 	if deletePods {
 		// Images go when no pod uses them any more.
@@ -483,7 +527,7 @@ func (m *Module) handleCancel(w http.ResponseWriter, r *http.Request) error {
 	if d.Done() {
 		return api.Conflict("the deploy has already finished (%s)", d.State)
 	}
-	if d.State == StateQueued {
+	if d.State == StateQueued || d.State == StateAwaiting {
 		m.finish(d, StateCancelled, "cancelled")
 		api.JSON(w, http.StatusOK, map[string]any{"ok": true})
 		return nil
@@ -533,6 +577,54 @@ func (m *Module) handleRollback(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.c.Audit(r, "repo.rollback", repo.ID, map[string]any{"to": src.ID})
 	api.JSON(w, http.StatusAccepted, map[string]any{"deploy": d})
+	return nil
+}
+
+// handleApprove builds a fork's pull request: exactly the commit that waits.
+func (m *Module) handleApprove(w http.ResponseWriter, r *http.Request) error {
+	repo, err := m.get(r)
+	if err != nil {
+		return err
+	}
+	d, err := m.deploy(r)
+	if err != nil {
+		return err
+	}
+	if d.State != StateAwaiting {
+		return api.Conflict("the deploy is not waiting for approval (%s)", d.State)
+	}
+	if !repo.Previews {
+		return api.Conflict("previews are off for %s; turn them on first", repo.ID)
+	}
+	if b := m.forkBlocker(repo); b != "" {
+		return api.Conflict("%s", b)
+	}
+	if d.Ref == "" || !shaRe.MatchString(d.Commit) {
+		return api.Conflict("the deploy names no commit to build")
+	}
+	who := authz.From(r.Context()).UserID
+	now := time.Now().UTC()
+	// Compare and set: only while it still waits here. The write is dated
+	// just after the waiting state, so a cancel (the pull request closed, a
+	// newer push) written anywhere at about the same time wins.
+	m.approveMu.Lock()
+	old, _ := json.Marshal(StateAwaiting)
+	n, err := m.c.Store.SwapFields([]store.Swap{{Col: "repo_deploys", ID: d.ID, Field: "state", Old: old, New: StateQueued}})
+	m.approveMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return api.Conflict("the deploy is no longer waiting for approval (the pull request was closed or got a newer commit)")
+	}
+	_, _ = m.deploys.PatchLive(d.ID, map[string]any{"by": who, "approvedBy": who, "approvedAt": now})
+	d.State, d.By, d.ApprovedBy, d.ApprovedAt = StateQueued, who, who, now
+	_, _ = m.repos.PatchLive(repo.ID, map[string]any{"last": Summary{ID: d.ID, State: StateQueued, Commit: d.Commit, At: now}})
+	if d.Node == m.c.NodeID {
+		m.Kick()
+	}
+	m.c.Audit(r, "repo.approve", repo.ID, map[string]any{"deploy": d.ID, "pr": d.PR, "commit": d.Commit, "fork": d.Fork})
+	api.JSON(w, http.StatusOK, map[string]any{"deploy": d})
 	return nil
 }
 

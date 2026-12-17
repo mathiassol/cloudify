@@ -118,7 +118,7 @@ Why: this is the headline feature of Coolify, Dokploy, Railway and Render.
 | 3.3 | **Zero-downtime deploys** | Start the new version, wait for its health check, switch traffic, then stop the old one. One-click rollback to any earlier deploy. | M |
 | 3.4 | **Preview environments** (opt-in) | Each pull request gets its own temporary app on its own subdomain, removed when the PR closes. | M |
 | 3.5 | **Built-in registry** | Built images are stored in the cluster and replicated, so any server can run them. | M |
-| 3.6 | **Git host accounts** (from 3.1–3.4) | Connect a GitHub (GitHub App), GitLab or Gitea/Forgejo account once (OAuth) and pick repositories from a list instead of pasting URLs and tokens. Webhooks and deploy keys are set up automatically, and the preview's address is posted on the pull request. Pull requests from forks can be deployed after someone approves them. Needs real accounts on each host to build and test. | M |
+| 3.6 | **Git host accounts** (from 3.1–3.4) | Connect a GitHub (GitHub App), GitLab or Gitea/Forgejo account once and pick repositories from a list instead of pasting URLs and tokens. Webhooks and logins are set up automatically, and the preview's address is posted on the pull request. Pull requests from forks can be deployed after someone approves them. Still open: OAuth sign-in for GitLab/Gitea/Forgejo (today an access token), and checks against real GitHub and GitLab accounts. | M |
 
 Done when: `git push` turns into a live, health-checked HTTPS deploy without opening the console.
 
@@ -130,10 +130,23 @@ Progress:
   - Single-image apps deploy without downtime and roll back to any of the last five builds.
   - Each pull request gets its own environment.
 - Verified on lab servers with public repositories (`test/e2e/repos-e2e.sh`): no failed request during a deploy or a rollback.
+- 3.6 built (not released yet; `cloudify repos accounts`, an Accounts panel on the Git page):
+  - GitHub: Cloudify creates its own private GitHub App with the manifest flow (a personal account or an organization; GitHub Enterprise Server by its address). Repository lists, clones, statuses and comments use short-lived installation tokens. One app webhook reaches the cluster and is routed by repository. Without a public console address the app's webhook stays off and the console says pushes need one.
+  - GitLab, Gitea and Forgejo: an access token, checked when added. Cloudify creates each repository's webhook through the API with a fresh secret and deletes it when the repository is disconnected.
+  - A preview that goes live posts its address on the pull request and updates that comment on later pushes (all four hosts).
+  - Pull requests from forks wait in `awaiting-approval`; approving (`cloudify repos approve`, or Approve in the console) builds exactly that commit from the pull request's ref. A new push needs a new approval.
+  - Account credentials are sealed and re-sealed on key rotation. Connecting an account, and fork approvals, wait until every server runs this version (until then fork pull requests are ignored as before).
+  - Calls to Git hosts never reach this machine, link-local or metadata addresses, or the cluster's own ports (checked at dial time); plain http only to private LAN addresses.
+  - Unit tests against fake GitHub, GitLab and Forgejo APIs. `test/e2e/gitaccounts-e2e.sh` (a real Forgejo in a pod: account, picked repository, webhook, push, preview comment, fork approval) is written but not run yet.
+- Still open for 3.6:
+  - OAuth sign-in for GitLab, Gitea and Forgejo accounts (today an access token is pasted once). It needs an OAuth app registered on each host.
+  - Checks against real GitHub and GitLab accounts (on hold until the owner sets them up), and a lab run of `test/e2e/gitaccounts-e2e.sh`.
+  - Replayed webhook deliveries (the same delivery id) are ignored for an hour, but only by the server that received the first one; a replay that reaches another server within the hour still acts.
+  - A GitHub App created while the console had no public address keeps its webhook off. After setting an address, connect GitHub again: Cloudify does not yet switch the existing app's webhook on by itself.
 
 Placed elsewhere:
 - Zero-downtime deploys for compose stacks and for apps with volumes → 4.5 (they restart in place today).
-- Connecting accounts, automatic webhook setup, preview links on pull requests and approved fork previews → 3.6.
+- Connecting accounts, automatic webhook setup, preview links on pull requests and approved fork previews → 3.6 (built; see above).
 
 ## Phase 4: Survive server loss (the multi-server advantage)
 

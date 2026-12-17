@@ -30,6 +30,8 @@ type repoView struct {
 	AutoDeploy  bool              `json:"autoDeploy"`
 	Previews    bool              `json:"previews"`
 	PreviewHost string            `json:"previewHost"`
+	Account     string            `json:"account"`
+	Remote      string            `json:"remote"`
 	Last        *struct {
 		ID     string    `json:"id"`
 		State  string    `json:"state"`
@@ -137,23 +139,28 @@ func reposCmd() *cobra.Command {
 		vars, buildArgs                                            []string
 		noDeploy, follow                                           bool
 		autoDeploy, previews, prune                                bool
-		previewHost                                                string
+		previewHost, account, remote                               string
 	}
 	add := &cobra.Command{
-		Use:   "add <name> <repository-url>",
+		Use:   "add [name] [repository-url]",
 		Short: "Connect a Git repository and deploy it",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.RangeArgs(0, 2),
 		Long: `Connects a repository and deploys its newest commit. Cloudify builds it from a Dockerfile,
 from a compose file (services with build: are built), or detects the language when there is
 neither (Railpack). The app runs as a project named <name>.
 
-Private repositories: --auth token reads an access token from the prompt or stdin;
---auth ssh generates a deploy key to add to the repository (read-only is enough).
+From a connected account (cloudify repos accounts): --account and --repo pick the repository;
+the account clones it and sets up its webhook, so pushes deploy without copying anything.
+The name defaults to the repository's.
+
+Private repositories without an account: --auth token reads an access token from the prompt
+or stdin; --auth ssh generates a deploy key to add to the repository (read-only is enough).
 
 GitOps: --kind config applies a project file (cloudify.yaml, or --path) on every push
 instead of building, with your permissions at that time. --prune also deletes what the
 file leaves out.`,
 		Example: `  cloudify repos add web https://github.com/me/web --port 3000
+  cloudify repos add --account 3fz8k2m1qa --repo me/web --port 3000 --auto-deploy --previews
   cloudify repos add shop https://gitlab.com/me/shop --auth token --user oauth2 --env-var NODE_ENV=production
   cloudify repos add stack git@github.com:me/stack.git --auth ssh --kind compose
   cloudify repos add shop-config https://github.com/me/infra --kind config --path shop.cloudify.yaml --auto-deploy`,
@@ -170,20 +177,40 @@ file leaves out.`,
 			if err != nil {
 				return err
 			}
-			secret := ""
-			if in.auth == "token" {
-				if secret, err = readSecretInput("Access token: "); err != nil {
-					return err
-				}
-			}
 			deploy := !in.noDeploy
-			body := map[string]any{"id": args[0], "url": args[1], "branch": in.branch, "auth": in.auth, "username": in.user, "secret": secret,
+			body := map[string]any{"branch": in.branch, "auth": in.auth, "username": in.user,
 				"kind": in.kind, "path": in.path, "context": in.context, "port": in.port, "healthPath": in.health, "env": env,
 				"buildArgs": bargs, "node": in.node, "environment": in.env, "memoryMB": in.memory, "deploy": deploy,
 				"autoDeploy": in.autoDeploy, "previews": in.previews, "previewHost": in.previewHost, "prune": in.prune}
+			if in.account != "" {
+				if in.remote == "" || len(args) > 1 {
+					return fmt.Errorf("with --account, name the repository with --repo owner/name (and optionally the app's name)")
+				}
+				id, err := resolveAccount(cmd.Context(), c, in.account)
+				if err != nil {
+					return err
+				}
+				name := nameFromRemote(in.remote)
+				if len(args) == 1 {
+					name = args[0]
+				}
+				body["id"], body["account"], body["remote"], body["auth"] = name, id, in.remote, "account"
+			} else {
+				if len(args) != 2 {
+					return fmt.Errorf("give a name and the repository's address, or --account and --repo")
+				}
+				secret := ""
+				if in.auth == "token" {
+					if secret, err = readSecretInput("Access token: "); err != nil {
+						return err
+					}
+				}
+				body["id"], body["url"], body["secret"] = args[0], args[1], secret
+			}
 			var res struct {
-				Repo   repoView    `json:"repo"`
-				Deploy *deployView `json:"deploy"`
+				Repo     repoView    `json:"repo"`
+				Deploy   *deployView `json:"deploy"`
+				HookNote string      `json:"hookNote"`
 			}
 			if err := c.Do(cmd.Context(), "POST", "/repos", body, &res); err != nil {
 				return err
@@ -192,7 +219,12 @@ file leaves out.`,
 				return output(res, func() {})
 			}
 			fmt.Printf("Connected %s.\n", res.Repo.ID)
-			if in.autoDeploy || in.previews {
+			switch {
+			case res.Repo.Account != "" && res.HookNote != "":
+				fmt.Println("Webhook: " + res.HookNote)
+			case res.Repo.Account != "":
+				fmt.Println("Pushes and pull requests reach Cloudify through the account; nothing to set up on the Git host.")
+			case in.autoDeploy || in.previews:
 				printHook(cmd.Context(), res.Repo.ID)
 			}
 			if res.Repo.PublicKey != "" {
@@ -230,7 +262,10 @@ file leaves out.`,
 	f.BoolVar(&in.autoDeploy, "auto-deploy", false, "deploy on every push to the branch (add the webhook it prints to the repository)")
 	f.BoolVar(&in.previews, "previews", false, "give every pull request its own temporary environment pr-<n>")
 	f.StringVar(&in.previewHost, "preview-host", "", "address for previews, with {n} for the pull request number, e.g. pr-{n}.app.example.com")
+	f.StringVar(&in.account, "account", "", "add from a connected account (id or login; see cloudify repos accounts ls)")
+	f.StringVar(&in.remote, "repo", "", "with --account: the repository as owner/name")
 	cmd.AddCommand(add)
+	cmd.AddCommand(repoAccountsCmd(), approveCmd())
 
 	var branch string
 	var follow bool
@@ -273,14 +308,21 @@ file leaves out.`,
 			}
 			return output(res, func() {
 				w := table("DEPLOY", "WHEN", "STATE", "COMMIT", "MESSAGE", "TRIGGER")
+				waiting := ""
 				for _, d := range res.Deploys {
 					state := d.State
 					if d.Step != "" && !strings.Contains("live failed cancelled superseded", d.State) {
 						state += ": " + d.Step
 					}
+					if d.State == "awaiting-approval" && waiting == "" {
+						waiting = d.ID
+					}
 					fmt.Fprintf(w, "%s\t%s ago\t%s\t%s\t%s\t%s\n", d.ID, ago(d.CreatedAt), truncate(state, 30), shortCommit(d.Commit), truncate(d.Message, 40), d.Trigger)
 				}
 				w.Flush()
+				if waiting != "" {
+					fmt.Printf("\nA pull request from a fork awaits approval. Look at its commit, then: cloudify repos approve %s %s\n", args[0], waiting)
+				}
 			})
 		},
 	})
@@ -390,6 +432,9 @@ file leaves out.`,
 				}
 				if r.PublicKey != "" {
 					fmt.Printf("Deploy key: %s\n", r.PublicKey)
+				}
+				if r.Account != "" {
+					fmt.Printf("From account %s: %s\n", r.Account, r.Remote)
 				}
 			})
 		},

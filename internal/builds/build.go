@@ -456,6 +456,9 @@ func (m *Module) live(d *Deploy, services map[string]string) {
 	m.finish(*d, StateLive, "")
 	if repo, ok, _ := m.repos.Get(d.Repo); ok {
 		go m.reportStatus(repo, *d, "success", "Live")
+		if d.PR > 0 && d.URL != "" {
+			go m.commentPreview(repo, *d)
+		}
 	}
 	m.supersede(d.Repo, d.ID)
 	m.c.RaiseAlert(core.Alert{Kind: "deploy.ok", Key: "deploy:" + d.Repo, Resolved: true, Resource: "pod:" + d.Repo,

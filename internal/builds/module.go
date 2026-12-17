@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,10 +41,26 @@ const (
 
 // Module implements core.Module.
 type Module struct {
-	c       *core.Core
-	log     *slog.Logger
-	repos   store.Collection[Repo]
-	deploys store.Collection[Deploy]
+	c        *core.Core
+	log      *slog.Logger
+	repos    store.Collection[Repo]
+	deploys  store.Collection[Deploy]
+	accounts store.Collection[Account]
+	httpc    *http.Client // calls to Git hosts (guarded, see netguard.go)
+	// allowLoopback lets tests reach httptest servers on 127.0.0.1.
+	allowLoopback bool
+
+	tokMu  sync.Mutex
+	tokens map[string]cachedToken // GitHub installation tokens: account/installation
+	// approveMu serializes approvals with this server's cancellations.
+	approveMu sync.Mutex
+	// commentMu: one comment update at a time per repo and pull request.
+	commentMu  sync.Mutex
+	commentFor map[string]*sync.Mutex
+	// deliveries are recent webhook delivery ids (replays are ignored).
+	deliveryMu sync.Mutex
+	deliveries map[string]time.Time
+
 	pm      *pods.Module
 	compose *compose.Module
 	cluster *cluster.Module
@@ -64,7 +81,10 @@ type Module struct {
 
 // New returns the module.
 func New() *Module {
-	return &Module{kick: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}}
+	m := &Module{kick: make(chan struct{}, 1), cancels: map[string]context.CancelFunc{}, tokens: map[string]cachedToken{},
+		commentFor: map[string]*sync.Mutex{}, deliveries: map[string]time.Time{}}
+	m.httpc = m.newHostClient()
+	return m
 }
 
 func (m *Module) Name() string { return "builds" }
@@ -73,6 +93,7 @@ func (m *Module) Init(c *core.Core) error {
 	m.c, m.log = c, c.Log.With("module", "builds")
 	m.repos = store.NewCollection[Repo](c.Store, "repos")
 	m.deploys = store.NewCollection[Deploy](c.Store, "repo_deploys")
+	m.accounts = store.NewCollection[Account](c.Store, "git_accounts")
 	m.dir = c.Cfg.DataPath("builds")
 	m.pm, _ = c.Module("pods").(*pods.Module)
 	m.compose, _ = c.Module("compose").(*compose.Module)
@@ -97,7 +118,7 @@ func (m *Module) Start(ctx context.Context) error {
 	// Builds cut off by a restart failed.
 	if all, err := m.deploys.List(); err == nil {
 		for _, d := range all {
-			if d.Node == m.c.NodeID && !d.Done() && d.State != StateQueued {
+			if d.Node == m.c.NodeID && !d.Done() && d.State != StateQueued && d.State != StateAwaiting {
 				m.finish(d, StateFailed, "interrupted: the server restarted during the build")
 			}
 		}
@@ -245,17 +266,28 @@ func (m *Module) run(ctx context.Context, d *Deploy) error {
 	}
 
 	// 1. Clone.
-	m.step(d, StateCloning, "Cloning "+repo.URL+branchNote(d.Branch))
-	secret := ""
+	what := branchNote(d.Branch)
+	if d.Ref != "" {
+		what = " (" + d.Ref + " at " + short(d.Commit) + ", from " + d.Fork + ")"
+	}
+	m.step(d, StateCloning, "Cloning "+repo.URL+what)
+	opts := cloneOpts{URL: repo.URL, Branch: d.Branch, Auth: repo.Auth, Username: repo.Username, HostKey: repo.HostKey, Ref: d.Ref, Commit: d.Commit}
 	if repo.Sealed != "" {
 		b, err := m.c.Keys.Open(repo.Sealed, []byte("repo:"+repo.ID))
 		if err != nil {
 			return fmt.Errorf("could not open the stored credentials: %w", err)
 		}
-		secret = string(b)
+		opts.Secret = string(b)
+	}
+	if repo.Auth == AuthAccount {
+		user, pass, err := m.cloneLogin(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("the account cannot clone this repository: %w", err)
+		}
+		opts.Auth, opts.Username, opts.Secret = AuthToken, user, pass
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	commit, hostKey, err := clone(cctx, src, cloneOpts{URL: repo.URL, Branch: d.Branch, Auth: repo.Auth, Username: repo.Username, Secret: secret, HostKey: repo.HostKey})
+	commit, hostKey, err := clone(cctx, src, opts)
 	cancel()
 	if err != nil {
 		return err

@@ -1,7 +1,6 @@
 package builds
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -13,7 +12,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -60,12 +61,29 @@ func (m *Module) consoleBase() string {
 // HookInfo is what a Git host needs to call Cloudify on a push.
 type HookInfo struct {
 	URL    string `json:"url"`
-	Secret string `json:"secret"`
+	Secret string `json:"secret,omitempty"`
 	Note   string `json:"note,omitempty"`
+	// Managed: Cloudify set the webhook up through the account (nothing to
+	// add by hand).
+	Managed bool `json:"managed,omitempty"`
 }
 
 func (m *Module) hookInfo(r Repo) HookInfo {
 	path := "/api/v1/hooks/repos/" + r.ID
+	if r.Account != "" {
+		a, _, _ := m.accounts.Get(r.Account)
+		base := m.hookBase(a)
+		switch {
+		case a.Provider == ProviderGitHub:
+			h := HookInfo{URL: base + "/api/v1/hooks/github/" + a.ID, Managed: base != ""}
+			if base == "" {
+				h.URL, h.Note = "", m.accountView(a).HookNote
+			}
+			return h
+		case r.RemoteHook != 0:
+			return HookInfo{URL: base + path, Managed: true}
+		}
+	}
 	h := HookInfo{URL: path, Secret: m.hookSecret(r)}
 	if base := m.consoleBase(); base != "" {
 		h.URL = base + path
@@ -84,7 +102,15 @@ func (m *Module) handleHookInfo(w http.ResponseWriter, r *http.Request) error {
 		if err := m.newHookSecret(&repo); err != nil {
 			return err
 		}
-		if _, err := m.repos.PatchLive(repo.ID, map[string]any{"hookSealed": repo.HookSealed}); err != nil {
+		if repo.RemoteHook != 0 {
+			// The host's webhook carries the old secret: a new webhook with
+			// the new secret replaces it, and only then is the secret saved.
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			defer cancel()
+			if _, err := m.ensureHook(ctx, &repo); err != nil {
+				return err
+			}
+		} else if _, err := m.repos.PatchLive(repo.ID, map[string]any{"hookSealed": repo.HookSealed}); err != nil {
 			return err
 		}
 	}
@@ -151,7 +177,7 @@ func provider(r *http.Request) (name, event string) {
 // handleHook receives a Git host's webhook (no login: the secret proves it).
 func (m *Module) handleHook(w http.ResponseWriter, r *http.Request) error {
 	repo, ok, _ := m.repos.Get(chi.URLParam(r, "id"))
-	body, err := io.ReadAll(io.LimitReader(r.Body, 10<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxHookBody))
 	if err != nil {
 		return api.BadRequest("could not read the body")
 	}
@@ -159,33 +185,84 @@ func (m *Module) handleHook(w http.ResponseWriter, r *http.Request) error {
 		// The same answer for unknown repositories and wrong secrets.
 		return api.E(http.StatusUnauthorized, "bad_signature", "unknown repository or wrong webhook secret")
 	}
+	if m.replayed(r) {
+		api.JSON(w, http.StatusAccepted, map[string]any{"result": "ignored: delivered already"})
+		return nil
+	}
 	prov, event := provider(r)
+	res, err := m.dispatch(repo, prov, event, body)
+	if err != nil {
+		return err
+	}
+	api.JSON(w, http.StatusAccepted, map[string]any{"result": res})
+	return nil
+}
+
+// maxHookBody bounds a webhook body read before its signature is checked.
+const maxHookBody = 10 << 20
+
+// deliveryTTL is how long a webhook delivery id is remembered.
+const deliveryTTL = time.Hour
+
+// replayed reports a signed webhook delivery this server has acted on in the
+// last hour (the same delivery id sent again). Call it after the signature
+// check, so unsigned requests cannot fill the list.
+func (m *Module) replayed(r *http.Request) bool {
+	id := ""
+	for _, h := range []string{"X-GitHub-Delivery", "X-Forgejo-Delivery", "X-Gitea-Delivery", "X-Gitlab-Event-UUID"} {
+		if id = r.Header.Get(h); id != "" {
+			id = h + ":" + id
+			break
+		}
+	}
+	if id == "" || len(id) > 200 {
+		return false
+	}
+	now := time.Now()
+	m.deliveryMu.Lock()
+	defer m.deliveryMu.Unlock()
+	if at, ok := m.deliveries[id]; ok && now.Sub(at) < deliveryTTL {
+		return true
+	}
+	if len(m.deliveries) > 5000 {
+		for k, at := range m.deliveries {
+			if now.Sub(at) >= deliveryTTL {
+				delete(m.deliveries, k)
+			}
+		}
+	}
+	m.deliveries[id] = now
+	return false
+}
+
+// dispatch acts on one webhook event for a repo and says what it did.
+func (m *Module) dispatch(repo Repo, prov, event string, body []byte) (string, error) {
 	if prov != "" && repo.Provider != prov {
 		_, _ = m.repos.PatchLive(repo.ID, map[string]any{"provider": prov})
 		repo.Provider = prov
 	}
-	reply := func(status string) error {
-		api.JSON(w, http.StatusAccepted, map[string]any{"result": status})
-		return nil
-	}
 	switch event {
 	case "ping":
-		return reply("pong")
+		return "pong", nil
 	case "push", "push hook":
+		return m.onPush(repo, body)
 	case "pull_request", "merge request":
-		return m.handlePullRequest(w, r, repo, prov, body)
-	default:
-		return reply("ignored: event " + event)
+		return m.onPullRequest(repo, prov, body)
 	}
+	return "ignored: event " + event, nil
+}
+
+// onPush deploys a push to the repo's branch.
+func (m *Module) onPush(repo Repo, body []byte) (string, error) {
 	var ev pushEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		return api.BadRequest("not a push event")
+		return "", api.BadRequest("not a push event")
 	}
 	if !strings.HasPrefix(ev.Ref, "refs/heads/") {
-		return reply("ignored: not a branch")
+		return "ignored: not a branch", nil
 	}
 	if strings.Trim(ev.After, "0") == "" && ev.After != "" {
-		return reply("ignored: branch deleted")
+		return "ignored: branch deleted", nil
 	}
 	branch := strings.TrimPrefix(ev.Ref, "refs/heads/")
 	want := repo.Branch
@@ -196,25 +273,25 @@ func (m *Module) handleHook(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if want != "" && branch != want {
-		return reply("ignored: branch " + branch)
+		return "ignored: branch " + branch, nil
 	}
 	if !repo.AutoDeploy {
-		return reply("ignored: push to deploy is off")
+		return "ignored: push to deploy is off", nil
 	}
 	// A deploy that has not started yet takes the newest commit anyway.
 	if all, err := m.deploys.FindBy("repo", repo.ID); err == nil {
 		for _, d := range all {
-			if d.State == StateQueued && d.Branch == branch {
-				return reply("queued already: " + d.ID)
+			if d.State == StateQueued && d.Branch == branch && d.PR == 0 {
+				return "queued already: " + d.ID, nil
 			}
 		}
 	}
 	d, err := m.newDeploy(repo, branch, "push", "")
 	if err != nil {
-		return err
+		return "", err
 	}
 	m.log.Info("deploy on push", "repo", repo.ID, "branch", branch, "deploy", d.ID)
-	return reply("deploying: " + d.ID)
+	return "deploying: " + d.ID, nil
 }
 
 // ---- commit statuses ----
@@ -272,54 +349,113 @@ func guessProvider(r Repo) string {
 // reportStatus tells the Git host how a deploy of a commit went (best
 // effort; skipped without an API token or a known host).
 func (m *Module) reportStatus(r Repo, d Deploy, state, description string) {
-	token, prov := m.statusToken(r), guessProvider(r)
-	if token == "" || prov == "" || len(d.Commit) < 7 {
+	if len(d.Commit) < 7 {
 		return
 	}
-	scheme, host, slug := hostAndPath(r.URL)
-	if host == "" || slug == "" {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	h, slug, id, err := m.hostFor(ctx, r)
+	if err != nil {
+		m.logf(d.ID, "! commit status not reported: %v\n", err)
+		return
+	}
+	if h == nil {
 		return
 	}
 	target := ""
 	if base := m.consoleBase(); base != "" {
 		target = base + "/repos/" + r.ID
 	}
-	var req *http.Request
-	switch prov {
-	case "gitlab":
-		gl := map[string]string{"pending": "running", "success": "success", "failure": "failed"}[state]
-		q := url.Values{"state": {gl}, "name": {"cloudify"}, "description": {description}}
-		if target != "" {
-			q.Set("target_url", target)
-		}
-		u := fmt.Sprintf("%s://%s/api/v4/projects/%s/statuses/%s?%s", scheme, host, url.PathEscape(slug), d.Commit, q.Encode())
-		req, _ = http.NewRequest(http.MethodPost, u, nil)
-		req.Header.Set("PRIVATE-TOKEN", token)
-	default:
-		base := fmt.Sprintf("%s://%s/api/v1", scheme, host) // Gitea, Forgejo
-		if prov == "github" {
-			base = "https://api.github.com"
-			if host != "github.com" {
-				base = fmt.Sprintf("%s://%s/api/v3", scheme, host) // GitHub Enterprise
-			}
-		}
-		body, _ := json.Marshal(map[string]string{"state": state, "target_url": target, "description": description, "context": "cloudify"})
-		req, _ = http.NewRequest(http.MethodPost, fmt.Sprintf("%s/repos/%s/statuses/%s", base, slug, d.Commit), bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "token "+token)
-		req.Header.Set("Accept", "application/vnd.github+json")
+	if err := h.setStatus(ctx, slug, id, d.Commit, state, target, description); err != nil {
+		m.logf(d.ID, "! commit status not reported: %v (the token needs permission to set commit statuses)\n", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
-	if err != nil {
-		m.logf(d.ID, "! commit status not reported: %v\n", err)
+}
+
+// hostFor is the Git host API for a repo: through its account, or with its
+// status token at the host its address names. nil when there is none.
+func (m *Module) hostFor(ctx context.Context, r Repo) (*hostAPI, string, int64, error) {
+	if r.Account != "" {
+		h, _, err := m.repoAPI(ctx, r)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		return h, r.Remote, r.RemoteID, nil
+	}
+	token, prov := m.statusToken(r), guessProvider(r)
+	if token == "" || prov == "" {
+		return nil, "", 0, nil
+	}
+	scheme, host, slug := hostAndPath(r.URL)
+	if host == "" || slug == "" {
+		return nil, "", 0, nil
+	}
+	base := fmt.Sprintf("%s://%s/api/v1", scheme, host) // Gitea, Forgejo
+	switch prov {
+	case ProviderGitLab:
+		base = fmt.Sprintf("%s://%s/api/v4", scheme, host)
+	case ProviderGitHub:
+		base = "https://api.github.com"
+		if host != "github.com" {
+			base = fmt.Sprintf("%s://%s/api/v3", scheme, host) // GitHub Enterprise
+		}
+	}
+	return &hostAPI{prov: prov, base: base, token: token, hc: m.httpc}, slug, 0, nil
+}
+
+// previewMarker finds Cloudify's comment about a repo's preview again.
+func previewMarker(repo string) string { return "<!-- cloudify-preview:" + repo + " -->" }
+
+// commentPreview posts the preview's address on the pull request, or updates
+// the comment posted for an earlier push (best effort).
+func (m *Module) commentPreview(r Repo, d Deploy) {
+	if d.PR <= 0 || d.URL == "" {
 		return
 	}
-	resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		m.logf(d.ID, "! commit status not reported: %s answered HTTP %d (the token needs permission to set commit statuses)\n", host, resp.StatusCode)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	h, slug, id, err := m.hostFor(ctx, r)
+	if err != nil {
+		m.logf(d.ID, "! preview address not posted on the pull request: %v\n", err)
+		return
 	}
+	if h == nil {
+		return
+	}
+	// Only Cloudify's own earlier comment is updated: the account's user
+	// (a GitHub App comments as <slug>[bot]), or the token's.
+	author := ""
+	if r.Account != "" {
+		if a, ok, _ := m.accounts.Get(r.Account); ok {
+			author = a.Login
+			if a.Provider == ProviderGitHub {
+				author = a.AppSlug + "[bot]"
+			}
+		}
+	} else if author, err = h.user(ctx); err != nil {
+		m.logf(d.ID, "! preview address not posted on the pull request: could not tell whose token it is: %v\n", err)
+		return
+	}
+	if author == "" || author == "[bot]" {
+		return
+	}
+	// Two deploys of one pull request going live together must not both
+	// post a comment.
+	key := r.ID + "#" + strconv.Itoa(d.PR)
+	m.commentMu.Lock()
+	mu := m.commentFor[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.commentFor[key] = mu
+	}
+	m.commentMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	body := previewMarker(r.ID) + "\n**Preview of " + r.ID + "** is live: " + d.URL + "\n\nCommit " + short(d.Commit) + ", deployed by Cloudify. It updates on every push and goes away when the pull request closes."
+	if _, err := h.upsertComment(ctx, slug, id, d.PR, previewMarker(r.ID), author, body); err != nil {
+		m.logf(d.ID, "! preview address not posted on the pull request: %v\n", err)
+		return
+	}
+	m.logf(d.ID, "Posted the preview's address on pull request #%d.\n", d.PR)
 }
 
 func truncate(s string, n int) string {

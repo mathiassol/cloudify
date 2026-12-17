@@ -99,10 +99,13 @@ const (
 	FeaturePersonalNotify = "personal-notify"
 	// FeatureKeyRotation: holds master key generations (keys/box.key).
 	FeatureKeyRotation = "key-rotation"
+	// FeatureGitAccounts: routes Git host account webhooks and approves fork
+	// pull requests.
+	FeatureGitAccounts = "git-accounts"
 )
 
 // Features is what this build supports.
-var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify, FeatureKeyRotation}
+var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify, FeatureKeyRotation, FeatureGitAccounts}
 
 // Has reports whether the node's version supports a feature.
 func (n *Node) Has(f string) bool {

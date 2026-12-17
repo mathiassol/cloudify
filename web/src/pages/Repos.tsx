@@ -1,13 +1,27 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Badge, Button, Callout, CopyButton, Dialog, EmptyState, Field, Input, PageHeader, Panel, Select, Table, type Column } from '../components'
+import { Badge, Button, Callout, Checkbox, CopyButton, Dialog, EmptyState, Field, Input, PageHeader, Panel, Segmented, Select, Table, type Column } from '../components'
 import { IconAdd, IconCode, IconWarning } from '../icons'
 import { api, errorMessage } from '../lib/api'
 import { relativeTime } from '../lib/format'
 import { useNodes } from '../lib/pods'
 import { useAuthz } from '../lib/session'
-import { KIND_LABEL, nameFromURL, rk, shortCommit, STATE_LABEL, STATE_TONE, type Deploy, type Repo, type RepoAuth, type RepoKind } from '../lib/repos'
+import { AccountsPanel, RepoPicker, useGitAccounts } from '../features/repos/Accounts'
+import {
+  KIND_LABEL,
+  nameFromURL,
+  rk,
+  shortCommit,
+  STATE_LABEL,
+  STATE_TONE,
+  type Deploy,
+  type GitAccount,
+  type RemoteRepo,
+  type Repo,
+  type RepoAuth,
+  type RepoKind,
+} from '../lib/repos'
 
 /** Git: apps deployed from repositories. */
 export function Repos() {
@@ -16,6 +30,7 @@ export function Repos() {
   const [adding, setAdding] = useState(false)
   const q = useQuery({ queryKey: rk.all, queryFn: () => api<{ repos: Repo[] }>('/repos'), refetchInterval: 5000 })
   const canCreate = authz.can('pods.create')
+  const accounts = useGitAccounts(canCreate)
   const cols: Column<Repo>[] = [
     {
       key: 'name',
@@ -27,7 +42,7 @@ export function Repos() {
             {r.id}
           </Link>
           <div className="muted mono truncate" style={{ fontSize: 12 }}>
-            {r.url.replace(/^https?:\/\//, '')}
+            {r.remote ?? r.url.replace(/^https?:\/\//, '')}
             {r.branch ? ` @ ${r.branch}` : ''}
           </div>
         </div>
@@ -64,44 +79,51 @@ export function Repos() {
           )
         }
       />
-      <Panel flush>
-        {q.isError ? (
-          <EmptyState compact icon={IconWarning} title="Could not load repositories" description={errorMessage(q.error)} />
-        ) : (
-          <Table
-            caption="Repositories"
-            columns={cols}
-            rows={q.data?.repos}
-            loading={q.isPending}
-            rowKey={(r) => r.id}
-            onRowClick={(r) => navigate(`/repos/${encodeURIComponent(r.id)}`)}
-            empty={
-              <EmptyState
-                icon={IconCode}
-                title="No repositories yet"
-                description="Connect a GitHub, GitLab, Gitea or Forgejo repository (or any Git server). Cloudify builds it and keeps the last builds for rollbacks."
-                actions={
-                  canCreate && (
-                    <Button variant="primary" icon={IconAdd} onClick={() => setAdding(true)}>
-                      Connect repository
-                    </Button>
-                  )
-                }
-              />
-            }
-          />
-        )}
-      </Panel>
-      {adding && <ConnectDialog onClose={() => setAdding(false)} />}
+      <div className="stack" style={{ ['--gap' as string]: '24px' }}>
+        <Panel flush>
+          {q.isError ? (
+            <EmptyState compact icon={IconWarning} title="Could not load repositories" description={errorMessage(q.error)} />
+          ) : (
+            <Table
+              caption="Repositories"
+              columns={cols}
+              rows={q.data?.repos}
+              loading={q.isPending}
+              rowKey={(r) => r.id}
+              onRowClick={(r) => navigate(`/repos/${encodeURIComponent(r.id)}`)}
+              empty={
+                <EmptyState
+                  icon={IconCode}
+                  title="No repositories yet"
+                  description="Connect a GitHub, GitLab, Gitea or Forgejo repository (or any Git server). Cloudify builds it and keeps the last builds for rollbacks."
+                  actions={
+                    canCreate && (
+                      <Button variant="primary" icon={IconAdd} onClick={() => setAdding(true)}>
+                        Connect repository
+                      </Button>
+                    )
+                  }
+                />
+              }
+            />
+          )}
+        </Panel>
+        {canCreate && <AccountsPanel list={accounts.data} />}
+      </div>
+      {adding && <ConnectDialog accounts={accounts.data?.accounts ?? []} onClose={() => setAdding(false)} />}
     </>
   )
 }
 
-function ConnectDialog({ onClose }: { onClose: () => void }) {
+function ConnectDialog({ accounts, onClose }: { accounts: GitAccount[]; onClose: () => void }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const authz = useAuthz()
   const nodes = useNodes(authz.can('nodes.view'))
+  const [source, setSource] = useState<'account' | 'url'>(accounts.length > 0 ? 'account' : 'url')
+  const [account, setAccount] = useState(accounts[0]?.id ?? '')
+  const [picked, setPicked] = useState<RemoteRepo | undefined>()
+  const [autoDeploy, setAutoDeploy] = useState(true)
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
   const [touched, setTouched] = useState(false)
@@ -117,9 +139,10 @@ function ConnectDialog({ onClose }: { onClose: () => void }) {
   const [env, setEnv] = useState('')
   const [node, setNode] = useState('')
   const [created, setCreated] = useState<Repo | null>(null)
-  const id = touched ? name : nameFromURL(url)
-  const ssh = /^(git@|ssh:\/\/)/.test(url.trim())
-  const authUsed: RepoAuth = ssh ? 'ssh' : auth === 'ssh' ? 'none' : auth
+  const fromAccount = source === 'account' && accounts.length > 0
+  const id = touched ? name : fromAccount ? nameFromURL(picked?.fullName ?? '') : nameFromURL(url)
+  const ssh = !fromAccount && /^(git@|ssh:\/\/)/.test(url.trim())
+  const authUsed: RepoAuth = fromAccount ? 'account' : ssh ? 'ssh' : auth === 'ssh' ? 'none' : auth
   const create = useMutation({
     mutationFn: () => {
       const envMap: Record<string, string> = {}
@@ -127,32 +150,34 @@ function ConnectDialog({ onClose }: { onClose: () => void }) {
         const i = line.indexOf('=')
         if (i > 0) envMap[line.slice(0, i).trim()] = line.slice(i + 1)
       }
-      return api<{ repo: Repo; deploy?: Deploy }>('/repos', {
+      const common = {
+        id,
+        branch: branch.trim(),
+        kind,
+        path: path.trim(),
+        context: context.trim(),
+        port: Number(port) || 0,
+        healthPath: health.trim(),
+        env: envMap,
+        node,
+      }
+      return api<{ repo: Repo; deploy?: Deploy; hookNote?: string }>('/repos', {
         method: 'POST',
-        body: {
-          id,
-          url: url.trim(),
-          branch: branch.trim(),
-          auth: authUsed,
-          username: user.trim(),
-          secret: authUsed === 'token' ? token : '',
-          kind,
-          path: path.trim(),
-          context: context.trim(),
-          port: Number(port) || 0,
-          healthPath: health.trim(),
-          env: envMap,
-          node,
-        },
+        body: fromAccount
+          ? { ...common, auth: 'account', account, remote: picked?.fullName ?? '', autoDeploy }
+          : { ...common, url: url.trim(), auth: authUsed, username: user.trim(), secret: authUsed === 'token' ? token : '' },
       })
     },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: rk.all })
+      qc.invalidateQueries({ queryKey: rk.accounts })
       if (r.repo.publicKey) setCreated(r.repo)
       else navigate(`/repos/${encodeURIComponent(r.repo.id)}`)
     },
   })
-  const valid = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(id) && url.trim() !== '' && (authUsed !== 'token' || token !== '')
+  const valid =
+    /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(id) &&
+    (fromAccount ? !!picked : url.trim() !== '' && (authUsed !== 'token' || token !== ''))
 
   if (created) {
     return (
@@ -206,9 +231,41 @@ function ConnectDialog({ onClose }: { onClose: () => void }) {
             {errorMessage(create.error)}
           </Callout>
         )}
-        <Field label="Repository" hint="https:// address, or git@host:owner/repo.git for a private repository with a deploy key.">
-          <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/app" autoFocus />
-        </Field>
+        {accounts.length > 0 && (
+          <Segmented
+            label="Where the repository comes from"
+            value={source}
+            onChange={setSource}
+            options={[
+              { key: 'account', label: 'From an account' },
+              { key: 'url', label: 'By address' },
+            ]}
+          />
+        )}
+        {fromAccount ? (
+          <>
+            <RepoPicker
+              accounts={accounts}
+              account={account}
+              onAccount={(a) => {
+                setAccount(a)
+                setPicked(undefined)
+              }}
+              value={picked}
+              onPick={setPicked}
+            />
+            <Checkbox
+              checked={autoDeploy}
+              onChange={setAutoDeploy}
+              label="Deploy on every push"
+              description="The account adds the webhook to the repository. Nothing to copy."
+            />
+          </>
+        ) : (
+          <Field label="Repository" hint="https:// address, or git@host:owner/repo.git for a private repository with a deploy key.">
+            <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/owner/app" autoFocus />
+          </Field>
+        )}
         <div className="form-grid">
           <Field label="Name" hint="Becomes the project name.">
             <Input
@@ -221,10 +278,10 @@ function ConnectDialog({ onClose }: { onClose: () => void }) {
             />
           </Field>
           <Field label="Branch" optional hint="Default: the repository's default branch.">
-            <Input mono value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
+            <Input mono value={branch} onChange={(e) => setBranch(e.target.value)} placeholder={picked?.defaultBranch ?? 'main'} />
           </Field>
         </div>
-        {!ssh && (
+        {!ssh && !fromAccount && (
           <div className="form-grid">
             <Field label="Access">
               <Select value={auth === 'ssh' ? 'none' : auth} onChange={(e) => setAuth(e.target.value as RepoAuth)}>
