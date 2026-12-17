@@ -28,7 +28,7 @@ Click **Add GitLab, Gitea or Forgejo account**. Choose the host, enter its addre
 | Host | Token |
 |---|---|
 | GitLab | A personal access token with the `api` scope |
-| Gitea, Forgejo | An access token with `write:repository` and `read:user` |
+| Gitea, Forgejo | An access token with `write:repository`, `write:issue` (for preview comments) and `read:user`; add `read:organization` to list your organizations' repositories |
 
 The token is stored encrypted. Cloudify checks it right away. The address must use `https://`, except for a server on your own network: there plain `http://` works, but the token then travels unencrypted. Cloudify never sends the token to its own servers, link-local or cloud metadata addresses.
 

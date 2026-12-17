@@ -228,9 +228,8 @@ func (h *hostAPI) listRepos(ctx context.Context) ([]RemoteRepo, error) {
 				name = o.Name
 			}
 			if name != "" {
-				if err := list("/orgs/" + url.PathEscape(name) + "/repos"); err != nil {
-					return nil, err
-				}
+				// A token without read:organization lists the user's own repositories only.
+				_ = list("/orgs/" + url.PathEscape(name) + "/repos")
 			}
 		}
 	}

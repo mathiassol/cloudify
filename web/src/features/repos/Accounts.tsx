@@ -186,8 +186,8 @@ function ConnectGitHubDialog({ publicConsole, defaultOrg, defaultUrl, onClose }:
 
 const PROVIDERS: { key: Exclude<GitProvider, 'github'>; label: string; scopes: string; placeholder: string }[] = [
   { key: 'gitlab', label: 'GitLab', scopes: 'A personal access token with the api scope.', placeholder: 'https://gitlab.com' },
-  { key: 'forgejo', label: 'Forgejo', scopes: 'An access token with write:repository and read:user (repositories and webhooks).', placeholder: 'https://codeberg.org' },
-  { key: 'gitea', label: 'Gitea', scopes: 'An access token with write:repository and read:user (repositories and webhooks).', placeholder: 'https://gitea.example.com' },
+  { key: 'forgejo', label: 'Forgejo', scopes: 'An access token with write:repository, write:issue and read:user (read:organization to list organization repositories).', placeholder: 'https://codeberg.org' },
+  { key: 'gitea', label: 'Gitea', scopes: 'An access token with write:repository, write:issue and read:user (read:organization to list organization repositories).', placeholder: 'https://gitea.example.com' },
 ]
 
 function AddTokenAccountDialog({ publicConsole, onClose }: { publicConsole: boolean; onClose: () => void }) {

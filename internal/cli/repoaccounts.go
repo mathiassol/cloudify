@@ -64,8 +64,9 @@ webhooks to copy by hand.
 
 GitHub connects through a GitHub App that Cloudify creates for you in the console
 (cloudify repos accounts connect-github prints where). GitLab, Gitea and Forgejo use an
-access token: GitLab needs the api scope; Gitea and Forgejo need write:repository and
-read:user.`,
+access token: GitLab needs the api scope; Gitea and Forgejo need write:repository,
+write:issue (for preview comments) and read:user, plus read:organization to list your
+organizations' repositories.`,
 	}
 
 	cmd.AddCommand(&cobra.Command{
