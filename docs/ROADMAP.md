@@ -347,9 +347,9 @@ Progress:
 - Repository hardening (after 0.1.28): Dependabot alerts, malware alerts, grouped security and weekly version updates (.github/dependabot.yml); secret scanning with push protection; private vulnerability reporting; CodeQL (extended queries) on every push; actions pinned to commits with read-only tokens; rulesets protect main from force pushes and release tags from being moved or deleted. CodeQL's first run (112 alerts) led to fixes: a MySQL point-in-time backup could read or overwrite server files through change-log names; unchecked names in peer snapshot deletes, failed moves and log downloads; VM SSH host keys are now pinned. The rest were reviewed and dismissed with reasons. Released as v0.1.29 (with the updater fallback for GitHub's API limit) and installed on both servers. Both servers (Debian 13) were switched to gVisor 20260928; sandbox pods run on both again.
 - The documentation site is live at https://mathiassol.github.io/cloudify/; GitHub private vulnerability reporting is on. v0.1.30 added `cloudify dns add` (TXT, MX, CNAME, A, AAAA) and Add record on the DNS page.
 Still open from Phase 8 (placed here so they are not lost):
-- An external security review by an independent firm (needs the owner to commission one); the internal review above is the stand-in.
+- An external security review by an independent firm (needs the owner to commission one); the internal review above is the stand-in. A scope document for requesting quotes exists (Claude Docs: "Cloudify security review scope").
 - Secret scanning for generic patterns and validity checks need GitHub Secret Protection (paid); not enabled.
-- Run Cloudify on a real Raspberry Pi and other arm64 boards (verified only in emulation and on arm64 CI runners), and the soak test across real sites.
+- Run Cloudify on a real Raspberry Pi and other arm64 boards (verified only in emulation and on arm64 CI runners; the owner has no board for now), and the soak test across real sites.
 - Security follow-ups found in the review, not yet done:
   - Rotate the cluster CA and master key after removing a server (today the removed server is refused, but still holds the keys).
   - Pin peer certificates when dialing out too (today only incoming connections check the pin); servers on older versions have no pin until they update.
