@@ -240,6 +240,7 @@ for i in $(seq 1 30); do comments | jq -e --arg c "${F2:0:8}" '.[0].body | conta
 comments | jq -e --arg c "${F2:0:8}" 'length == 1 and (.[0].body | contains($c))' >/dev/null || fail "the comment was not updated in place"
 
 log "a pull request from a fork waits for approval"
+fj "$ALICE" PUT /repos/alice/app/collaborators/mallory '{"permission":"read"}' >/dev/null || fail "mallory may read alice/app" # a private repo: forks come from collaborators
 fj "$MALLORY" POST /repos/alice/app/forks '{}' >/dev/null || fail "fork"
 for i in $(seq 1 30); do fj "$MALLORY" GET /repos/mallory/app >/dev/null 2>&1 && break; sleep 2; done
 EVIL=$(put "$MALLORY" mallory/app main evil index.html "hello from a fork") || fail "commit in the fork"
