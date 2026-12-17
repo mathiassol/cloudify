@@ -11,7 +11,7 @@ import (
 // is sealed with the new key and accept the old key's signatures again, so no
 // server may switch to one.
 // ("-0" admits that release's pre-releases.)
-const KeyRotationSince = "0.1.31-0"
+const KeyRotationSince = "0.1.32-0"
 
 // Busy describes a running update ("" = none): a plan in progress, or a
 // server health-checking a new version or rolling back. Key rotations wait

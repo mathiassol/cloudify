@@ -15,9 +15,9 @@ func TestKeyRotationGuard(t *testing.T) {
 	}{
 		{"never rotated: downgrade allowed", false, "", map[string]string{"a": "0.1.20"}, ""},
 		{"rotation running: no plan", false, "a master key rotation to generation 2 is distributing", map[string]string{"a": "0.1.40"}, "update after it finishes"},
-		{"rotated: update to a newer release", true, "", map[string]string{"a": "0.1.31", "b": "0.2.0"}, ""},
-		{"rotated: pre-release of the first rotating release", true, "", map[string]string{"a": "0.1.31-rc.1"}, ""},
-		{"rotated: rollback to a release without rotation", true, "", map[string]string{"a": "0.1.31", "b": "0.1.30"}, "b would run 0.1.30"},
+		{"rotated: update to a newer release", true, "", map[string]string{"a": "0.1.32", "b": "0.2.0"}, ""},
+		{"rotated: pre-release of the first rotating release", true, "", map[string]string{"a": "0.1.32-rc.1"}, ""},
+		{"rotated: rollback to a release without rotation", true, "", map[string]string{"a": "0.1.32", "b": "0.1.31"}, "b would run 0.1.31"},
 		{"rotated: dev build", true, "", map[string]string{"a": "dev"}, "a would run dev"},
 	}
 	for _, c := range cases {
