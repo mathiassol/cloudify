@@ -30,8 +30,12 @@ func Build(c *core.Core, version string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{Format: 1, CreatedAt: time.Now().UTC(), FromNode: c.NodeID, Version: version,
-		MasterKey: c.Keys.Master(), CACert: caCert, CAKey: caKey, Docs: docs}
+	// Every generation, pending ones too (marked as such): during a rotation
+	// other servers may already seal with a generation this one has not made
+	// current yet, and the rebuilt cluster must open all of it.
+	ks := c.Keys.Export()
+	b := &Bundle{Format: FormatFor(ks), CreatedAt: time.Now().UTC(), FromNode: c.NodeID, Version: version,
+		MasterKey: c.Keys.Master(), Keys: &ks, CACert: caCert, CAKey: caKey, Docs: docs}
 	if raw, ok, _ := c.Store.GetRaw("settings", "cluster"); ok {
 		var s struct {
 			Name string `json:"name"`
@@ -60,7 +64,16 @@ func WriteKeys(b *Bundle, dataDir string) error {
 			return fmt.Errorf("%s already has cluster keys; restore into an empty data directory", keys)
 		}
 	}
-	if err := keyring.Save(filepath.Join(keys, "master.key"), b.MasterKey); err != nil {
+	if b.Keys != nil && len(b.Keys.Generations) > 0 {
+		// The rebuilt cluster has no rotation in progress: a pending
+		// generation is held for opening data only, and the transition is
+		// over (only the current generation verifies signatures).
+		ks := *b.Keys
+		ks.Pending, ks.MACFloor = 0, ks.Current
+		if err := keyring.WriteExport(keys, ks); err != nil {
+			return err
+		}
+	} else if err := keyring.Save(filepath.Join(keys, "master.key"), b.MasterKey); err != nil {
 		return err
 	}
 	return cluster.WriteCA(keys, b.CACert, b.CAKey)

@@ -66,6 +66,23 @@ func (m *Module) CreatePlan(ctx context.Context, target string, rollback bool, n
 		}
 		order = append(order, n.ID)
 	}
+	if m.KeyRotation != nil {
+		rotated, busy := m.KeyRotation()
+		versions := map[string]string{}
+		for _, id := range order {
+			name := id
+			if n, ok := m.nodes.Get(id); ok {
+				name = n.Name
+			}
+			versions[name] = target
+			if rollback {
+				versions[name] = infos[id].Previous
+			}
+		}
+		if err := keyRotationGuard(rotated, busy, versions); err != nil {
+			return nil, err
+		}
+	}
 	if len(order) == 0 {
 		if rollback {
 			return nil, errors.New("no server has a previous version to roll back to")

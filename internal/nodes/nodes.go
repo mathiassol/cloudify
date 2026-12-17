@@ -67,6 +67,26 @@ type Node struct {
 	// SHA-256 of its SubjectPublicKeyInfo): peers refuse a certificate for
 	// this node with another key. Empty on servers older than the pin.
 	CertKey string `json:"certKey,omitempty"`
+	// BoxKey is the public half (base64 X25519) of the server's keys/box.key:
+	// a rotated master key is sealed to it. Empty on servers older than key
+	// rotation, which blocks rotating.
+	BoxKey string `json:"boxKey,omitempty"`
+	// KeyGen is the newest master key generation the server holds (current or
+	// pending), KeyID that key's public fingerprint, KeyCurrent the
+	// generation it seals and signs with, and KeyResealed the last generation
+	// its own local values were re-sealed with (see cluster key rotation).
+	KeyGen      int    `json:"keyGen,omitempty"`
+	KeyID       string `json:"keyId,omitempty"`
+	KeyCurrent  int    `json:"keyCurrent,omitempty"`
+	KeyResealed int    `json:"keyResealed,omitempty"`
+}
+
+// KeyInfo is what a server publishes about its master key generations.
+type KeyInfo struct {
+	BoxKey  string
+	Gen     int
+	ID      string
+	Current int
 }
 
 // Features of this version (see Node.Features).
@@ -77,10 +97,12 @@ const (
 	FeatureUDPGateway  = "udp-gateway" // relays UDP endpoints for other servers
 	// FeaturePersonalNotify: delivers alerts to people's own channels.
 	FeaturePersonalNotify = "personal-notify"
+	// FeatureKeyRotation: holds master key generations (keys/box.key).
+	FeatureKeyRotation = "key-rotation"
 )
 
 // Features is what this build supports.
-var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify}
+var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify, FeatureKeyRotation}
 
 // Has reports whether the node's version supports a feature.
 func (n *Node) Has(f string) bool {
@@ -122,6 +144,8 @@ type Module struct {
 	PeerStatus func(id string) (bool, time.Time)
 	// CertKey returns this server's certificate key pin (cluster module).
 	CertKey func() string
+	// Keys reports this server's box key and key generations (cluster module).
+	Keys func() KeyInfo
 }
 
 // New returns the module.
@@ -192,6 +216,10 @@ func (m *Module) register(ctx context.Context) error {
 		if k := m.CertKey(); k != "" {
 			n.CertKey = k
 		}
+	}
+	if m.Keys != nil {
+		k := m.Keys()
+		n.BoxKey, n.KeyGen, n.KeyID, n.KeyCurrent = k.BoxKey, k.Gen, k.ID, k.Current
 	}
 	if m.c.Cfg.SubnetIndex > 0 {
 		n.SubnetIndex = m.c.Cfg.SubnetIndex

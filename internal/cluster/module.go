@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,9 +19,11 @@ import (
 	"github.com/mathiassol/cloudify/internal/api"
 	"github.com/mathiassol/cloudify/internal/core"
 	"github.com/mathiassol/cloudify/internal/edge"
+	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/store"
+	"github.com/mathiassol/cloudify/internal/updater"
 )
 
 // Module implements core.Module.
@@ -47,6 +50,14 @@ type Module struct {
 	bootSelf store.HLC
 	repaired map[string]bool
 
+	// box is this server's X25519 key: rotated master keys are sealed to it.
+	box *keyring.BoxKey
+	rot rotator
+	// UpdateBusy describes a running update ("" = none): no rotation starts
+	// meanwhile, since a server rolling back to a version without rotation
+	// could not use the new key (set from the updater module).
+	UpdateBusy func() string
+
 	server  *http.Server
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
@@ -57,7 +68,8 @@ type Module struct {
 // New returns the module.
 func New() *Module {
 	return &Module{sessions: map[string]map[*session]bool{}, dialing: map[string]bool{}, lastAddr: map[string]string{},
-		lastSync: map[string]time.Time{}, clients: map[string]*http.Client{}, repaired: map[string]bool{}}
+		lastSync: map[string]time.Time{}, clients: map[string]*http.Client{}, repaired: map[string]bool{},
+		rot: rotator{kick: make(chan struct{}, 1)}}
 }
 
 func (m *Module) Name() string { return "cluster" }
@@ -95,6 +107,17 @@ func (m *Module) Init(c *core.Core) error {
 	// Each server pins its own certificate key in its record (peerAllowed).
 	pin := pki.OwnKeyPin()
 	m.nodes.CertKey = func() string { return pin }
+	// Created on first start of this version: older servers have none.
+	box, err := keyring.LoadOrCreateBoxKey(filepath.Join(keys, "box.key"))
+	if err != nil {
+		return err
+	}
+	m.box = box
+	m.nodes.Keys = m.keyInfo
+	if um, ok := c.Module("updater").(*updater.Module); ok {
+		m.UpdateBusy = um.Busy
+		um.KeyRotation = m.Rotated
+	}
 	return nil
 }
 
@@ -115,8 +138,9 @@ func (m *Module) Start(ctx context.Context) error {
 		}()
 		m.log.Info("peer listener", "addr", ln.Addr().String())
 	}
-	m.wg.Add(1)
+	m.wg.Add(2)
 	go m.linkLoop(ctx)
+	go m.rotationLoop(ctx)
 	return nil
 }
 

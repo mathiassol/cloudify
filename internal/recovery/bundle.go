@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
@@ -26,17 +27,32 @@ const magic = "CLOUDIFY-RECOVERY-1\n"
 
 // Bundle is the decrypted content.
 type Bundle struct {
-	Format      int                 `json:"format"`
-	CreatedAt   time.Time           `json:"createdAt"`
-	ClusterName string              `json:"clusterName"`
-	FromNode    string              `json:"fromNode"`
-	Version     string              `json:"version"`
-	MasterKey   []byte              `json:"masterKey"`
-	CACert      []byte              `json:"caCert"`
-	CAKey       []byte              `json:"caKey"`
-	Docs        []store.ExportedDoc `json:"docs"`
+	Format      int       `json:"format"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ClusterName string    `json:"clusterName"`
+	FromNode    string    `json:"fromNode"`
+	Version     string    `json:"version"`
+	MasterKey   []byte    `json:"masterKey"` // the current generation
+	// Keys holds every master key generation (files from before key rotation
+	// have only MasterKey, which is then generation 1).
+	Keys   *keyring.Export     `json:"keys,omitempty"`
+	CACert []byte              `json:"caCert"`
+	CAKey  []byte              `json:"caKey"`
+	Docs   []store.ExportedDoc `json:"docs"`
 	// Servers the cluster had, so a restore can say what is gone.
 	Servers []Server `json:"servers"`
+}
+
+// FormatFor is the bundle format for a key set: 1 while the cluster has only
+// its original key (any version restores it), 2 once there are more
+// generations. Versions without key rotation refuse format 2 ("format 2 is
+// not supported by this version") instead of restoring the current key as
+// if it were the original one and failing to open everything else.
+func FormatFor(ks keyring.Export) int {
+	if len(ks.Generations) > 1 {
+		return 2
+	}
+	return 1
 }
 
 // Server is a member of the exported cluster.
@@ -48,17 +64,20 @@ type Server struct {
 // skip lists collections that describe servers or sessions of the old
 // cluster, not its configuration: they do not apply to the rebuilt one.
 var skip = map[string]bool{
-	"nodes":           true, // the old servers (listed in Bundle.Servers instead)
-	"join_tokens":     true,
-	"join_requests":   true,
-	"ssh_hosts":       true, // per-server scan results
-	"ssh_removals":    true,
-	"snapshots":       true, // archives lived on the old servers' disks
-	"pod_sessions":    true,
-	"notify_state":    true,
-	"update_progress": true, // per-server update state
-	"update_nodes":    true,
-	"device_codes":    true, // pending CLI logins
+	"nodes":                 true, // the old servers (listed in Bundle.Servers instead)
+	"join_tokens":           true,
+	"join_requests":         true,
+	"ssh_hosts":             true, // per-server scan results
+	"ssh_removals":          true,
+	"snapshots":             true, // archives lived on the old servers' disks
+	"pod_sessions":          true,
+	"notify_state":          true,
+	"update_progress":       true, // per-server update state
+	"update_nodes":          true,
+	"device_codes":          true, // pending CLI logins
+	"key_rotations":         true, // the old servers' rotation progress (Bundle.Keys holds the result)
+	"key_rotation_requests": true,
+	"key_deliveries":        true,
 }
 
 // Keep reports whether a collection belongs in a bundle.
@@ -147,7 +166,7 @@ func Open(data []byte, passphrase string) (*Bundle, error) {
 	if err := json.NewDecoder(io.LimitReader(zr, 1<<30)).Decode(&b); err != nil {
 		return nil, fmt.Errorf("recovery file content: %w", err)
 	}
-	if b.Format != 1 {
+	if b.Format != 1 && b.Format != 2 {
 		return nil, fmt.Errorf("recovery file format %d is not supported by this version", b.Format)
 	}
 	if len(b.MasterKey) == 0 || len(b.CACert) == 0 || len(b.CAKey) == 0 {

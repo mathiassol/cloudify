@@ -26,9 +26,11 @@ import (
 )
 
 // hostSigner derives a cluster-wide SSH host key from the master key so the
-// host key is identical on every node (no known_hosts churn).
+// host key is identical on every node (no known_hosts churn). It uses the
+// first key generation, so a key rotation does not change it (clients pin
+// it with StrictHostKeyChecking=accept-new; see docs/ROADMAP.md).
 func (m *Module) hostSigner() (ssh.Signer, error) {
-	seed := sha256.Sum256(append([]byte("cloudify/ssh-host/v1:"), m.c.Keys.Master()...))
+	seed := sha256.Sum256(append([]byte("cloudify/ssh-host/v1:"), m.c.Keys.Root()...))
 	return ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(seed[:]))
 }
 

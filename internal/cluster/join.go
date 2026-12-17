@@ -30,6 +30,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/auth"
 	"github.com/mathiassol/cloudify/internal/authz"
 	"github.com/mathiassol/cloudify/internal/hardware"
+	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/update"
 	"github.com/mathiassol/cloudify/internal/version"
@@ -79,6 +80,10 @@ type JoinRequest struct {
 	// Mesh identity (optional; older joiners omit it).
 	WGPublicKey   string   `json:"wgPublicKey,omitempty"`
 	MeshEndpoints []string `json:"meshEndpoints,omitempty"`
+	// KeyGenerations: the joiner understands master key generations (reads
+	// JoinBundle.Keys). Older joiners know one key only and are refused once
+	// the cluster's key was rotated: they could not open anything sealed since.
+	KeyGenerations bool `json:"keyGenerations,omitempty"`
 }
 
 // JoinBundle is the sealed reply.
@@ -87,10 +92,27 @@ type JoinBundle struct {
 	CACert      string     `json:"caCert"`
 	CAKey       string     `json:"caKey"`
 	NodeCert    string     `json:"nodeCert"`
-	MasterKey   string     `json:"masterKey"` // base64
+	MasterKey   string     `json:"masterKey"` // base64, the current generation
 	SubnetIndex int        `json:"subnetIndex"`
 	Peers       []PeerInfo `json:"peers"`
 	ConsoleHost string     `json:"consoleHost,omitempty"`
+	// Keys holds every master key generation (newer joiners), so a server
+	// joining after a rotation opens data sealed before it.
+	Keys *keyring.Export `json:"keys,omitempty"`
+}
+
+// SaveKeys writes the bundle's master key generations into a new server's
+// keys folder (generation 1 only, from MasterKey, when an older server sent
+// the bundle: it never rotated).
+func (b JoinBundle) SaveKeys(keysDir string) error {
+	if b.Keys != nil && len(b.Keys.Generations) > 0 {
+		return keyring.WriteExport(keysDir, *b.Keys)
+	}
+	mk, err := base64.StdEncoding.DecodeString(b.MasterKey)
+	if err != nil {
+		return err
+	}
+	return keyring.Save(filepath.Join(keysDir, "master.key"), mk)
 }
 
 // PeerInfo lists an existing node.
@@ -122,6 +144,8 @@ func (m *Module) Routes(r chi.Router) {
 				r.With(authz.Require("settings.manage", authz.Any)).Put("/cloudflare", api.Handler(m.edge.HandleSetCloudflare))
 			}
 			r.With(authz.Require(nodes.ActNodesManage, authz.Any)).Delete("/nodes/{id}", api.Handler(m.handleRemoveNode))
+			r.With(authz.Require(nodes.ActNodesView, authz.Any)).Get("/keys", api.Handler(m.handleKeyStatus))
+			r.Post("/rotate-keys", api.Handler(m.handleRotateKeys)) // owners only (checked inside)
 		})
 	})
 }
@@ -207,6 +231,9 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || len(boxRaw) != 32 {
 		return api.BadRequest("invalid box key")
 	}
+	if err := m.joinKeyGuard(req); err != nil {
+		return err
+	}
 	joinMu.Lock()
 	jt, err := m.validToken(req.Token)
 	if err != nil {
@@ -256,6 +283,10 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 	}
 	bundle := JoinBundle{NodeID: req.NodeID, CACert: string(m.pki.CAPEM), CAKey: string(m.pki.CAKeyPEM()), NodeCert: string(certPEM),
 		MasterKey: base64.StdEncoding.EncodeToString(m.c.Keys.Master()), SubnetIndex: subnet}
+	if req.KeyGenerations {
+		ks := m.c.Keys.Export()
+		bundle.Keys = &ks
+	}
 	for _, p := range m.nodes.List() {
 		if p.ID != req.NodeID {
 			bundle.Peers = append(bundle.Peers, PeerInfo{ID: p.ID, Name: p.Name, Addresses: p.Addresses,
@@ -309,20 +340,36 @@ func (m *Module) handleRemoveNode(w http.ResponseWriter, r *http.Request) error 
 	if id == m.c.NodeID {
 		return api.BadRequest("remove this node from another node")
 	}
+	n, err := m.RemoveNode(id)
+	if err != nil {
+		return err
+	}
+	m.c.Audit(r, "nodes.removed", "node:"+n.ID, map[string]any{"name": n.Name})
+	api.OK(w, map[string]any{"ok": true, "keyRotation": m.KeyStatus()})
+	return nil
+}
+
+// RemoveNode marks a server removed (the others refuse it from then on),
+// drops its links and asks for a master key rotation: the removed server
+// still holds the key, and the rotation makes its copy useless for anything
+// new (see rotation.go).
+func (m *Module) RemoveNode(id string) (nodes.Node, error) {
 	n, ok := m.nodes.Get(id)
 	if !ok {
-		return api.ErrNotFound
+		return n, api.ErrNotFound
 	}
 	if err := m.nodes.Collection().Patch(n.ID, map[string]any{"removed": true}); err != nil {
-		return err
+		return n, err
 	}
 	m.mu.Lock()
 	for s := range m.sessions[id] {
 		s.close()
 	}
 	m.mu.Unlock()
-	api.OK(w, map[string]any{"ok": true})
-	return nil
+	if err := m.RequestRotation("server " + n.Name + " was removed"); err != nil {
+		m.log.Warn("key rotation request", "err", err)
+	}
+	return n, nil
 }
 
 // ---- joining side ----
@@ -365,7 +412,7 @@ func Join(ctx context.Context, o JoinOptions) (*JoinResult, error) {
 	}
 	req := JoinRequest{Token: o.Token, NodeID: o.NodeID, Name: o.Name, PublicKey: base64.StdEncoding.EncodeToString(pub),
 		BoxKey: base64.StdEncoding.EncodeToString(boxPub[:]), Addresses: o.Addresses, Hardware: hardware.Detect(ctx),
-		WGPublicKey: o.WGPublicKey, MeshEndpoints: o.MeshEndpoints}
+		WGPublicKey: o.WGPublicKey, MeshEndpoints: o.MeshEndpoints, KeyGenerations: true}
 	body, _ := json.Marshal(req)
 	var lastErr error
 	try := func(url string, client *http.Client) (*JoinResult, error) {

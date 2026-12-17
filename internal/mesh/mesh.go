@@ -106,9 +106,13 @@ type Module struct {
 
 	priv, pub [32]byte
 	port      int
-	discoKey  []byte
-	bind      *magicBind
-	dev       *device.Device
+	// disco keys derived from the accepted master key generations (current
+	// first), re-derived when the keyring changes (key rotation).
+	dkMu    sync.Mutex
+	dkEpoch uint64
+	dkKeys  [][]byte
+	bind    *magicBind
+	dev     *device.Device
 
 	mu         sync.Mutex
 	peers      map[string]*peerState
@@ -147,10 +151,22 @@ func (m *Module) Init(c *core.Core) error {
 	}
 	m.priv = priv
 	curve25519.ScalarBaseMult(&m.pub, &m.priv)
-	m.discoKey = c.Keys.MAC([]byte("cloudify/mesh-disco/v1"))
 	m.nodes.AddressHook = m.addresses
 	m.nodes.MeshStatus = m.PathTo
 	return nil
+}
+
+// discoKeys returns the disco keys of every accepted master key generation,
+// the current one first: packets go out under the current key and are
+// accepted under any of them, so links stay up while servers switch to a
+// rotated key one by one.
+func (m *Module) discoKeys() [][]byte {
+	m.dkMu.Lock()
+	defer m.dkMu.Unlock()
+	if e := m.c.Keys.Epoch(); m.dkKeys == nil || e != m.dkEpoch {
+		m.dkKeys, m.dkEpoch = m.c.Keys.MACs([]byte("cloudify/mesh-disco/v1")), e
+	}
+	return m.dkKeys
 }
 
 // PublicKey returns this node's WireGuard public key (base64).
@@ -467,7 +483,7 @@ func (m *Module) probe(now time.Time) {
 		for _, ap := range targets {
 			tx := newTxID()
 			ps.pings[tx] = pending{addr: ap, at: now}
-			out = append(out, send{ap, disco{Type: discoPing, TxID: tx, Sender: m.c.NodeID}.marshal(m.discoKey)})
+			out = append(out, send{ap, disco{Type: discoPing, TxID: tx, Sender: m.c.NodeID}.marshal(m.discoKeys()[0])})
 		}
 		if !direct && ps.relayHost != "" && m.relays[ps.id] == nil {
 			needRelay = append(needRelay, ps.id)
@@ -493,7 +509,7 @@ func (m *Module) probe(now time.Time) {
 
 // onDisco implements engine.
 func (m *Module) onDisco(from netip.AddrPort, b []byte) {
-	d, err := parseDisco(b, m.discoKey)
+	d, err := parseDiscoAny(b, m.discoKeys())
 	if err != nil {
 		return
 	}
@@ -508,7 +524,7 @@ func (m *Module) onDisco(from netip.AddrPort, b []byte) {
 	case discoPing:
 		ps.addCand(from) // peer-reflexive: where its packets really come from
 		m.mu.Unlock()
-		_ = m.bind.writeTo(from, disco{Type: discoPong, TxID: d.TxID, Sender: m.c.NodeID, Observed: from}.marshal(m.discoKey))
+		_ = m.bind.writeTo(from, disco{Type: discoPong, TxID: d.TxID, Sender: m.c.NodeID, Observed: from}.marshal(m.discoKeys()[0]))
 		return
 	case discoPong:
 		p, ok := ps.pings[d.TxID]
