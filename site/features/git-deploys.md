@@ -4,11 +4,60 @@ Connect a Git repository and Cloudify clones it, builds it on one of your server
 
 It works with GitHub, GitLab, Gitea, Forgejo and any other Git server.
 
+## Connect an account
+
+Connect your Git host once. Then you pick repositories from a list, and Cloudify sets up the rest: it clones with the account, adds the webhook, reports commit statuses and posts each preview's address on its pull request. There is no deploy key or webhook to copy.
+
+Open **Git**. The **Accounts** panel is under the repositories.
+
+### GitHub
+
+1. Click **Connect GitHub**. To create the app in an organization, enter its name (you must be an owner). For GitHub Enterprise Server, enter its address under **GitHub Enterprise Server**.
+2. Click **Continue on GitHub**. GitHub shows the app Cloudify asks for. Click **Create GitHub App**.
+3. Back in Cloudify, click **Install on GitHub**. Choose the repositories Cloudify may deploy, then click **Install**.
+4. GitHub brings you back to the Git page. The account is listed under **Accounts**.
+
+Cloudify creates its own private GitHub App in your account. It may read code and metadata, set commit statuses and comment on pull requests. To add repositories later, click **Choose repositories** next to the account.
+
+GitHub sends pushes and pull requests to the console's public address. Without one, GitHub cannot reach your cluster: you can still pick repositories and deploy them with **Deploy now**, but pushes do not deploy by themselves. The console says so. Set a public address first if you want push to deploy.
+
+### GitLab, Gitea and Forgejo
+
+Click **Add GitLab, Gitea or Forgejo account**. Choose the host, enter its address and paste an access token:
+
+| Host | Token |
+|---|---|
+| GitLab | A personal access token with the `api` scope |
+| Gitea, Forgejo | An access token with `write:repository` and `read:user` |
+
+The token is stored encrypted. Cloudify checks it right away.
+
+The Git host calls Cloudify for pushes and pull requests. By default it uses the console's public address. If the console has none, or the Git host is on your own network, enter the address the Git host reaches Cloudify at under **Webhook address**, for example `http://192.168.1.10:7080`.
+
+With the CLI:
+
+```sh
+cloudify repos accounts add --provider gitlab --token-stdin < token.txt
+cloudify repos accounts add --provider forgejo --url https://codeberg.org
+cloudify repos accounts add --provider gitea --url http://git.lan:3000 --hook-url http://192.168.1.10:7080
+cloudify repos accounts ls
+cloudify repos accounts repos <account>     # the repositories it reaches
+cloudify repos accounts connect-github      # prints the console page to open
+```
+
+### Remove an account
+
+Click the trash icon next to it, or run `cloudify repos accounts rm <account>`. Disconnect the repositories added from it first. For GitHub, also delete the app on GitHub afterwards (Cloudify shows where).
+
 ## Connect a repository
 
 ### In the console
 
 Open **Git** and click **Connect repository**.
+
+With an account, choose **From an account**, pick the account and search for the repository. **Deploy on every push** is on by default. Cloudify adds the webhook to the repository for you.
+
+Otherwise choose **By address**:
 
 | Field | What to enter |
 |---|---|
@@ -28,6 +77,7 @@ Cloudify then builds and deploys the newest commit.
 ### With the CLI
 
 ```sh
+cloudify repos add --account <account> --repo me/web --port 3000 --auto-deploy
 cloudify repos add web https://github.com/me/web --port 3000
 cloudify repos add web https://github.com/me/web --port 3000 --health-path /health --follow
 cloudify repos add shop https://gitlab.com/me/shop --auth token --user oauth2 --env-var NODE_ENV=production
@@ -36,6 +86,7 @@ cloudify repos add stack git@github.com:me/stack.git --auth ssh --kind compose
 
 | Flag | Meaning |
 |---|---|
+| `--account`, `--repo` | Add `owner/name` from a connected account. The name defaults to the repository's |
 | `--branch` | Branch to deploy (default: the repository's default branch) |
 | `--auth` | `none` (public), `token` (reads the token from the prompt or stdin) or `ssh` (a deploy key) |
 | `--user` | Username for token auth (GitLab: `oauth2` or the token's name) |
@@ -94,7 +145,7 @@ cloudify repos cancel web <deploy>        # stop a queued or running deploy
 cloudify repos show web
 ```
 
-A deploy goes through `queued`, `cloning`, `building` and `deploying`, and ends `live`, `failed` or `cancelled`. An older live deploy becomes `superseded` when a newer one takes over.
+A deploy goes through `queued`, `cloning`, `building` and `deploying`, and ends `live`, `failed` or `cancelled`. An older live deploy becomes `superseded` when a newer one takes over. A pull request from a fork waits in `awaiting-approval` (see [Pull requests from forks](#pull-requests-from-forks)).
 
 ## Zero-downtime deploys
 
@@ -124,17 +175,18 @@ A rollback changes the code, not the data. If a deploy changed your database, re
 
 ## Push to deploy
 
-To deploy on every push to the branch:
+To deploy on every push to the branch, switch on **Deploy on every push** on the repository's page, under **Push to deploy and previews** (or `cloudify repos set web --auto-deploy on`).
 
-1. On the repository's page, under **Push to deploy and previews**, switch on **Deploy on every push** (or `cloudify repos set web --auto-deploy on`).
-2. Cloudify shows a webhook **URL** and **Secret** (also `cloudify repos hook web`).
-3. Add the webhook in your repository's settings on the Git host, with the push event. For previews, also send pull request (merge request) events.
+A repository added from an account is ready: the account set up the webhook. Otherwise add the webhook by hand:
+
+1. Cloudify shows a webhook **URL** and **Secret** (also `cloudify repos hook web`).
+2. Add the webhook in your repository's settings on the Git host, with the push event. For previews, also send pull request (merge request) events.
 
 The URL looks like `https://console.example.dev/api/v1/hooks/repos/web`. Cloudify checks the secret on every call: the signature from GitHub, Gitea and Forgejo, the token header from GitLab, or a `?secret=` in the URL for other hosts. The webhook needs a console that the Git host can reach.
 
 ### Commit statuses
 
-Cloudify marks each commit pending, success or failure on the Git host. Repositories connected with a token use that token. With a deploy key, add a token that may set commit statuses:
+Cloudify marks each commit pending, success or failure on the Git host. Repositories added from an account, or connected with a token, use those. With a deploy key, add a token that may set commit statuses:
 
 ```sh
 cloudify repos set web --status-token <token>
@@ -152,9 +204,17 @@ cloudify repos set web --previews on --preview-host "pr-{n}.web.example.dev"
 
 In the console: **Preview every pull request** and **Preview address**. The address must contain `{n}`, the pull request number, and use a domain set up in Cloudify. Each preview then gets an HTTPS endpoint, such as `https://pr-42.web.example.dev`, shown on its deploy. Without a preview address, previews still deploy but get no public address.
 
-::: warning
-Pull requests from forks are never deployed: their code would run with your repository's settings and secrets.
-:::
+For a repository added from an account, Cloudify also posts the preview's address as a comment on the pull request. Later pushes update that same comment.
+
+### Pull requests from forks
+
+A pull request from a fork never builds by itself: its code would run with your repository's settings and environment variables. Instead, its deploy waits in **Awaiting approval**.
+
+1. Look at the commit on the Git host.
+2. On the repository's page, click **Approve** next to the deploy (or `cloudify repos approve web <deploy>`).
+3. Cloudify builds exactly that commit and deploys the preview.
+
+Each new push to the pull request needs a new approval. An approved commit that has not started yet is cancelled when a newer one arrives. Approving needs the same permission as deploying.
 
 ## Change or disconnect
 
@@ -168,13 +228,13 @@ In the console, the repository's page has **Deploy now**, **Project** and **Disc
 
 ## Permissions
 
-Connecting a repository, deploying and rolling back need **Create pods** (`pods.create`). Seeing repositories and deploys needs **View pods**, and build logs need **Read logs**.
+Connecting a repository, deploying, rolling back and approving need **Create pods** (`pods.create`). Seeing repositories and deploys needs **View pods**, and build logs need **Read logs**.
+
+Accounts reach every repository they can, so connecting, listing and removing them needs **Create pods** on everything (`*`). Every change to an account is in the audit log.
 
 Deploys run with the permissions of the person who connected the repository, checked at the time of each deploy. If that person is removed or disabled, deploys stop until someone edits the repository to take it over.
 
 ## Not there yet
 
-- Connecting a GitHub, GitLab or Gitea account once and picking repositories from a list. Today you paste the address, and add the webhook and deploy key by hand.
-- The preview's address posted on the pull request.
-- Previews of pull requests from forks after someone approves them.
+- Signing in to GitLab, Gitea or Forgejo with OAuth instead of pasting an access token.
 - Zero-downtime deploys for apps and services with volumes: they restart in place.
