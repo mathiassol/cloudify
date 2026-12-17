@@ -410,7 +410,12 @@ func selfUpdateCmd() *cobra.Command {
 				return err
 			}
 			old := exe + ".old"
-			_ = os.Remove(old)
+			if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
+				// On Windows a cloudify still running from the previous update (a long
+				// `cloudify forward`, say) locks its .old file: step aside to a fresh name.
+				old = fmt.Sprintf("%s.old-%d", exe, time.Now().Unix())
+			}
+			removeStaleOld(exe)
 			if err := os.Rename(exe, old); err != nil { // Windows allows renaming a running exe
 				os.Remove(tmp)
 				return err
@@ -429,4 +434,13 @@ func selfUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&latest, "latest", false, "latest release instead of the cluster's version")
 	cmd.Flags().StringVar(&to, "version", "", "a specific version")
 	return cmd
+}
+
+// removeStaleOld deletes binaries left behind by earlier self-updates whose
+// process has since exited; ones still locked stay until the next update.
+func removeStaleOld(exe string) {
+	olds, _ := filepath.Glob(exe + ".old-*")
+	for _, f := range olds {
+		_ = os.Remove(f)
+	}
 }
