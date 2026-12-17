@@ -171,7 +171,7 @@ func (m *Module) handleJoinScript(w http.ResponseWriter, r *http.Request) {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "#!/bin/sh\n# Cloudify join script — adds this server to the cluster as an equal peer.\n")
 	fmt.Fprintf(&b, "CLOUDIFY_URL=%s\nCLOUDIFY_JOIN_TOKEN=%s\nCLOUDIFY_CA_FP=%s\nCLOUDIFY_PEERS=%s\n",
-		shellQuote(m.baseURL(r)), shellQuote(tok), shellQuote(m.pki.CAFingerprint()), shellQuote(strings.Join(peers, ",")))
+		shellQuote(m.consoleURL(r)), shellQuote(tok), shellQuote(m.pki.CAFingerprint()), shellQuote(strings.Join(peers, ",")))
 	// LAN-mode clusters (no Cloudflare) listen on all interfaces; joiners inherit it.
 	listen := ""
 	if h, _, err := net.SplitHostPort(m.c.Cfg.Listen); err == nil && h != "127.0.0.1" && h != "localhost" && h != "::1" {
@@ -431,7 +431,9 @@ func Join(ctx context.Context, o JoinOptions) (*JoinResult, error) {
 			}
 			lastErr = err
 		}
-		if o.URL != "" {
+		// Only over HTTPS: a plain-HTTP console (LAN mode) would show the
+		// token to anyone on the path, who could join in this server's place.
+		if strings.HasPrefix(o.URL, "https://") {
 			res, err := try(strings.TrimRight(o.URL, "/")+"/api/v1/cluster/join", &http.Client{Timeout: 30 * time.Second})
 			if err == nil {
 				return res, nil

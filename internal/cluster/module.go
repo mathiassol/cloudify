@@ -153,6 +153,8 @@ func (m *Module) PKI() *PKI { return m.pki }
 func (m *Module) peerHandler() http.Handler {
 	r := chi.NewRouter()
 	r.Post("/peer/join", api.Handler(m.handleJoin))
+	// LAN-mode join commands fetch their script here, pinned to this key.
+	r.Get("/join/{token}", m.handleJoinScript)
 	r.Group(func(r chi.Router) {
 		r.Use(m.requirePeer)
 		r.Get("/peer/sync", m.handleSync)

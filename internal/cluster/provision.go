@@ -121,11 +121,10 @@ func (m *Module) handleCreateToken(w http.ResponseWriter, r *http.Request) error
 	if err := m.tokens.Put(jt.ID, jt); err != nil {
 		return err
 	}
-	base := m.baseURL(r)
-	out := map[string]any{"token": tok, "id": jt.ID, "expiresAt": jt.ExpiresAt,
-		"command": fmt.Sprintf("curl -fsSL %s/join/%s | sudo bash", base, tok)}
+	url, pin := m.joinFetch(r, tok)
+	out := map[string]any{"token": tok, "id": jt.ID, "expiresAt": jt.ExpiresAt, "command": joinCommand(url, pin)}
 	if in.Script {
-		s := ProvisionScript(base, tok, name)
+		s := ProvisionScript(url, pin, name)
 		out["script"] = s
 		out["scriptLength"] = len(s)
 		m.c.Audit(r, "cluster.setup_script_create", name, map[string]any{"maxUses": in.MaxUses, "approval": in.RequireApproval, "expiresAt": jt.ExpiresAt})
@@ -284,7 +283,13 @@ func requestIP(r *http.Request) string { return api.ClientIP(r) }
 // ProvisionScript is the provider setup script: a POSIX sh script that
 // installs a one-shot first-boot service which waits for the network,
 // downloads the join installer (retrying) and joins the cluster.
-func ProvisionScript(base, token, name string) string {
+// ProvisionScript is the setup script for url (the join script's address);
+// pin, when set, is the key pin curl checks (LAN mode, see joinpin.go).
+func ProvisionScript(url, pin, name string) string {
+	pinLine := ""
+	if pin != "" {
+		pinLine = "(umask 077; echo " + shellQuote(pin) + " > /etc/cloudify/setup-pin)\n"
+	}
 	label := "your Cloudify cluster"
 	if name != "" {
 		label = strings.Join(strings.Fields(name), " ")
@@ -296,7 +301,7 @@ func ProvisionScript(base, token, name string) string {
 set -e
 mkdir -p /etc/cloudify /usr/local/sbin /etc/systemd/system/multi-user.target.wants
 (umask 077; echo %[2]s > /etc/cloudify/setup-url)
-cat > /usr/local/sbin/cloudify-setup <<'RUN'
+%[3]scat > /usr/local/sbin/cloudify-setup <<'RUN'
 #!/bin/sh
 # The log is for root only and never shows the setup URL's token.
 (umask 077; touch /var/log/cloudify-setup.log)
@@ -305,16 +310,19 @@ exec >>/var/log/cloudify-setup.log 2>&1
 echo "== $(date) Cloudify setup"
 [ -s /etc/cloudify/cloudifyd.json ] && { echo "already set up"; exit 0; }
 url=$(cat /etc/cloudify/setup-url)
+# LAN mode: the script comes from the cluster's peer port, pinned to its key.
+copt=""
+[ -s /etc/cloudify/setup-pin ] && copt="--pinnedpubkey sha256//$(cat /etc/cloudify/setup-pin) -k"
 shown="${url%%/join/*}/join/..."
 if ! command -v curl >/dev/null 2>&1; then
-  if command -v wget >/dev/null 2>&1; then
+  if [ -z "$copt" ] && command -v wget >/dev/null 2>&1; then
     until wget -q -O /root/cloudify-join.sh "$url"; do echo "waiting for $shown"; sleep 15; done
   fi
   [ -s /root/cloudify-join.sh ] || DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q curl || { apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q curl; }
 fi
-until [ -s /root/cloudify-join.sh ] || curl -fsS --retry 3 -o /root/cloudify-join.sh "$url"; do
+until [ -s /root/cloudify-join.sh ] || curl -fsS $copt --retry 3 -o /root/cloudify-join.sh "$url"; do
   # 410: the script was revoked, used up or expired. Retrying cannot help.
-  code=$(curl -s -o /dev/null -w '%%{http_code}' "$url" || true)
+  code=$(curl -s $copt -o /dev/null -w '%%{http_code}' "$url" || true)
   [ "$code" = 410 ] && { echo "this setup script is no longer valid; create a new one in the console"; systemctl disable cloudify-setup.service >/dev/null 2>&1; exit 0; }
   echo "waiting for $shown"; sleep 15
 done
@@ -324,7 +332,7 @@ if ! bash /root/cloudify-join.sh; then
   fi
   exit 1
 fi
-rm -f /etc/cloudify/setup-url /root/cloudify-join.sh
+rm -f /etc/cloudify/setup-url /etc/cloudify/setup-pin /root/cloudify-join.sh
 systemctl disable cloudify-setup.service >/dev/null 2>&1 || true
 sync
 echo "== $(date) done"
@@ -358,5 +366,5 @@ if [ -d /run/systemd/system ] && ! systemd-detect-virt -q --chroot 2>/dev/null &
   systemctl start --no-block cloudify-setup.service
 fi
 exit 0
-`, label, shellQuote(base+"/join/"+token))
+`, label, shellQuote(url), pinLine)
 }

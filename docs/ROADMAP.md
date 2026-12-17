@@ -353,7 +353,6 @@ Still open from Phase 8 (placed here so they are not lost):
 - Security follow-ups found in the review, not yet done:
   - Rotate the cluster CA and master key after removing a server (today the removed server is refused, but still holds the keys).
   - Pin peer certificates when dialing out too (today only incoming connections check the pin); servers on older versions have no pin until they update.
-  - Join over plain HTTP in LAN mode can be intercepted: encrypt the bundle to a key derived from the join token, and stop offering plain-HTTP join commands.
   - Single-use join tokens can be used once per server before replication catches up.
   - Provider setup scripts: consider approval on by default (their tokens are reusable and live in cloud metadata).
   - Tunnel endpoints with Cloudflare Access are reachable by sending their Host header straight to a public console port; check the `Cf-Access-Jwt-Assertion` header.

@@ -52,14 +52,27 @@ run() { "$@" >>"$LOG" 2>&1; }   # quiet, logged
 # a reboot during an earlier install, and flaky mirrors.
 APT_OPTS="-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 dpkg_ready() {
-  i=0
+  i=0 fixed=""
   while :; do
     if out=$(dpkg --configure -a --force-confdef --force-confold 2>&1); then
       [ -n "$out" ] && printf '%s\n' "$out" >>"$LOG"
       return 0
     fi
     printf '%s\n' "$out" >>"$LOG"
-    case "$out" in *lock*) ;; *) return 1 ;; esac
+    case "$out" in
+      *lock*) ;;
+      *)
+        # An upgrade cut off halfway leaves packages whose dependencies are
+        # at another version (e.g. dbus-daemon newer than libdbus): apt can
+        # finish it. Once; then report.
+        [ -n "$fixed" ] && return 1
+        fixed=1
+        # shellcheck disable=SC2086
+        run apt-get $APT_OPTS update -q || true
+        # shellcheck disable=SC2086
+        run apt-get $APT_OPTS -f install -y -q || true
+        continue ;;
+    esac
     i=$((i + 1)); [ "$i" -ge 60 ] && return 1
     [ "$i" = 1 ] && info "waiting for another package manager to finish (e.g. automatic updates)"
     sleep 10

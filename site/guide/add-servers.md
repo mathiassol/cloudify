@@ -31,12 +31,18 @@ You get a command like this:
 curl -fsSL https://console.example.dev/join/cfy_join_… | sudo bash
 ```
 
+On a cluster without Cloudflare (LAN mode) the command fetches its script from the server's peer port instead, pinned to that server's key, so nobody on the network can read or change it on the way:
+
+```sh
+curl -fsSL --pinnedpubkey 'sha256//…' -k https://192.168.1.10:7443/join/cfy_join_… | sudo bash
+```
+
 Run it on the new server as root. It runs the normal installer with the cluster's details filled in, so you see the same checks as on your first server. The server shows up on the **Nodes** page within a minute of finishing.
 
 The command works once and expires after an hour. Keep it private: anyone who runs it adds a server to your cluster.
 
 ::: details What happens during a join
-The new server creates its own keys and asks the cluster to join, first through the other servers' peer addresses, then through the console address. The cluster answers with its keys and certificates, encrypted to the new server's key, and the new server checks that the answer comes from your cluster's certificate authority before trusting it. Then it starts replicating the cluster's state.
+The new server creates its own keys and asks the cluster to join, first through the other servers' peer addresses, then through the console address (only when that is HTTPS: a plain-HTTP console would show the join token to anyone on the network). The cluster answers with its keys and certificates, encrypted to the new server's key, and the new server checks that the answer comes from your cluster's certificate authority before trusting it. Then it starts replicating the cluster's state.
 :::
 
 ## Add servers with a provider setup script
