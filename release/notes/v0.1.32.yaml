@@ -1,0 +1,31 @@
+priority: high
+security: true
+summary: Security release - removing a server now rotates the cluster's master key, so the removed server's copy is useless for anything new.
+notes: |
+  **Security**
+  - Removing a server (`cloudify nodes rm`) now rotates the cluster's master key. Before, a removed
+    server was refused by the others but still held the key, so whoever had its disk could forge
+    sign-in sessions and open encrypted values it got hold of later. The new key reaches every
+    remaining server (also ones that are offline at the time), takes over once all of them hold it,
+    and every stored secret is encrypted again with it.
+  - The owner can also rotate on demand: `cloudify system rotate-keys`, and
+    `cloudify system rotate-keys --status` to follow it.
+
+  **What you will notice after a rotation**
+  - Everyone is signed out of the console once. API tokens keep working.
+  - Updates and rollbacks to versions before 0.1.32 are refused, because they cannot read the new
+    keys. Recovery files made after a rotation need 0.1.32 or newer to restore.
+  - Credentials the removed server could read are encrypted again but not changed: replace
+    Cloudflare, registry and other tokens at their source if you do not trust that server.
+
+  Updating to 0.1.32 alone does not rotate anything and signs nobody out.
+
+  **CLI**
+  - `cloudify self-update` on Windows no longer fails with "Access is denied" when an older
+    cloudify (a long `cloudify forward`, say) is still running.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
+  extraDowntimeSeconds: 0
+  notes: "Pods keep running."

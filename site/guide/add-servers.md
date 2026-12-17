@@ -155,6 +155,8 @@ To take a server out of the cluster for good:
 
    This refuses a server that is still online. `--force` removes it anyway.
 
+   Removing a server rotates the cluster's master key, which signs everyone out once. See [Key rotation](/reference/security#key-rotation).
+
 Removing a server is CLI-only today. Pods that were still on it stay listed but cannot run until they are moved.
 
 To stop new pods landing on a server without moving existing ones, use **Stop scheduling new pods** in its menu, or `cloudify nodes cordon server2` (undo with `cloudify nodes uncordon server2`).

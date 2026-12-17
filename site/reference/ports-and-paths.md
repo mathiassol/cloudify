@@ -76,7 +76,7 @@ Everything else lives in `/var/lib/cloudify`:
 | Path | What |
 |---|---|
 | `state.db` | The cluster's replicated state (SQLite): users, pods, endpoints, settings, secrets (sealed). Every server has a full copy. |
-| `keys/` | The cluster CA (`ca.crt`, `ca.key`), this server's certificate (`node.crt`, `node.key`), the master key that seals secrets (`master.key`), the WireGuard key (`wg.key`) and other keys. |
+| `keys/` | The cluster CA (`ca.crt`, `ca.key`), this server's certificate (`node.crt`, `node.key`), the master key that seals secrets (`master.key`, and `master-<n>.key` for each newer generation after a [key rotation](/reference/security#key-rotation)), the key other servers use to send this one a new master key (`box.key`), the WireGuard key (`wg.key`) and other keys. |
 | `pods/<pod>/` | Each pod's files on this server: `volumes/<volume>/` for its volumes, and `vm/` with the disk of a VM pod. |
 | `images/` | OS images for VM pods. |
 | `snapshots/` | Snapshot archives, of this server's pods and copies of other servers' pods. |

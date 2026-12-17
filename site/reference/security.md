@@ -51,7 +51,34 @@ The console and your apps are served over HTTPS: through Cloudflare Tunnel, or w
 
 ## Servers that leave
 
-A server you remove can no longer talk to the others: each server records the key of its certificate when it joins, and the others refuse certificates for unknown or removed servers, or with another key. A removed server still holds the cluster's keys on its disk, so wipe it, and treat secrets it could read as known to whoever has its disk.
+A server you remove can no longer talk to the others: each server records the key of its certificate when it joins, and the others refuse certificates for unknown or removed servers, or with another key.
+
+### Key rotation
+
+Removing a server also **rotates the master key**, so the copy on the removed server's disk is useless for anything new:
+
+1. One server creates a new master key (a new *generation*) and sends it to every remaining server, encrypted to each server's own key. Servers that are offline pick it up when they come back.
+2. Once every remaining server holds it, the new key takes over. Everyone is signed out once, because sessions signed with the old key stop working. API tokens (the CLI's and automation's) keep working.
+3. Every stored secret is encrypted again with the new key.
+
+Older generations stay on the servers, so backups and old data still open. A server that joins later receives every generation.
+
+You can also rotate on demand, for example after a laptop with a recovery file was lost:
+
+```sh
+cloudify system rotate-keys            # start and wait until it finishes
+cloudify system rotate-keys --status   # generation, servers still missing the key, re-sealing
+```
+
+Only the owner can rotate. A rotation waits for every server, so a server that stays offline holds it up: bring it back or remove it.
+
+What rotation does **not** do:
+
+- It does not change the credentials a removed server could read before (secrets, Cloudflare and registry tokens). They are encrypted again, but whoever has that server's disk already knows them. Replace them at their source if you do not trust the removed server.
+- It does not rotate the cluster CA. A removed server could still create certificates, but the other servers refuse them because they check each server's recorded key.
+- The SSH gateway keeps its host key.
+
+After a rotation, updates and rollbacks to versions from before 0.1.32 are refused, because those versions cannot read the new keys. Wipe a removed server all the same.
 
 ## Signed releases and updates
 

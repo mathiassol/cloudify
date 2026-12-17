@@ -70,6 +70,28 @@ Flags:
 | `--no-wait` |  | start and return immediately |
 | `--node` |  | only these servers |
 
+## cloudify system rotate-keys
+
+Replace the cluster master key (done automatically when a server is removed)
+
+```sh
+cloudify system rotate-keys [flags]
+```
+
+```text
+Generates a new master key, hands it to every server and switches over once
+all of them hold it; then re-seals stored secrets with it. Everyone is signed
+out once (sessions signed with the old key stop working). Servers that are
+offline are waited for; servers on an older version must be updated first.
+```
+
+Flags:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--no-wait` |  | start and return immediately |
+| `--status` |  | only show the current state |
+
 ## cloudify system status
 
 Show versions, available updates and running updates
