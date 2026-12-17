@@ -69,6 +69,18 @@ dpkg_ready() {
         fixed=1
         # shellcheck disable=SC2086
         run apt-get $APT_OPTS update -q || true
+        # A package cut off while unpacking is left "half-installed" and apt
+        # refuses everything until it is reinstalled; when its archive is gone
+        # too, remove it (unless the system needs it to boot) so the install
+        # below puts it back.
+        for p in $(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 ~ /R/ {print $2}'); do
+          # shellcheck disable=SC2086
+          run apt-get $APT_OPTS install --reinstall -y -q "$p" && continue
+          case "$(dpkg-query -W -f='${Priority}' "$p" 2>/dev/null)" in
+            required|important) ;;
+            *) run dpkg --remove --force-remove-reinstreq "$p" || true ;;
+          esac
+        done
         # shellcheck disable=SC2086
         run apt-get $APT_OPTS -f install -y -q || true
         continue ;;
@@ -83,6 +95,13 @@ apt_get() { # apt_get <args>: retries, repairing dpkg in between
   # shellcheck disable=SC2086
   until run apt-get $APT_OPTS "$@"; do
     n=$((n + 1)); [ "$n" -ge 3 ] && return 1
+    # A reboot during "apt-get update" leaves half-written package lists
+    # ("Unable to parse package file", "package cache file is corrupted");
+    # they are only a download cache: fetch them again.
+    if [ "$1" = update ]; then
+      find /var/lib/apt/lists -maxdepth 1 -type f ! -name lock -delete 2>/dev/null || true
+      rm -f /var/cache/apt/*.bin
+    fi
     dpkg_ready || true
     # shellcheck disable=SC2086
     run apt-get $APT_OPTS -f install -y -q || true
