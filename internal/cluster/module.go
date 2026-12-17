@@ -23,6 +23,7 @@ import (
 	"github.com/mathiassol/cloudify/internal/nodes"
 	"github.com/mathiassol/cloudify/internal/pods"
 	"github.com/mathiassol/cloudify/internal/store"
+	"github.com/mathiassol/cloudify/internal/updater"
 )
 
 // Module implements core.Module.
@@ -52,6 +53,10 @@ type Module struct {
 	// box is this server's X25519 key: rotated master keys are sealed to it.
 	box *keyring.BoxKey
 	rot rotator
+	// UpdateBusy describes a running update ("" = none): no rotation starts
+	// meanwhile, since a server rolling back to a version without rotation
+	// could not use the new key (set from the updater module).
+	UpdateBusy func() string
 
 	server  *http.Server
 	cancel  context.CancelFunc
@@ -109,6 +114,10 @@ func (m *Module) Init(c *core.Core) error {
 	}
 	m.box = box
 	m.nodes.Keys = m.keyInfo
+	if um, ok := c.Module("updater").(*updater.Module); ok {
+		m.UpdateBusy = um.Busy
+		um.KeyRotation = m.Rotated
+	}
 	return nil
 }
 

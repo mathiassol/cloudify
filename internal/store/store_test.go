@@ -162,6 +162,61 @@ func TestSyncDelta(t *testing.T) {
 	}
 }
 
+// A background rewrite (re-seal after a key rotation) loses to a genuine
+// edit made concurrently on another server, in either arrival order, and
+// still replicates when nothing competes.
+func TestSwapFieldsLosesToConcurrentEdits(t *testing.T) {
+	a, b, c := mem(t, "a"), mem(t, "b"), mem(t, "c")
+	a.Put("secrets", "s1", map[string]any{"sealed": "v1", "name": "x"})
+	a.Put("secrets", "s2", map[string]any{"sealed": "w1"})
+	syncInto(t, b, a)
+	syncInto(t, c, a)
+	old := func(s *Store, id string) json.RawMessage {
+		raw, _, _ := s.GetRaw("secrets", id)
+		var d map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &d)
+		return d["sealed"]
+	}
+	// b rewrites both values; c edits s1 at the same moment.
+	n, err := b.SwapFields([]Swap{{Col: "secrets", ID: "s1", Field: "sealed", Old: old(b, "s1"), New: "v1-resealed"},
+		{Col: "secrets", ID: "s2", Field: "sealed", Old: old(b, "s2"), New: "w1-resealed"}})
+	if err != nil || n != 2 {
+		t.Fatalf("swap: %d %v", n, err)
+	}
+	// b's own clock did not move backwards: its next real write is newer.
+	c.Put("secrets", "s1", map[string]any{"sealed": "v2-by-user"})
+	syncInto(t, a, c)
+	syncInto(t, a, b)
+	syncInto(t, c, b)
+	syncInto(t, b, c)
+	for _, s := range []*Store{a, b, c} {
+		var d struct{ Sealed string }
+		raw, _, _ := s.GetRaw("secrets", "s1")
+		_ = json.Unmarshal(raw, &d)
+		if d.Sealed != "v2-by-user" {
+			t.Fatalf("%s: the rewrite beat a real edit: %q", s.nodeID, d.Sealed)
+		}
+		raw, _, _ = s.GetRaw("secrets", "s2")
+		_ = json.Unmarshal(raw, &d)
+		if d.Sealed != "w1-resealed" {
+			t.Fatalf("%s: the uncontested rewrite did not replicate: %q", s.nodeID, d.Sealed)
+		}
+	}
+	// Even an edit with exactly the rewrite's timestamp wins the tie.
+	h, _, _ := a.FieldHLC("secrets", "s2", "sealed")
+	if _, err := a.Apply([]Change{{Col: "secrets", ID: "s2", Field: "sealed", Value: json.RawMessage(`"tie"`), HLC: h, Origin: "zz"}}); err != nil {
+		t.Fatal(err)
+	}
+	if v := old(a, "s2"); string(v) != `"tie"` {
+		t.Fatalf("tie went to the rewrite: %s", v)
+	}
+	// A later real write on b itself still wins over its own rewrite.
+	b.Put("secrets", "s2", map[string]any{"sealed": "w2"})
+	if v := old(b, "s2"); string(v) != `"w2"` {
+		t.Fatalf("b's own edit lost: %s", v)
+	}
+}
+
 func TestConvergenceRandomized(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	nodes := []*Store{mem(t, "n1"), mem(t, "n2"), mem(t, "n3")}

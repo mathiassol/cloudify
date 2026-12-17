@@ -97,10 +97,12 @@ const (
 	FeatureUDPGateway  = "udp-gateway" // relays UDP endpoints for other servers
 	// FeaturePersonalNotify: delivers alerts to people's own channels.
 	FeaturePersonalNotify = "personal-notify"
+	// FeatureKeyRotation: holds master key generations (keys/box.key).
+	FeatureKeyRotation = "key-rotation"
 )
 
 // Features is what this build supports.
-var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify}
+var Features = []string{FeatureMoves, FeatureReplication, FeatureReplicas, FeatureUDPGateway, FeaturePersonalNotify, FeatureKeyRotation}
 
 // Has reports whether the node's version supports a feature.
 func (n *Node) Has(f string) bool {

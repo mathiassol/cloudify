@@ -117,6 +117,9 @@ type Module struct {
 	Systemd bool
 	// Channel is stable or beta.
 	Channel string
+	// KeyRotation reports whether the cluster's master key was rotated and
+	// describes a rotation in progress (set by the cluster module).
+	KeyRotation func() (rotated bool, busy string)
 
 	mu        sync.Mutex
 	releases  []update.Release

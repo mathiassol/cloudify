@@ -30,19 +30,11 @@ func Build(c *core.Core, version string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Every generation, so the rebuilt cluster opens values sealed with any
-	// of them. A rotation in progress is left out: the rebuilt cluster starts
-	// settled on the current generation (rotate again there if needed).
+	// Every generation, pending ones too (marked as such): during a rotation
+	// other servers may already seal with a generation this one has not made
+	// current yet, and the rebuilt cluster must open all of it.
 	ks := c.Keys.Export()
-	ks.Pending, ks.MACFloor = 0, ks.Current
-	held := ks.Generations[:0]
-	for _, g := range ks.Generations {
-		if g.Gen <= ks.Current {
-			held = append(held, g)
-		}
-	}
-	ks.Generations = held
-	b := &Bundle{Format: 1, CreatedAt: time.Now().UTC(), FromNode: c.NodeID, Version: version,
+	b := &Bundle{Format: FormatFor(ks), CreatedAt: time.Now().UTC(), FromNode: c.NodeID, Version: version,
 		MasterKey: c.Keys.Master(), Keys: &ks, CACert: caCert, CAKey: caKey, Docs: docs}
 	if raw, ok, _ := c.Store.GetRaw("settings", "cluster"); ok {
 		var s struct {
@@ -73,7 +65,12 @@ func WriteKeys(b *Bundle, dataDir string) error {
 		}
 	}
 	if b.Keys != nil && len(b.Keys.Generations) > 0 {
-		if err := keyring.WriteExport(keys, *b.Keys); err != nil {
+		// The rebuilt cluster has no rotation in progress: a pending
+		// generation is held for opening data only, and the transition is
+		// over (only the current generation verifies signatures).
+		ks := *b.Keys
+		ks.Pending, ks.MACFloor = 0, ks.Current
+		if err := keyring.WriteExport(keys, ks); err != nil {
 			return err
 		}
 	} else if err := keyring.Save(filepath.Join(keys, "master.key"), b.MasterKey); err != nil {

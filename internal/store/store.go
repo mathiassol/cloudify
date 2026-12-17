@@ -7,7 +7,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -201,37 +203,70 @@ func (s *Store) PatchLive(col, id string, fields map[string]any) (bool, error) {
 	return true, nil
 }
 
-// SwapField replaces one field of a live document with v only while it still
-// holds old (the exact stored JSON), and reports whether it did. Background
-// rewrites (re-sealing values after a key rotation) use it so they never
-// overwrite a value someone changed on this server in the meantime.
-func (s *Store) SwapField(col, id, field string, old json.RawMessage, v any) (bool, error) {
-	if field == DeletedField {
-		return false, errors.New("store: SwapField cannot change the tombstone")
+// Swap replaces one field of a live document while it still holds Old (the
+// exact stored JSON).
+type Swap struct {
+	Col, ID, Field string
+	Old            json.RawMessage
+	New            any
+}
+
+// SwapFields applies background rewrites that must never win over a real
+// edit (re-sealing values after a key rotation). Each swap happens only while
+// the field still holds Old on this server, and its write is timestamped just
+// after the value it replaces (old timestamp + 1), so any genuine edit made
+// anywhere after that value, even concurrently on another server, wins under
+// last-writer-wins. Those timestamps are below this server's clock, so they
+// are written under a fresh origin id, all in one transaction: replication
+// sends every change of an origin above the peer's version vector, and a new
+// origin starts at zero everywhere. It returns how many swaps were applied.
+func (s *Store) SwapFields(swaps []Swap) (int, error) {
+	if len(swaps) == 0 {
+		return 0, nil
 	}
-	nv, err := json.Marshal(v)
-	if err != nil {
-		return false, err
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return 0, err
 	}
+	// "!" sorts below every node id, so on an equal timestamp the real edit
+	// wins the tie too (After compares origins last).
+	origin := "!rewrite-" + s.nodeID + "-" + hex.EncodeToString(rnd[:])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var deleted int
-	if err := s.db.QueryRow(`SELECT deleted FROM docs WHERE col=? AND id=?`, col, id).Scan(&deleted); err != nil || deleted == 1 {
-		return false, nil
+	var changes []Change
+	for _, sw := range swaps {
+		if sw.Field == DeletedField {
+			return 0, errors.New("store: SwapFields cannot change the tombstone")
+		}
+		nv, err := json.Marshal(sw.New)
+		if err != nil {
+			return 0, err
+		}
+		var deleted int
+		if err := s.db.QueryRow(`SELECT deleted FROM docs WHERE col=? AND id=?`, sw.Col, sw.ID).Scan(&deleted); err != nil || deleted == 1 {
+			continue
+		}
+		var cur []byte
+		var h int64
+		if err := s.db.QueryRow(`SELECT value, hlc FROM fields WHERE col=? AND id=? AND field=?`, sw.Col, sw.ID, sw.Field).Scan(&cur, &h); err != nil {
+			continue
+		}
+		if !bytes.Equal(cur, sw.Old) {
+			continue
+		}
+		changes = append(changes, Change{Col: sw.Col, ID: sw.ID, Field: sw.Field, Value: nv, HLC: HLC(h) + 1, Origin: origin})
 	}
-	var cur []byte
-	if err := s.db.QueryRow(`SELECT value FROM fields WHERE col=? AND id=? AND field=?`, col, id, field).Scan(&cur); err != nil {
-		return false, nil
+	if len(changes) == 0 {
+		return 0, nil
 	}
-	if !bytes.Equal(cur, old) {
-		return false, nil
-	}
-	applied, err := s.applyLocked([]Change{{Col: col, ID: id, Field: field, Value: nv, HLC: s.clock.Now(), Origin: s.nodeID}})
+	// Per origin, replication needs changes in timestamp order.
+	sort.SliceStable(changes, func(i, j int) bool { return changes[i].HLC < changes[j].HLC })
+	applied, err := s.applyLocked(changes)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	s.publish(applied)
-	return true, nil
+	return len(applied), nil
 }
 
 // Doc with its collection, for export.

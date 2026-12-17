@@ -75,6 +75,7 @@ func (c *Core) ResealFields(ctx context.Context, shared bool, fields ...SealedFi
 		if err != nil {
 			return st, err
 		}
+		var swaps []store.Swap
 		for _, d := range docs {
 			if err := ctx.Err(); err != nil {
 				return st, err
@@ -93,17 +94,17 @@ func (c *Core) ResealFields(ctx context.Context, shared bool, fields ...SealedFi
 				st.Failed++
 				continue
 			}
-			if !changed {
-				continue
-			}
-			ok, err = c.Store.SwapField(f.Col, d.ID, f.Field, raw, next)
-			if err != nil {
-				return st, err
-			}
-			if ok {
-				st.Resealed++
+			if changed {
+				swaps = append(swaps, store.Swap{Col: f.Col, ID: d.ID, Field: f.Field, Old: raw, New: next})
 			}
 		}
+		// A value changed meanwhile is skipped here, and a real edit made
+		// anywhere wins over the rewrite (see store.SwapFields).
+		n, err := c.Store.SwapFields(swaps)
+		if err != nil {
+			return st, err
+		}
+		st.Resealed += n
 	}
 	return st, nil
 }

@@ -56,15 +56,13 @@ func TestResealFields(t *testing.T) {
 		t.Fatalf("local pass: %+v", s)
 	}
 
-	// SwapField never overwrites a value changed since it was read.
+	// SwapFields never overwrites a value changed since it was read.
 	raw, _, _ := st.GetRaw("things", "a")
 	var doc map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &doc)
 	_ = st.Put("things", "a", map[string]any{"secret": seal("changed", "thing:a")})
-	if ok, _ := st.SwapField("things", "a", "secret", doc["secret"], "stale"); ok {
-		t.Fatal("swap overwrote a newer value")
-	}
-	if ok, _ := st.SwapField("things", "c", "secret", json.RawMessage(`"x"`), "y"); ok {
-		t.Fatal("swap wrote a missing field")
+	if n, _ := st.SwapFields([]store.Swap{{Col: "things", ID: "a", Field: "secret", Old: doc["secret"], New: "stale"},
+		{Col: "things", ID: "c", Field: "secret", Old: json.RawMessage(`"x"`), New: "y"}}); n != 0 {
+		t.Fatal("swap overwrote a newer value or wrote a missing field")
 	}
 }

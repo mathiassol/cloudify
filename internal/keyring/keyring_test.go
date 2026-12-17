@@ -49,8 +49,8 @@ func TestGenerationsSealOpenAndMACTransition(t *testing.T) {
 	oldMAC := k.MAC([]byte("tok"))
 
 	next := Generate()
-	if err := k.AddPending(3, next); err == nil {
-		t.Fatal("skipping a generation was accepted")
+	if err := k.SetPending(2); err == nil {
+		t.Fatal("a generation that is not held became pending")
 	}
 	if err := k.AddPending(2, next); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestGenerationsSealOpenAndMACTransition(t *testing.T) {
 	if !k.Verify([]byte("tok"), oldMAC) || !k.Verify([]byte("tok"), k.MAC([]byte("tok"))) {
 		t.Fatal("transition must accept both generations")
 	}
-	if err := k.Settle(2); err != nil {
+	if err := k.SetFloor(2); err != nil {
 		t.Fatal(err)
 	}
 	if k.Verify([]byte("tok"), oldMAC) {
@@ -124,16 +124,78 @@ func TestGenerationsSealOpenAndMACTransition(t *testing.T) {
 	}
 }
 
-func TestPendingReplacedAndUnknownGeneration(t *testing.T) {
+// A generation number never changes its key; a restarted rotation takes a
+// higher number and the abandoned pending key no longer verifies MACs.
+func TestGenerationNeverReusedAndAbandonedPending(t *testing.T) {
 	k, _ := New(Generate())
-	a, b := Generate(), Generate()
-	_ = k.AddPending(2, a)
-	if err := k.AddPending(2, b); err != nil {
+	a, b, c := Generate(), Generate(), Generate()
+	if err := k.AddPending(2, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, id := k.Pending(); id != KeyID(b) {
-		t.Fatal("restarted rotation did not replace the pending key")
+	if err := k.Hold(2, b); err != ErrGenerationConflict {
+		t.Fatalf("another key for generation 2: %v", err)
 	}
+	if err := k.AddPending(2, b); err != ErrGenerationConflict {
+		t.Fatalf("another pending key for generation 2: %v", err)
+	}
+	if err := k.Hold(2, a); err != nil {
+		t.Fatalf("holding the same key again: %v", err)
+	}
+	ka, _ := New(a)
+	if !k.Verify([]byte("m"), ka.MAC([]byte("m"))) {
+		t.Fatal("pending key not accepted")
+	}
+	// Restart at generation 3: 2 is abandoned, held for Open only.
+	if err := k.AddPending(3, c); err != nil {
+		t.Fatal(err)
+	}
+	if k.Verify([]byte("m"), ka.MAC([]byte("m"))) {
+		t.Fatal("abandoned pending key still accepted for MACs")
+	}
+	if err := k.Promote(3); err != nil {
+		t.Fatal(err)
+	}
+	if k.Verify([]byte("m"), ka.MAC([]byte("m"))) {
+		t.Fatal("abandoned key accepted after the switch (it was never current here)")
+	}
+	if err := k.Promote(2); err == nil {
+		t.Fatal("went back to a lower generation")
+	}
+	if h, _ := k.Highest(); h != 3 {
+		t.Fatalf("highest %d", h)
+	}
+	// Data sealed with generation 2 elsewhere (a split cluster) still opens.
+	ka2, _ := New(Generate())
+	_ = ka2.AddPending(2, a)
+	_ = ka2.Promote(2)
+	s, _ := ka2.Seal([]byte("split"), nil)
+	if p, err := k.Open(s, nil); err != nil || string(p) != "split" {
+		t.Fatalf("held generation 2 does not open: %q %v", p, err)
+	}
+}
+
+// Any key change moves the epoch, so cached derived keys (mesh disco) follow.
+func TestEpochOnEveryChange(t *testing.T) {
+	k, _ := New(Generate())
+	steps := []func() error{
+		func() error { return k.Hold(2, Generate()) },
+		func() error { return k.SetPending(2) },
+		func() error { return k.AddPending(3, Generate()) },
+		func() error { return k.Promote(3) },
+		func() error { return k.SetFloor(3) },
+	}
+	for i, step := range steps {
+		e := k.Epoch()
+		if err := step(); err != nil {
+			t.Fatal(i, err)
+		}
+		if k.Epoch() == e {
+			t.Fatalf("step %d did not move the epoch", i)
+		}
+	}
+}
+
+func TestUnknownGeneration(t *testing.T) {
 	other, _ := New(Generate())
 	_ = other.AddPending(2, Generate())
 	_ = other.Promote(2)

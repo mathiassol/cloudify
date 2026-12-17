@@ -231,8 +231,8 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || len(boxRaw) != 32 {
 		return api.BadRequest("invalid box key")
 	}
-	if cur, _ := m.c.Keys.Current(); cur > 1 && !req.KeyGenerations {
-		return api.Conflict("this server runs an older Cloudify version than the cluster, which rotated its master key; install the cluster's version and join again")
+	if err := m.joinKeyGuard(req); err != nil {
+		return err
 	}
 	joinMu.Lock()
 	jt, err := m.validToken(req.Token)

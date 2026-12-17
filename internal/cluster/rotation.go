@@ -5,30 +5,36 @@ package cluster
 // A removed server is refused by the others, but it still holds the master
 // key: with it, it could sign session tokens and mesh packets, and open any
 // sealed value it gets hold of later. Rotating replaces the key everywhere
-// else, in four phases recorded in one replicated document (key_rotation/state):
+// else. Each rotation has its own generation number and its own replicated
+// document (key_rotations/<generation>) with one field per phase:
 //
-//  1. distributing: the coordinator generates generation N+1 and, for every
-//     server that is not removed, stores the key sealed to that server's box
-//     key (key_deliveries, nacl box SealAnonymous). Each server opens its own
-//     copy, keeps it as "pending" (Verify accepts it; nothing is sealed or
-//     signed with it yet) and reports in its node record that it holds it.
-//     A server that is offline catches up when it reconnects; the rotation
-//     waits for it. The removed server's copy is never written.
-//  2. switched: once every server holds N+1, the coordinator switches; each
-//     server makes N+1 current (seals and signs with it) and reports so.
-//     Verify accepts N and N+1 meanwhile, so nothing breaks while servers
-//     switch one by one.
-//  3. done: once every server uses N+1, generation N stops verifying anything
-//     (everyone signs in again once). It stays for opening old data.
-//  4. re-sealed: the coordinator re-seals every replicated sealed value with
-//     N+1 (core.Resealer), each server its own local ones.
+//  1. distributing: the coordinator generates the key and, for every server
+//     that is not removed, stores it sealed to that server's box key
+//     (key_deliveries, nacl box SealAnonymous). Each server opens its copy,
+//     keeps it as "pending" (Verify accepts it; nothing is sealed or signed
+//     with it) and reports in its node record that it holds it. Offline
+//     servers catch up when they reconnect; the rotation waits for them.
+//  2. switched: once every server holds the key, every server makes it
+//     current. Verify accepts the old and new generation meanwhile.
+//  3. done: once every server uses it, the old generation stops verifying
+//     anything (everyone signs in again once). It stays for opening old data.
+//  4. resealed: stored values are re-sealed with the new generation
+//     (core.Resealer): replicated ones by the coordinator, local ones by
+//     each server.
+//
+// Why this is safe without consensus: a server never holds two keys for one
+// generation number (keyring.Hold refuses), and the switch needs every server
+// to report holding the generation's key. So at most one key per number can
+// ever be switched to, even if two servers coordinate at once with stale
+// views. Restarts (a new request, a server removed after it got the key,
+// servers holding different keys after a race) always take a new number.
+// Phases are separate fields, so a later phase is never overwritten by an
+// earlier one (last-writer-wins applies per field), and the highest
+// generation with a document is the rotation everyone follows.
 //
 // The coordinator is the online server with the lowest id among those that
-// support rotation. Everything it does is idempotent, so another server can
-// take over after a crash, and a race between two coordinators resolves to one
-// rotation (the state is a single last-writer-wins field; servers follow
-// whatever it says, and a pending key is replaced freely because nothing was
-// ever sealed or signed with it).
+// support rotation. Every step is idempotent, so any server that becomes
+// coordinator carries on where the last one stopped.
 
 import (
 	"context"
@@ -39,6 +45,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,13 +62,26 @@ import (
 )
 
 const (
-	colKeyRotation = "key_rotation"
-	colKeyDelivery = "key_deliveries"
+	colRotations = "key_rotations"
+	colRequests  = "key_rotation_requests"
+	colDelivery  = "key_deliveries"
 
 	phaseDistributing = "distributing"
 	phaseSwitched     = "switched"
 	phaseDone         = "done"
+	phaseResealed     = "resealed"
 )
+
+var phaseOrder = []string{phaseDistributing, phaseSwitched, phaseDone, phaseResealed}
+
+func rankOf(phase string) int {
+	for i, p := range phaseOrder {
+		if p == phase {
+			return i + 1
+		}
+	}
+	return 0
+}
 
 // RotationSettle is how long the coordinator waits, after it first sees a
 // rotation in its current form with every server holding the key, before it
@@ -71,29 +91,40 @@ var RotationSettle = 3 * time.Second
 // RotationTick is how often servers look at the rotation without a change.
 var RotationTick = 5 * time.Second
 
-// rotationState is the replicated progress. It is stored as one field: fields
-// are separate last-writer-wins registers, and two rotations must never mix.
-type rotationState struct {
-	Gen        int              `json:"gen"`
-	KeyID      string           `json:"keyId"`
-	Phase      string           `json:"phase"`
-	Request    string           `json:"request,omitempty"` // the request it serves
-	Reason     string           `json:"reason,omitempty"`
-	StartedAt  time.Time        `json:"startedAt"`
-	StartedBy  string           `json:"startedBy"`
-	SwitchedAt time.Time        `json:"switchedAt,omitzero"`
-	DoneAt     time.Time        `json:"doneAt,omitzero"`
-	DoneBy     string           `json:"doneBy,omitempty"`
-	Resealed   bool             `json:"resealed,omitempty"`
-	ResealedAt time.Time        `json:"resealedAt,omitzero"`
-	Reseal     core.ResealStats `json:"reseal"`
+// phaseRec is one phase of one generation's rotation (a field of its document).
+type phaseRec struct {
+	KeyID string    `json:"keyId"`
+	At    time.Time `json:"at"`
+	By    string    `json:"by"`
+	// distributing: the MAC floor while switching (the generation the cluster
+	// used before), why, and which requests it serves.
+	Floor    int      `json:"floor,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Requests []string `json:"requests,omitempty"`
+	// resealed
+	Reseal *core.ResealStats `json:"reseal,omitempty"`
 }
 
-func (s rotationState) finished() bool { return s.Phase == phaseDone && s.Resealed }
+// rotationState is the rotation everyone follows: the highest generation with
+// a document, at the highest phase recorded for it.
+type rotationState struct {
+	Gen      int
+	KeyID    string // from the highest phase: that is the key it applies to
+	Phase    string
+	Floor    int
+	Reason   string
+	Requests []string
+	Started  time.Time
+	Finished time.Time
+	Reseal   core.ResealStats
+}
+
+func (s rotationState) rank() int      { return rankOf(s.Phase) }
+func (s rotationState) finished() bool { return s.Phase == phaseResealed }
 
 // rotationRequest asks for a rotation (a server was removed, or an owner
-// asked). A new request during distribution restarts it with a fresh key: the
-// server removed since may have received the pending one.
+// asked). Each is its own document, so close requests never overwrite each
+// other; a rotation lists the requests it serves.
 type rotationRequest struct {
 	ID     string    `json:"id"`
 	At     time.Time `json:"at"`
@@ -101,7 +132,7 @@ type rotationRequest struct {
 	Reason string    `json:"reason"`
 }
 
-// keyDelivery is a new key generation sealed to one server's box key.
+// keyDelivery is one key generation sealed to one server's box key.
 type keyDelivery struct {
 	Gen    int       `json:"gen"`
 	KeyID  string    `json:"keyId"`
@@ -118,6 +149,8 @@ type deliveryPayload struct {
 	Key   []byte `json:"key"`
 }
 
+func genDocID(g int) string { return fmt.Sprintf("%08d", g) }
+
 func deliveryID(gen int, kid, node string) string { return fmt.Sprintf("%d.%s.%s", gen, kid, node) }
 
 type rotator struct {
@@ -129,7 +162,7 @@ type rotator struct {
 
 	infoMu   sync.Mutex
 	note     string // why the coordinator waits
-	conflict string // this server's key disagrees with the cluster's
+	conflict string // this server's keys disagree with the cluster's
 }
 
 func (m *Module) setNote(s string) {
@@ -144,19 +177,18 @@ func (m *Module) setConflict(s string) {
 	m.rot.conflict = s
 	m.rot.infoMu.Unlock()
 	if changed && s != "" {
-		m.log.Error("master key rotation", "problem", s)
+		m.log.Warn("master key rotation", "problem", s)
 	}
 }
 
-// keyInfo is what this server publishes in its node record.
+// keyInfo is what this server publishes in its node record: its highest held
+// generation (and that key's id) and its current one.
 func (m *Module) keyInfo() nodes.KeyInfo {
-	cur, id := m.c.Keys.Current()
-	ki := nodes.KeyInfo{Gen: cur, ID: id, Current: cur}
+	cur, _ := m.c.Keys.Current()
+	h, hid := m.c.Keys.Highest()
+	ki := nodes.KeyInfo{Gen: h, ID: hid, Current: cur}
 	if m.box != nil {
 		ki.BoxKey = base64.StdEncoding.EncodeToString(m.box.Public[:])
-	}
-	if pg, pid := m.c.Keys.Pending(); pg != 0 {
-		ki.Gen, ki.ID = pg, pid
 	}
 	return ki
 }
@@ -183,7 +215,7 @@ func (m *Module) rotationLoop(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if c.Col != colKeyRotation && c.Col != colKeyDelivery && c.Col != "nodes" {
+			if c.Col != colRotations && c.Col != colRequests && c.Col != colDelivery && c.Col != "nodes" {
 				continue
 			}
 		drain:
@@ -200,37 +232,76 @@ func (m *Module) rotationLoop(ctx context.Context) {
 	}
 }
 
-func (m *Module) loadRotation() (rotationState, bool) {
-	var d struct {
-		S *rotationState `json:"s"`
+// loadRotation returns the rotation to follow and, per generation, the key id
+// its highest recorded phase applies to.
+func (m *Module) loadRotation() (rotationState, bool, map[int]string) {
+	auth := map[int]string{}
+	docs, _ := m.c.Store.ListRaw(colRotations)
+	var st rotationState
+	for _, d := range docs {
+		g, err := strconv.Atoi(d.ID)
+		if err != nil || g < 2 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(d.JSON, &fields) != nil {
+			continue
+		}
+		var s rotationState
+		for _, p := range phaseOrder {
+			var r phaseRec
+			raw, ok := fields[p]
+			if !ok || json.Unmarshal(raw, &r) != nil || r.KeyID == "" {
+				continue
+			}
+			s.Gen, s.KeyID, s.Phase = g, r.KeyID, p
+			switch p {
+			case phaseDistributing:
+				s.Floor, s.Reason, s.Requests, s.Started = r.Floor, r.Reason, r.Requests, r.At
+			case phaseResealed:
+				s.Finished = r.At
+				if r.Reseal != nil {
+					s.Reseal = *r.Reseal
+				}
+			}
+		}
+		if s.Gen == 0 {
+			continue
+		}
+		auth[g] = s.KeyID
+		if s.Gen > st.Gen {
+			st = s
+		}
 	}
-	raw, ok, _ := m.c.Store.GetRaw(colKeyRotation, "state")
-	if !ok || json.Unmarshal(raw, &d) != nil || d.S == nil || d.S.Gen < 2 {
-		return rotationState{}, false
-	}
-	return *d.S, true
+	return st, st.Gen > 0, auth
 }
 
-func (m *Module) saveRotation(st rotationState) error {
-	return m.c.Store.Put(colKeyRotation, "state", map[string]any{"s": st})
+func (m *Module) savePhase(gen int, phase string, r phaseRec) error {
+	return m.c.Store.Put(colRotations, genDocID(gen), map[string]any{phase: r})
 }
 
-func (m *Module) loadRequest() (rotationRequest, bool) {
-	var d struct {
-		R *rotationRequest `json:"r"`
+// pendingRequests lists requests the followed rotation does not serve.
+func (m *Module) pendingRequests(st rotationState) []rotationRequest {
+	served := map[string]bool{}
+	for _, id := range st.Requests {
+		served[id] = true
 	}
-	raw, ok, _ := m.c.Store.GetRaw(colKeyRotation, "request")
-	if !ok || json.Unmarshal(raw, &d) != nil || d.R == nil || d.R.ID == "" {
-		return rotationRequest{}, false
+	l, _ := store.NewCollection[rotationRequest](m.c.Store, colRequests).List()
+	var out []rotationRequest
+	for _, r := range l {
+		if r.ID != "" && !served[r.ID] {
+			out = append(out, r)
+		}
 	}
-	return *d.R, true
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out
 }
 
 // RequestRotation asks for a master key rotation. The coordinator starts it
-// as soon as every server supports rotation.
+// as soon as every server supports rotation and no update is running.
 func (m *Module) RequestRotation(reason string) error {
 	req := rotationRequest{ID: ids.New(), At: time.Now().UTC(), By: m.c.NodeID, Reason: reason}
-	if err := m.c.Store.Put(colKeyRotation, "request", map[string]any{"r": req}); err != nil {
+	if err := store.NewCollection[rotationRequest](m.c.Store, colRequests).Put(req.ID, req); err != nil {
 		return err
 	}
 	m.log.Info("master key rotation requested", "reason", reason)
@@ -238,81 +309,115 @@ func (m *Module) RequestRotation(reason string) error {
 	return nil
 }
 
+// Rotated reports whether the cluster's master key was ever rotated (servers
+// on versions without rotation cannot open what is sealed since), and
+// describes an unfinished rotation (busy) or "".
+func (m *Module) Rotated() (rotated bool, busy string) {
+	st, has, _ := m.loadRotation()
+	h, _ := m.c.Keys.Highest()
+	rotated = has || h > 1
+	if has && !st.finished() {
+		busy = fmt.Sprintf("a master key rotation to generation %d is %s", st.Gen, st.Phase)
+	}
+	if p, _ := m.c.Keys.Pending(); p > 0 && busy == "" {
+		busy = fmt.Sprintf("this server holds a pending master key generation %d", p)
+	}
+	return rotated, busy
+}
+
 func (m *Module) rotationTick(ctx context.Context) {
 	m.rot.mu.Lock()
 	defer m.rot.mu.Unlock()
-	st, has := m.loadRotation()
+	st, has, auth := m.loadRotation()
 	if has {
-		m.followRotation(st)
+		m.followRotation(st, auth)
 	}
 	m.syncKeyRecord()
 	if has {
 		m.resealLocal(ctx, st)
 	}
 	if m.isKeyCoordinator() {
-		m.coordinateRotation(ctx, st, has)
+		m.coordinateRotation(ctx, st, has, auth)
 	} else {
 		m.setNote("")
 	}
 }
 
-// followRotation brings this server's keyring in line with the state.
-func (m *Module) followRotation(st rotationState) {
+// followRotation brings this server's keyring in line with the rotation.
+func (m *Module) followRotation(st rotationState, auth map[int]string) {
 	keys := m.c.Keys
-	cur, curID := keys.Current()
 	m.setConflict("")
+	m.openDeliveries(auth)
+	cur, curID := keys.Current()
 	switch {
-	case st.Gen == cur+1:
-		// A rotation past cur exists, so the one to cur finished everywhere.
-		_ = keys.Settle(cur)
-		if pg, pid := keys.Pending(); pg != st.Gen || pid != st.KeyID {
-			key, err := m.openDelivery(st.Gen, st.KeyID)
-			if err != nil {
-				if !errors.Is(err, errNotDelivered) {
+	case st.Gen > cur:
+		_ = keys.SetFloor(st.Floor)
+		_, id, held := keys.Key(st.Gen)
+		switch {
+		case held && id == st.KeyID:
+			if err := keys.SetPending(st.Gen); err != nil {
+				m.setConflict(err.Error())
+				return
+			}
+			if st.rank() >= rankOf(phaseSwitched) {
+				if err := keys.Promote(st.Gen); err != nil {
 					m.setConflict(err.Error())
+					return
 				}
-				return
+				m.log.Info("now sealing and signing with the new master key", "generation", st.Gen)
 			}
-			if err := keys.AddPending(st.Gen, key); err != nil {
-				m.setConflict(err.Error())
-				return
-			}
-			m.log.Info("received the new master key", "generation", st.Gen)
+		case held && st.rank() >= rankOf(phaseSwitched):
+			m.setConflict(fmt.Sprintf("this server holds a different key for generation %d than the one the cluster switched to; rotate again (the cluster then moves past it)", st.Gen))
+		case !held && st.rank() >= rankOf(phaseSwitched):
+			m.setConflict(fmt.Sprintf("this server lacks the key of generation %d that the cluster switched to; the coordinator delivers it", st.Gen))
 		}
-		if st.Phase != phaseDistributing {
-			if err := keys.Promote(st.Gen); err != nil {
-				m.setConflict(err.Error())
-				return
-			}
-			m.log.Info("now sealing and signing with the new master key", "generation", st.Gen)
+	case st.Gen == cur:
+		if curID != st.KeyID {
+			m.setConflict(fmt.Sprintf("this server uses a different key for generation %d than the cluster's rotation", cur))
+			return
 		}
-	case st.Gen == cur && st.KeyID != curID:
-		m.setConflict(fmt.Sprintf("this server uses another key for generation %d than the cluster's rotation; rotate again once every server is online", cur))
-	case st.Gen == cur && st.Phase == phaseDone:
-		_ = keys.Settle(cur)
-	case st.Gen > cur+1:
-		m.setConflict(fmt.Sprintf("this server holds key generation %d but the cluster is at %d; it missed a rotation (remove it and join it again)", cur, st.Gen))
+		if st.rank() >= rankOf(phaseDone) {
+			_ = keys.SetFloor(cur)
+		}
+	default:
+		m.setConflict(fmt.Sprintf("this server uses key generation %d, newer than the cluster's rotation records (%d)", cur, st.Gen))
 	}
 }
 
-var errNotDelivered = errors.New("the new key has not reached this server yet")
-
-func (m *Module) openDelivery(gen int, kid string) ([]byte, error) {
-	d, ok, err := store.NewCollection[keyDelivery](m.c.Store, colKeyDelivery).Get(deliveryID(gen, kid, m.c.NodeID))
-	if err != nil || !ok {
-		return nil, errNotDelivered
+// openDeliveries holds every generation delivered to this server that it
+// lacks, as long as it is the key that generation's rotation records name.
+func (m *Module) openDeliveries(auth map[int]string) {
+	l, _ := store.NewCollection[keyDelivery](m.c.Store, colDelivery).FindBy("node", m.c.NodeID)
+	held := m.c.Keys.Held()
+	for _, d := range l {
+		if _, ok := held[d.Gen]; ok || auth[d.Gen] != d.KeyID {
+			continue
+		}
+		key, err := m.openDelivery(d)
+		if err != nil {
+			continue // sealed to an older box key: the coordinator re-delivers
+		}
+		if err := m.c.Keys.Hold(d.Gen, key); err != nil {
+			m.setConflict(err.Error())
+			continue
+		}
+		held[d.Gen] = d.KeyID
+		m.log.Info("received a master key generation", "generation", d.Gen)
 	}
+}
+
+func (m *Module) openDelivery(d keyDelivery) ([]byte, error) {
 	sealed, err := base64.StdEncoding.DecodeString(d.Sealed)
 	if err != nil {
-		return nil, errors.New("the new key delivered to this server is damaged")
+		return nil, err
 	}
 	plain, ok := box.OpenAnonymous(nil, sealed, &m.box.Public, &m.box.Private)
 	if !ok {
-		return nil, errNotDelivered // sealed to an older box key: the coordinator re-delivers
+		return nil, errors.New("not sealed to this server's box key")
 	}
 	var p deliveryPayload
-	if err := json.Unmarshal(plain, &p); err != nil || p.Gen != gen || p.KeyID != kid || keyring.KeyID(p.Key) != kid {
-		return nil, errors.New("the new key delivered to this server does not match the rotation")
+	if err := json.Unmarshal(plain, &p); err != nil || p.Gen != d.Gen || p.KeyID != d.KeyID || keyring.KeyID(p.Key) != d.KeyID {
+		return nil, errors.New("the delivered key does not match its record")
 	}
 	return p.Key, nil
 }
@@ -331,18 +436,7 @@ func (m *Module) deliver(n nodes.Node, gen int, kid string, key []byte) error {
 	}
 	d := keyDelivery{Gen: gen, KeyID: kid, Node: n.ID, BoxKey: n.BoxKey, Sealed: base64.StdEncoding.EncodeToString(sealed),
 		By: m.c.NodeID, At: time.Now().UTC()}
-	return store.NewCollection[keyDelivery](m.c.Store, colKeyDelivery).Put(deliveryID(gen, kid, n.ID), d)
-}
-
-// pruneDeliveries deletes deliveries keep refuses (old or abandoned keys).
-func (m *Module) pruneDeliveries(keep func(keyDelivery) bool) {
-	col := store.NewCollection[keyDelivery](m.c.Store, colKeyDelivery)
-	l, _ := col.List()
-	for _, d := range l {
-		if !keep(d) {
-			_ = col.Delete(deliveryID(d.Gen, d.KeyID, d.Node))
-		}
-	}
+	return store.NewCollection[keyDelivery](m.c.Store, colDelivery).Put(deliveryID(gen, kid, n.ID), d)
 }
 
 // syncKeyRecord publishes this server's box key and generations.
@@ -390,7 +484,7 @@ func (m *Module) reseal(ctx context.Context, shared bool) (core.ResealStats, err
 // resealLocal re-seals this server's local values once the rotation is done.
 func (m *Module) resealLocal(ctx context.Context, st rotationState) {
 	cur, _ := m.c.Keys.Current()
-	if st.Phase != phaseDone || st.Gen != cur {
+	if st.rank() < rankOf(phaseDone) || st.Gen != cur {
 		return
 	}
 	self, ok := m.nodes.Get(m.c.NodeID)
@@ -444,35 +538,73 @@ func holds(n nodes.Node, st rotationState) bool { return n.KeyGen == st.Gen && n
 
 func switchedTo(n nodes.Node, st rotationState) bool { return holds(n, st) && n.KeyCurrent == st.Gen }
 
-func (m *Module) coordinateRotation(ctx context.Context, st rotationState, has bool) {
+// startBlocker says why a rotation cannot start now ("" = it can).
+func (m *Module) startBlocker(all []nodes.Node) string {
+	if old := tooOld(all); len(old) > 0 {
+		return "update every server first: " + names(old) + " run a Cloudify version without key rotation"
+	}
+	if m.UpdateBusy != nil {
+		if b := m.UpdateBusy(); b != "" {
+			return "waiting for the running update to finish (" + b + "): a server rolling back to an older version could not use a new key"
+		}
+	}
+	return ""
+}
+
+// nextGen is a generation number nobody has used: restarts never reuse one.
+func (m *Module) nextGen(st rotationState, all []nodes.Node) int {
+	n := st.Gen
+	if h, _ := m.c.Keys.Highest(); h > n {
+		n = h
+	}
+	for _, x := range all {
+		if x.KeyGen > n {
+			n = x.KeyGen
+		}
+	}
+	return n + 1
+}
+
+func requestIDs(rs []rotationRequest) []string {
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+func (m *Module) coordinateRotation(ctx context.Context, st rotationState, has bool, auth map[int]string) {
 	all := m.nodes.List()
-	req, hasReq := m.loadRequest()
-	newReq := hasReq && (!has || req.ID != st.Request)
+	reqs := m.pendingRequests(st)
 	cur, _ := m.c.Keys.Current()
 	now := time.Now().UTC()
 	m.setNote("")
+	if has {
+		m.healDeliveries(st, all, auth)
+	}
 	switch {
 	case !has || st.finished():
-		if !newReq || (has && st.Gen != cur) {
+		if has {
+			m.cleanUp(st)
+		}
+		if len(reqs) == 0 || (has && st.Gen != cur) {
 			return
 		}
-		if old := tooOld(all); len(old) > 0 {
-			m.setNote("waiting for every server to be updated: " + names(old) + " run a Cloudify version without key rotation")
+		if b := m.startBlocker(all); b != "" {
+			m.setNote(b)
 			return
 		}
-		m.startRotation(cur+1, req, all)
+		m.startRotation(m.nextGen(st, all), cur, requestIDs(reqs), reqs[len(reqs)-1].Reason, all)
 	case st.Phase == phaseDistributing:
-		if newReq {
-			switching := false
-			for _, n := range all {
-				switching = switching || n.KeyCurrent >= st.Gen
-			}
-			if !switching { // otherwise finish this one, then rotate again
-				m.startRotation(st.Gen, req, all) // restart with a fresh key
+		if why := m.restartReason(st, all, reqs); why != "" {
+			if b := m.startBlocker(all); b != "" {
+				m.setNote(b)
 				return
 			}
+			m.log.Warn("restarting the master key rotation with a new generation", "reason", why)
+			m.startRotation(m.nextGen(st, all), st.Floor, append(append([]string{}, st.Requests...), requestIDs(reqs)...), why, all)
+			return
 		}
-		m.healDeliveries(st, all)
 		for _, n := range all {
 			if !holds(n, st) {
 				m.rot.seenKey = ""
@@ -487,8 +619,7 @@ func (m *Module) coordinateRotation(ctx context.Context, st rotationState, has b
 			time.AfterFunc(wait, m.kickRotation)
 			return
 		}
-		st.Phase, st.SwitchedAt = phaseSwitched, now
-		if err := m.saveRotation(st); err != nil {
+		if err := m.savePhase(st.Gen, phaseSwitched, phaseRec{KeyID: st.KeyID, At: now, By: m.c.NodeID}); err != nil {
 			m.log.Warn("key rotation switch", "err", err)
 			return
 		}
@@ -500,15 +631,16 @@ func (m *Module) coordinateRotation(ctx context.Context, st rotationState, has b
 				return
 			}
 		}
-		st.Phase, st.DoneAt, st.DoneBy = phaseDone, now, m.c.NodeID
-		if err := m.saveRotation(st); err != nil {
+		if err := m.savePhase(st.Gen, phaseDone, phaseRec{KeyID: st.KeyID, At: now, By: m.c.NodeID}); err != nil {
 			m.log.Warn("key rotation done", "err", err)
 			return
 		}
 		m.log.Info("every server uses the new master key; the old one no longer signs anything", "generation", st.Gen)
 		m.kickRotation()
-	case st.Phase == phaseDone && !st.Resealed:
-		if st.Gen != cur || (st.DoneBy != m.c.NodeID && m.nodes.IsOnline(st.DoneBy)) {
+	case st.Phase == phaseDone:
+		// Whoever coordinates now re-seals (idempotent: values already at
+		// the current generation are skipped).
+		if st.Gen != cur {
 			return
 		}
 		stats, err := m.reseal(ctx, true)
@@ -516,18 +648,53 @@ func (m *Module) coordinateRotation(ctx context.Context, st rotationState, has b
 			m.log.Warn("re-sealing values after key rotation", "err", err)
 			return
 		}
-		st.Resealed, st.ResealedAt, st.Reseal = true, time.Now().UTC(), stats
-		if err := m.saveRotation(st); err != nil {
+		if err := m.savePhase(st.Gen, phaseResealed, phaseRec{KeyID: st.KeyID, At: time.Now().UTC(), By: m.c.NodeID, Reseal: &stats}); err != nil {
 			m.log.Warn("key rotation re-seal", "err", err)
 			return
 		}
-		m.log.Info("re-sealed stored values with the new master key", "generation", st.Gen, "values", stats.Resealed, "failed", stats.Failed)
-		m.pruneDeliveries(func(keyDelivery) bool { return false })
+		lvl := m.log.Info
+		if stats.Failed > 0 {
+			lvl = m.log.Warn
+		}
+		lvl("re-sealed stored values with the new master key", "generation", st.Gen, "values", stats.Resealed, "failed", stats.Failed)
+		m.kickRotation()
 	}
 }
 
+// restartReason says why a rotation still distributing must start over with
+// a new generation number ("" = it continues).
+func (m *Module) restartReason(st rotationState, all []nodes.Node, reqs []rotationRequest) string {
+	if len(reqs) > 0 {
+		return "new request: " + reqs[len(reqs)-1].Reason
+	}
+	member := map[string]bool{}
+	for _, n := range all {
+		member[n.ID] = true
+		if n.KeyGen == st.Gen && n.KeyID != st.KeyID {
+			return fmt.Sprintf("server %s holds a different key for generation %d (two rotations started at once)", n.Name, st.Gen)
+		}
+	}
+	ds, _ := store.NewCollection[keyDelivery](m.c.Store, colDelivery).List()
+	mine := false
+	for _, d := range ds {
+		if d.Gen != st.Gen || d.KeyID != st.KeyID {
+			continue
+		}
+		if !member[d.Node] {
+			return "a server that received the new key was removed"
+		}
+		mine = mine || d.Node == m.c.NodeID
+	}
+	if _, id, ok := m.c.Keys.Key(st.Gen); ok && id != st.KeyID {
+		return fmt.Sprintf("this server holds a different key for generation %d", st.Gen)
+	} else if !ok && !mine {
+		return "the coordinator cannot get the new key (two rotations started at once)"
+	}
+	return ""
+}
+
 // startRotation generates generation gen and delivers it to every server.
-func (m *Module) startRotation(gen int, req rotationRequest, all []nodes.Node) {
+func (m *Module) startRotation(gen, floor int, requests []string, reason string, all []nodes.Node) {
 	key := keyring.Generate()
 	kid := keyring.KeyID(key)
 	for _, n := range all {
@@ -540,36 +707,71 @@ func (m *Module) startRotation(gen int, req rotationRequest, all []nodes.Node) {
 		m.log.Warn("key rotation", "err", err)
 		return
 	}
-	st := rotationState{Gen: gen, KeyID: kid, Phase: phaseDistributing, Request: req.ID, Reason: req.Reason,
-		StartedAt: time.Now().UTC(), StartedBy: m.c.NodeID}
-	if err := m.saveRotation(st); err != nil {
+	r := phaseRec{KeyID: kid, At: time.Now().UTC(), By: m.c.NodeID, Floor: floor, Reason: reason, Requests: requests}
+	if err := m.savePhase(gen, phaseDistributing, r); err != nil {
 		m.log.Warn("key rotation", "err", err)
 		return
 	}
-	m.pruneDeliveries(func(d keyDelivery) bool { return d.Gen == gen && d.KeyID == kid })
-	m.log.Info("master key rotation started", "generation", gen, "servers", len(all), "reason", req.Reason)
+	m.log.Info("master key rotation started", "generation", gen, "servers", len(all), "reason", reason)
 	m.kickRotation()
 }
 
-// healDeliveries seals the pending key to servers that lack a usable copy
-// (joined during the rotation, or their box key changed).
-func (m *Module) healDeliveries(st rotationState, all []nodes.Node) {
-	key, kid, ok := m.c.Keys.Key(st.Gen)
-	if !ok || kid != st.KeyID {
-		return
-	}
-	col := store.NewCollection[keyDelivery](m.c.Store, colKeyDelivery)
+// healDeliveries gives every server the generations it lacks, up to the
+// followed one, in any phase: a server that joined through one without the
+// new key, or came back from an old disk image, catches up. Only keys the
+// rotation records name are delivered.
+func (m *Module) healDeliveries(st rotationState, all []nodes.Node, auth map[int]string) {
+	held := m.c.Keys.Held()
+	col := store.NewCollection[keyDelivery](m.c.Store, colDelivery)
 	for _, n := range all {
-		if n.BoxKey == "" || holds(n, st) {
+		if n.BoxKey == "" {
 			continue
 		}
-		if d, ok, _ := col.Get(deliveryID(st.Gen, st.KeyID, n.ID)); ok && d.BoxKey == n.BoxKey {
-			continue
-		}
-		if err := m.deliver(n, st.Gen, st.KeyID, key); err != nil {
-			m.log.Warn("key rotation delivery", "node", n.ID, "err", err)
+		for g := max(n.KeyGen, 1) + 1; g <= st.Gen; g++ {
+			kid, ok := held[g]
+			if !ok || auth[g] != kid {
+				continue
+			}
+			if d, ok, _ := col.Get(deliveryID(g, kid, n.ID)); ok && d.BoxKey == n.BoxKey {
+				continue
+			}
+			key, _, _ := m.c.Keys.Key(g)
+			if err := m.deliver(n, g, kid, key); err != nil {
+				m.log.Warn("key rotation delivery", "node", n.ID, "err", err)
+			}
 		}
 	}
+}
+
+// cleanUp drops what a finished rotation no longer needs: the requests it
+// served and deliveries of older generations (healing re-creates any a
+// server still lacks).
+func (m *Module) cleanUp(st rotationState) {
+	reqs := store.NewCollection[rotationRequest](m.c.Store, colRequests)
+	for _, id := range st.Requests {
+		if _, ok, _ := reqs.Get(id); ok {
+			_ = reqs.Delete(id)
+		}
+	}
+	col := store.NewCollection[keyDelivery](m.c.Store, colDelivery)
+	l, _ := col.List()
+	for _, d := range l {
+		if d.Gen < st.Gen {
+			_ = col.Delete(deliveryID(d.Gen, d.KeyID, d.Node))
+		}
+	}
+}
+
+// joinKeyGuard refuses joiners that know only one master key (older
+// versions) once the cluster has more than one generation or is rotating.
+func (m *Module) joinKeyGuard(req JoinRequest) error {
+	if req.KeyGenerations {
+		return nil
+	}
+	if rotated, busy := m.Rotated(); rotated || busy != "" {
+		return api.Conflict("this server runs an older Cloudify version than the cluster, which rotated its master key; install the cluster's version and join again")
+	}
+	return nil
 }
 
 // KeyServer is a server a rotation waits for.
@@ -593,6 +795,7 @@ type KeyRotationStatus struct {
 	Waiting    []KeyServer       `json:"waiting,omitempty"`
 	Resealed   bool              `json:"resealed"`
 	Reseal     *core.ResealStats `json:"reseal,omitempty"`
+	Warning    string            `json:"warning,omitempty"`
 	Message    string            `json:"message,omitempty"`
 }
 
@@ -601,54 +804,54 @@ func (m *Module) KeyStatus() KeyRotationStatus {
 	cur, _ := m.c.Keys.Current()
 	out := KeyRotationStatus{Generation: cur, Phase: "idle"}
 	all := m.nodes.List()
-	st, has := m.loadRotation()
-	req, hasReq := m.loadRequest()
+	st, has, _ := m.loadRotation()
+	reqs := m.pendingRequests(st)
 	wait := func(n nodes.Node, why string) {
 		out.Waiting = append(out.Waiting, KeyServer{ID: n.ID, Name: n.Name, Reason: why})
 	}
 	if has {
 		out.Target, out.Reason = st.Gen, st.Reason
-		t := st.StartedAt
+		t := st.Started
 		out.StartedAt = &t
-		switch {
-		case st.Phase == phaseDistributing:
+		switch st.Phase {
+		case phaseDistributing:
 			out.Phase = "distributing"
 			for _, n := range all {
 				if !holds(n, st) {
 					wait(n, "has not received the new key yet (offline?)")
 				}
 			}
-		case st.Phase == phaseSwitched:
+		case phaseSwitched:
 			out.Phase = "switching"
 			for _, n := range all {
 				if !switchedTo(n, st) {
 					wait(n, "has not switched to the new key yet")
 				}
 			}
-		case !st.Resealed:
+		case phaseDone:
 			out.Phase = "resealing"
 		default:
-			out.Phase = "done"
-			out.Resealed = true
+			out.Phase, out.Resealed = "done", true
 			r := st.Reseal
 			out.Reseal = &r
-			if !st.ResealedAt.IsZero() {
-				t := st.ResealedAt
-				out.FinishedAt = &t
-			}
+			t := st.Finished
+			out.FinishedAt = &t
 			for _, n := range all {
 				if n.KeyResealed < st.Gen {
 					out.Resealed = false
 					wait(n, "has not re-sealed its own stored values yet")
 				}
 			}
+			if r.Failed > 0 {
+				out.Warning = fmt.Sprintf("%d stored values could not be opened to re-seal them; they keep their old key (see the coordinator's log)", r.Failed)
+			}
 		}
 	}
-	if hasReq && (!has || req.ID != st.Request) {
+	if len(reqs) > 0 {
 		if !has || st.finished() {
-			out.Phase, out.Reason = "requested", req.Reason
+			out.Phase, out.Reason = "requested", reqs[len(reqs)-1].Reason
 		} else {
-			out.Message = "another rotation was requested (" + req.Reason + "); it follows this one"
+			out.Message = "another rotation was requested (" + reqs[len(reqs)-1].Reason + "); it follows"
 		}
 		for _, n := range tooOld(all) {
 			wait(n, "runs a Cloudify version without key rotation: update it")
@@ -675,11 +878,10 @@ func (m *Module) handleRotateKeys(w http.ResponseWriter, r *http.Request) error 
 	if p == nil || !p.Owner {
 		return api.E(http.StatusForbidden, "owner_only", "only an owner can rotate the cluster's master key")
 	}
-	if old := tooOld(m.nodes.List()); len(old) > 0 {
-		return api.E(http.StatusConflict, "servers_too_old",
-			"update every server first: %s run a Cloudify version without key rotation", names(old))
+	if b := m.startBlocker(m.nodes.List()); b != "" {
+		return api.E(http.StatusConflict, "rotation_blocked", "%s", b)
 	}
-	if st, has := m.loadRotation(); has && !st.finished() {
+	if st, has, _ := m.loadRotation(); has && !st.finished() {
 		return api.E(http.StatusConflict, "rotation_in_progress", "a master key rotation is already in progress").WithDetails(m.KeyStatus())
 	}
 	if err := m.RequestRotation("requested by " + p.Username); err != nil {
