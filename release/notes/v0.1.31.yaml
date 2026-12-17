@@ -1,0 +1,22 @@
+priority: high
+security: true
+summary: Security release - joining a server on a local network no longer sends the join token in the clear - and a sturdier installer.
+notes: |
+  **Security**
+  - On clusters without Cloudflare (LAN mode), the join command and provider setup scripts
+    fetched their script over plain HTTP, and a joining server fell back to plain HTTP when the
+    peer port was blocked. Someone on the network path could read the join token and join in the
+    new server's place, receiving the cluster's keys. Join commands now fetch over TLS pinned to
+    the server's own key (`curl --pinnedpubkey`), and joining never falls back to plain HTTP.
+    Clusters behind Cloudflare were not affected.
+
+  **Installer**
+  - Recovers from three ways a server rebooted during its first install could be left: an upgrade
+    cut off halfway, half-written package lists, and a package cut off while unpacking. Before, the
+    installer stopped and asked you to repair the package manager by hand.
+minUpgradeFrom: ""
+impact:
+  pods: none
+  stateMigration: false
+  extraDowntimeSeconds: 0
+  notes: "Pods keep running."
