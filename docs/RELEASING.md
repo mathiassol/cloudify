@@ -84,6 +84,9 @@ bash test/e2e/soak-e2e.sh                          # DURATION=<seconds> to chang
 After publishing, the `platforms` workflow installs the previous release on every
 supported OS (amd64 and arm64 runners) and updates it to the new one through the real
 signed channel. A failure there means: stop recommending the update and fix it.
+Check its result before the rolling update of the real cluster
+(`gh run list --workflow platforms --limit 1`); it starts a few minutes after the
+release workflow finishes.
 
 ### Lab disk space
 
