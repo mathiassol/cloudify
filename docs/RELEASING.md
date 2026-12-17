@@ -112,6 +112,8 @@ Cloudify's.
 Signing key: RSA 4096, fingerprint `6C3F2BB85E08AD0D9FFEB608F1066280EA1EE8EC`. Its private
 key and passphrase are the provider repository's `GPG_PRIVATE_KEY` and `PASSPHRASE` secrets,
 with an offline copy in `C:\Users\mathi\.cloudify-terraform-gpg` (back it up). The public
-key is registered in the Terraform Registry (User settings → Signing keys). The main
+key is registered on the `mathiassol` namespace in HCP Terraform (app.terraform.io → Registry → Public
+namespaces → Settings → New GPG Key); publishing to the Registry happens there too, not on
+registry.terraform.io. The main
 repository pushes with the `PROVIDER_DEPLOY_KEY` secret (a write deploy key on the provider
 repository).
