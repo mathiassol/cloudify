@@ -27,6 +27,7 @@ for b in qemu-system-x86_64 genisoimage python3 jq ssh curl base64; do command -
 [ -f "$WORK/vm1/qemu.pid" ] && kill -9 "$(cat "$WORK/vm1/qemu.pid")" 2>/dev/null || true
 [ -f "$WORK/http.pid" ] && kill "$(cat "$WORK/http.pid")" 2>/dev/null || true
 [ -f "$WORK/forgejo.pid" ] && kill "$(cat "$WORK/forgejo.pid")" 2>/dev/null || true
+pkill -f "^$FJDIR/forgejo " 2>/dev/null || true # a Forgejo left by an interrupted run
 command -v git >/dev/null || apt-get install -y -qq git >/dev/null # Forgejo needs git on the host
 sleep 1
 ip link show brgac >/dev/null 2>&1 || ip link add brgac type bridge
@@ -138,8 +139,11 @@ DELIVER_TIMEOUT = 10
 ROOT_PATH = $FJDIR/log
 EOF
 chown -R nobody:nogroup "$FJDIR"
-fjrun() { (cd "$FJDIR" && exec setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME="$FJDIR" USER=nobody "$FJDIR/forgejo" --config "$FJDIR/app.ini" --work-path "$FJDIR" "$@"); }
-(fjrun web >"$WORK/forgejo.log" 2>&1 & echo $! > "$WORK/forgejo.pid")
+# setpriv and env exec into Forgejo, so $! is Forgejo's own pid; env -C runs it from its folder
+# (git, which Forgejo calls, fails in a working directory under /root that nobody cannot read).
+fjrun() { setpriv --reuid=nobody --regid=nogroup --clear-groups env -C "$FJDIR" HOME="$FJDIR" USER=nobody "$FJDIR/forgejo" --config "$FJDIR/app.ini" --work-path "$FJDIR" "$@"; }
+setpriv --reuid=nobody --regid=nogroup --clear-groups env -C "$FJDIR" HOME="$FJDIR" USER=nobody "$FJDIR/forgejo" --config "$FJDIR/app.ini" --work-path "$FJDIR" web >"$WORK/forgejo.log" 2>&1 &
+echo $! > "$WORK/forgejo.pid"
 lab_on_exit 'kill "$(cat "$WORK/forgejo.pid")" 2>/dev/null; rm -rf "$FJDIR"'
 for i in $(seq 1 60); do curl -sf -m 5 "$FJ/api/v1/version" >/dev/null && break; sleep 2; done
 curl -sf "$FJ/api/v1/version" | jq -e .version >/dev/null || { tail -20 "$WORK/forgejo.log"; fail "forgejo does not answer"; }
