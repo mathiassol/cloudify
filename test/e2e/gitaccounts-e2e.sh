@@ -138,7 +138,7 @@ DELIVER_TIMEOUT = 10
 ROOT_PATH = $FJDIR/log
 EOF
 chown -R nobody:nogroup "$FJDIR"
-fjrun() { setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME="$FJDIR" USER=nobody "$FJDIR/forgejo" --config "$FJDIR/app.ini" --work-path "$FJDIR" "$@"; }
+fjrun() { (cd "$FJDIR" && exec setpriv --reuid=nobody --regid=nogroup --clear-groups env HOME="$FJDIR" USER=nobody "$FJDIR/forgejo" --config "$FJDIR/app.ini" --work-path "$FJDIR" "$@"); }
 (fjrun web >"$WORK/forgejo.log" 2>&1 & echo $! > "$WORK/forgejo.pid")
 lab_on_exit 'kill "$(cat "$WORK/forgejo.pid")" 2>/dev/null; rm -rf "$FJDIR"'
 for i in $(seq 1 60); do curl -sf -m 5 "$FJ/api/v1/version" >/dev/null && break; sleep 2; done

@@ -34,6 +34,8 @@ The token is stored encrypted. Cloudify checks it right away. The address must u
 
 The Git host calls Cloudify for pushes and pull requests. By default it uses the console's public address. If the console has none, or the Git host is on your own network, enter the address the Git host reaches Cloudify at under **Webhook address**, for example `http://192.168.1.10:7080`.
 
+If the Git host itself runs as a pod in Cloudify, it cannot use that address: pods cannot connect to the servers they run on. Give the console a public address, or use the address of a server that does not run the Git host's pod.
+
 With the CLI:
 
 ```sh
