@@ -51,6 +51,19 @@ func (d disco) marshal(key []byte) []byte {
 	return b.Bytes()
 }
 
+// parseDiscoAny accepts a packet authenticated with any of keys (the current
+// key generation and, during a key rotation, the other accepted one).
+func parseDiscoAny(p []byte, keys [][]byte) (disco, error) {
+	err := errors.New("no disco key")
+	for _, k := range keys {
+		var d disco
+		if d, err = parseDisco(p, k); err == nil {
+			return d, nil
+		}
+	}
+	return disco{}, err
+}
+
 func parseDisco(p, key []byte) (disco, error) {
 	var d disco
 	if !isDisco(p) {

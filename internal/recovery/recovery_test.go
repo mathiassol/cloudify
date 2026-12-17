@@ -3,9 +3,13 @@ package recovery
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/mathiassol/cloudify/internal/cluster"
+	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
@@ -48,6 +52,55 @@ func TestSealOpen(t *testing.T) {
 	}
 	if _, err := Seal(sample(), "short"); err == nil {
 		t.Fatal("short passphrase accepted")
+	}
+}
+
+// A recovery file carries every key generation: the rebuilt cluster opens
+// values sealed before and after a rotation.
+func TestRecoveryCarriesKeyGenerations(t *testing.T) {
+	k, _ := keyring.New(keyring.Generate())
+	old, _ := k.Seal([]byte("before"), []byte("ad"))
+	_ = k.AddPending(2, keyring.Generate())
+	_ = k.Promote(2)
+	_ = k.AddPending(3, keyring.Generate()) // a rotation in progress is left out
+	cur, _ := k.Seal([]byte("after"), []byte("ad"))
+	b := sample()
+	ca := t.TempDir()
+	if err := cluster.Bootstrap(ca, "n1", "home"); err != nil {
+		t.Fatal(err)
+	}
+	b.CACert, _ = os.ReadFile(filepath.Join(ca, "ca.crt"))
+	b.CAKey, _ = os.ReadFile(filepath.Join(ca, "ca.key"))
+	ks := k.Export()
+	ks.Pending, ks.MACFloor = 0, 2
+	ks.Generations = ks.Generations[:2]
+	b.Keys, b.MasterKey = &ks, k.Master()
+	data, err := Seal(b, "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Open(data, "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := WriteKeys(got, dir); err != nil {
+		t.Fatal(err)
+	}
+	r, err := keyring.LoadOrCreate(filepath.Join(dir, "keys", "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sealed, want := range map[string]string{old: "before", cur: "after"} {
+		if p, err := r.Open(sealed, []byte("ad")); err != nil || string(p) != want {
+			t.Fatalf("restored keyring: %q %v", p, err)
+		}
+	}
+	if g, _ := r.Current(); g != 2 {
+		t.Fatalf("restored current generation %d", g)
+	}
+	if !Keep("users") || Keep("key_rotation") || Keep("key_deliveries") {
+		t.Fatal("rotation progress must not be restored")
 	}
 }
 

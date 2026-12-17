@@ -30,8 +30,20 @@ func Build(c *core.Core, version string) (*Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every generation, so the rebuilt cluster opens values sealed with any
+	// of them. A rotation in progress is left out: the rebuilt cluster starts
+	// settled on the current generation (rotate again there if needed).
+	ks := c.Keys.Export()
+	ks.Pending, ks.MACFloor = 0, ks.Current
+	held := ks.Generations[:0]
+	for _, g := range ks.Generations {
+		if g.Gen <= ks.Current {
+			held = append(held, g)
+		}
+	}
+	ks.Generations = held
 	b := &Bundle{Format: 1, CreatedAt: time.Now().UTC(), FromNode: c.NodeID, Version: version,
-		MasterKey: c.Keys.Master(), CACert: caCert, CAKey: caKey, Docs: docs}
+		MasterKey: c.Keys.Master(), Keys: &ks, CACert: caCert, CAKey: caKey, Docs: docs}
 	if raw, ok, _ := c.Store.GetRaw("settings", "cluster"); ok {
 		var s struct {
 			Name string `json:"name"`
@@ -60,7 +72,11 @@ func WriteKeys(b *Bundle, dataDir string) error {
 			return fmt.Errorf("%s already has cluster keys; restore into an empty data directory", keys)
 		}
 	}
-	if err := keyring.Save(filepath.Join(keys, "master.key"), b.MasterKey); err != nil {
+	if b.Keys != nil && len(b.Keys.Generations) > 0 {
+		if err := keyring.WriteExport(keys, *b.Keys); err != nil {
+			return err
+		}
+	} else if err := keyring.Save(filepath.Join(keys, "master.key"), b.MasterKey); err != nil {
 		return err
 	}
 	return cluster.WriteCA(keys, b.CACert, b.CAKey)

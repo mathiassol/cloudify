@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"github.com/mathiassol/cloudify/internal/keyring"
 	"github.com/mathiassol/cloudify/internal/store"
 )
 
@@ -26,15 +27,18 @@ const magic = "CLOUDIFY-RECOVERY-1\n"
 
 // Bundle is the decrypted content.
 type Bundle struct {
-	Format      int                 `json:"format"`
-	CreatedAt   time.Time           `json:"createdAt"`
-	ClusterName string              `json:"clusterName"`
-	FromNode    string              `json:"fromNode"`
-	Version     string              `json:"version"`
-	MasterKey   []byte              `json:"masterKey"`
-	CACert      []byte              `json:"caCert"`
-	CAKey       []byte              `json:"caKey"`
-	Docs        []store.ExportedDoc `json:"docs"`
+	Format      int       `json:"format"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ClusterName string    `json:"clusterName"`
+	FromNode    string    `json:"fromNode"`
+	Version     string    `json:"version"`
+	MasterKey   []byte    `json:"masterKey"` // the current generation
+	// Keys holds every master key generation (files from before key rotation
+	// have only MasterKey, which is then generation 1).
+	Keys   *keyring.Export     `json:"keys,omitempty"`
+	CACert []byte              `json:"caCert"`
+	CAKey  []byte              `json:"caKey"`
+	Docs   []store.ExportedDoc `json:"docs"`
 	// Servers the cluster had, so a restore can say what is gone.
 	Servers []Server `json:"servers"`
 }
@@ -59,6 +63,8 @@ var skip = map[string]bool{
 	"update_progress": true, // per-server update state
 	"update_nodes":    true,
 	"device_codes":    true, // pending CLI logins
+	"key_rotation":    true, // the old servers' rotation progress (Bundle.Keys holds the result)
+	"key_deliveries":  true,
 }
 
 // Keep reports whether a collection belongs in a bundle.

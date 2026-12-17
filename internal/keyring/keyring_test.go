@@ -1,6 +1,12 @@
 package keyring
 
-import "testing"
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestSealOpen(t *testing.T) {
 	k, _ := New(Generate())
@@ -21,5 +27,134 @@ func TestSealOpen(t *testing.T) {
 	}
 	if !k.Verify([]byte("x"), k.MAC([]byte("x"))) || k.Verify([]byte("y"), k.MAC([]byte("x"))) {
 		t.Fatal("mac")
+	}
+}
+
+// Generation 1 output keeps the format older versions read: untagged base64.
+func TestGenerationOneIsUntagged(t *testing.T) {
+	k, _ := New(Generate())
+	s, _ := k.Seal([]byte("v"), nil)
+	if strings.Contains(s, ".") || GenOf(s) != 1 {
+		t.Fatalf("generation 1 value %q tagged", s)
+	}
+}
+
+func TestGenerationsSealOpenAndMACTransition(t *testing.T) {
+	dir := t.TempDir()
+	k, err := LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := k.Seal([]byte("old secret"), []byte("ad"))
+	oldMAC := k.MAC([]byte("tok"))
+
+	next := Generate()
+	if err := k.AddPending(3, next); err == nil {
+		t.Fatal("skipping a generation was accepted")
+	}
+	if err := k.AddPending(2, next); err != nil {
+		t.Fatal(err)
+	}
+	// Pending: still sealing and signing with generation 1, accepting both.
+	if s, _ := k.Seal([]byte("x"), nil); GenOf(s) != 1 {
+		t.Fatal("pending generation used for sealing")
+	}
+	other, _ := New(next)
+	if !k.Verify([]byte("tok"), other.MAC([]byte("tok"))) {
+		t.Fatal("pending generation's MAC refused")
+	}
+	if err := k.Promote(2); err != nil {
+		t.Fatal(err)
+	}
+	s2, _ := k.Seal([]byte("new secret"), []byte("ad"))
+	if GenOf(s2) != 2 || !strings.HasPrefix(s2, "g2.") {
+		t.Fatalf("new value %q not tagged with generation 2", s2)
+	}
+	for _, c := range []struct{ sealed, want string }{{old, "old secret"}, {s2, "new secret"}} {
+		if p, err := k.Open(c.sealed, []byte("ad")); err != nil || string(p) != c.want {
+			t.Fatalf("open %q: %q %v", c.sealed, p, err)
+		}
+	}
+	// Transition: both MAC generations verify.
+	if !k.Verify([]byte("tok"), oldMAC) || !k.Verify([]byte("tok"), k.MAC([]byte("tok"))) {
+		t.Fatal("transition must accept both generations")
+	}
+	if err := k.Settle(2); err != nil {
+		t.Fatal(err)
+	}
+	if k.Verify([]byte("tok"), oldMAC) {
+		t.Fatal("old generation's MAC still accepted after the transition")
+	}
+	if p, err := k.Open(old, []byte("ad")); err != nil || string(p) != "old secret" {
+		t.Fatal("old data must stay readable")
+	}
+
+	// Everything persists: a restart loads both generations and the state.
+	k2, err := LoadOrCreate(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := k2.Current(); g != 2 || k2.MACFloor() != 2 {
+		t.Fatalf("reloaded current %d floor %d", g, k2.MACFloor())
+	}
+	if p, err := k2.Open(old, []byte("ad")); err != nil || string(p) != "old secret" {
+		t.Fatal("reloaded keyring cannot open generation 1")
+	}
+	if k2.Verify([]byte("tok"), oldMAC) {
+		t.Fatal("reloaded keyring accepts the old MAC")
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "master-2.key")); err != nil || (fi.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/') {
+		t.Fatalf("generation file: %v %v", fi, err)
+	}
+
+	// Export/WriteExport rebuilds the same keyring elsewhere (join, recovery).
+	dir3 := t.TempDir()
+	if err := WriteExport(dir3, k2.Export()); err != nil {
+		t.Fatal(err)
+	}
+	k3, err := LoadOrCreate(filepath.Join(dir3, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := k3.Open(old, []byte("ad")); err != nil || string(p) != "old secret" {
+		t.Fatal("exported keyring cannot open generation 1")
+	}
+	if !bytes.Equal(k3.Master(), next) || !bytes.Equal(k3.Root(), k.Root()) {
+		t.Fatal("exported keyring differs")
+	}
+}
+
+func TestPendingReplacedAndUnknownGeneration(t *testing.T) {
+	k, _ := New(Generate())
+	a, b := Generate(), Generate()
+	_ = k.AddPending(2, a)
+	if err := k.AddPending(2, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := k.Pending(); id != KeyID(b) {
+		t.Fatal("restarted rotation did not replace the pending key")
+	}
+	other, _ := New(Generate())
+	_ = other.AddPending(2, Generate())
+	_ = other.Promote(2)
+	s, _ := other.Seal([]byte("x"), nil)
+	k2, _ := New(Generate())
+	if _, err := k2.Open(s, nil); err != ErrUnknownGeneration {
+		t.Fatalf("unknown generation: %v", err)
+	}
+	if _, err := k2.Open("g1.abc", nil); err == nil {
+		t.Fatal("malformed tag accepted")
+	}
+}
+
+func TestBoxKey(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "box.key")
+	a, err := LoadOrCreateBoxKey(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadOrCreateBoxKey(p)
+	if err != nil || a.Public != b.Public || a.Private != b.Private {
+		t.Fatal("box key not persisted")
 	}
 }

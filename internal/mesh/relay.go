@@ -2,7 +2,6 @@ package mesh
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -31,12 +30,19 @@ type relayConn struct {
 
 func (r *relayConn) close() { r.once.Do(func() { r.ws.CloseNow() }) }
 
-// relayToken authenticates "from" to "to" with the cluster key.
+func relayMsg(from, to string, ts int64) []byte {
+	return []byte(fmt.Sprintf("mesh-relay:%s:%s:%d", from, to, ts))
+}
+
+// relayToken authenticates "from" to "to" with the cluster key (its current
+// generation).
 func (m *Module) relayToken(from, to string, ts int64) string {
-	mac := m.c.Keys.MAC([]byte(fmt.Sprintf("mesh-relay:%s:%s:%d", from, to, ts)))
+	mac := m.c.Keys.MAC(relayMsg(from, to, ts))
 	return from + "." + strconv.FormatInt(ts, 10) + "." + base64.RawURLEncoding.EncodeToString(mac)
 }
 
+// verifyRelayToken accepts a token made with any accepted key generation, so
+// relays keep working while servers switch to a rotated key one by one.
 func (m *Module) verifyRelayToken(tok string) (string, bool) {
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
@@ -46,8 +52,11 @@ func (m *Module) verifyRelayToken(tok string) (string, bool) {
 	if err != nil || time.Since(time.Unix(ts, 0)).Abs() > 5*time.Minute {
 		return "", false
 	}
-	want := m.relayToken(parts[0], m.c.NodeID, ts)
-	return parts[0], hmac.Equal([]byte(want), []byte(tok)) // constant time: no timing hints about the MAC
+	sum, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return "", false
+	}
+	return parts[0], m.c.Keys.Verify(relayMsg(parts[0], m.c.NodeID, ts), sum) // constant time (hmac.Equal)
 }
 
 // handleRelay accepts a relay connection from another node.
